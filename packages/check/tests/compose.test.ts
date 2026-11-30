@@ -155,6 +155,15 @@ describe('place', () => {
     expect(await place(project({ 'compose.yml': COMPOSE }), 'bun', { host: true })).toBeUndefined()
   })
 
+  test('make, just, task and mise drive the stack from the host, unless --in names a service', async () => {
+    const root = project({ 'compose.yml': COMPOSE })
+
+    for (const runner of ['make', 'just', 'task', 'mise'])
+      expect(await place(root, runner)).toBeUndefined()
+
+    expect(await place(root, 'make', { service: 'app' })).toEqual({ service: 'app', composeDir: root, workdir: '/app' })
+  })
+
   test('several services mounting it: the one whose image runs the tool, else --in is asked for', async () => {
     const text = [
       'services:',
@@ -177,7 +186,7 @@ describe('place', () => {
 
     expect(message).toContain('app, worker, assets all mount')
     expect(message).toContain('--in <service>')
-    expect(await failure(place(root, 'make'))).toContain('--in <service>')
+    expect(await failure(place(root, 'sh'))).toContain('--in <service>')
     expect(await place(root, 'composer', { service: 'worker' })).toMatchObject({ service: 'worker' })
   })
 

@@ -387,12 +387,15 @@ function containerPath(service: Service, dir: string): string | undefined {
   return inside === '' ? deepest.target : join(deepest.target, inside)
 }
 
+// Task runners whose recipes start the stack and exec into it themselves (`make up`, `make patch`), so they run where docker is.
+const ORCHESTRATORS = new Set(['make', 'just', 'task', 'mise'])
+
 // The projects already reported as run on the host for lack of docker, so the notice comes once.
 const noticed = new Set<string>()
 
-// The service of the nearest compose project that bind-mounts `dir`, or undefined to run on the host. A service that is down is not skipped here, as the answer must not depend on what runs. Several services mounting it: the one whose name, image or build names the command's tool, else the call fails asking for --in.
+// The service of the nearest compose project that bind-mounts `dir`, or undefined to run on the host, where a task runner always runs unless `--in` names a service. A service that is down is not skipped here, as the answer must not depend on what runs. Several services mounting it: the one whose name, image or build names the command's tool, else the call fails asking for --in.
 export async function place(dir: string, program: string, { service, host }: PlaceSettings = {}): Promise<Placement | undefined> {
-  if (host === true)
+  if (host === true || (service === undefined && ORCHESTRATORS.has(basename(program))))
     return undefined
 
   let found: { composeDir: string, services: Service[], mounting: Service[] } | undefined

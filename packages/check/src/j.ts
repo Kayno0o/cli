@@ -16,7 +16,8 @@ j -
 
 Without a name, picks a recipe, script or task of this folder, its parents and its child folders and runs it, the ones run last first; without a terminal it lists them instead.
 \`j -\` runs the last one again with the same arguments, \`j <name> [args...]\` runs without the picker, the words after the name filling the parameters in order.
-The sources are a Justfile, a Makefile, package.json and composer.json scripts, deno tasks, a Taskfile, mise tasks and a pyproject; a name several share offers them, unless qualified by its runner (\`just:check\`).`
+The sources are a Justfile, a Makefile, package.json and composer.json scripts, deno tasks, a Taskfile, mise tasks and a pyproject; a name several share offers them, unless qualified by its runner (\`just:check\`).
+A script runs in the compose service that bind-mounts its folder, a Justfile, Makefile, Taskfile or mise task on the host, as its recipes drive the stack; \`--in\` and \`--host\` override either.`
 
 const EXITS: ExitRow[] = [['its own', 'the code of the command it ran'], [1, 'there is nothing to run here or nothing by that name']]
 
