@@ -7,7 +7,7 @@ import { dirname } from 'node:path'
 import process from 'node:process'
 import { measureContrast } from '@kaynooo/audit-engine/contrast'
 import { badUsage, jsonOption, marked, parse, printJson, problem, role } from '@kaynooo/cli-kit'
-import { launch, open, PHONE_WIDTH, redirectedTo, SESSION_OPTIONS, sessionOf, shoot, targetOf } from './browser'
+import { launch, matchesBlock, open, PHONE_WIDTH, redirectedTo, SESSION_OPTIONS, sessionOf, shoot, targetOf } from './browser'
 import { fontFindings } from './fonts'
 import { beforeLoad, inPage } from './inpage'
 import { findingLines, printLines, viewportsOf } from './report'
@@ -23,8 +23,8 @@ const EXITS: ExitRow[] = [[0, 'nothing found'], [1, 'a defect was found'], [2, '
 const USAGE = `page check <file|url>...
 
 Opens each HTML file or URL in a local Chromium at every viewport (parallel contexts per target), writes a full-page PNG per viewport (into the cache folder by default, or into --out; skip with --no-shots) and prints its path, then a <target> <width>px <kind> line per kind found with its defects under it.
-Kinds: redirect, overflow, console, request, font, contrast, tap-target, padding, wrap, clip, spill, overlap, text-size, stretch, double-border, image, layout-shift, covered (a control another element takes the click from), a11y (missing img alt, unlabeled inputs, skipped headings, multiple h1), head (missing title, non-UTF-8 charset, missing or zoom-blocking viewport, empty meta description).
-Viewports take W, WxH, or WxH@2x (default: 1440,400). Use --dark, --wait-for <selector>, --delay <ms>, and --click/--hover/--fill/--focus to inspect interactive or dark-mode states.
+Kinds: redirect, overflow, console, request, font, contrast, tap-target, padding, wrap, clip, spill, overlap, text-size, stretch, double-border, image (broken or oversized raster, broken/empty inline svg), layout-shift, covered (a control another element takes the click from), a11y (missing img alt, unlabeled inputs, nameless buttons/links, skipped headings, multiple h1, duplicate ids, broken #anchor links), head (missing title, non-UTF-8 charset, missing or zoom-blocking viewport, empty meta description).
+Viewports take W, WxH, or WxH@2x (default: 1440,400). Use --dark, -k/--insecure, --scroll, --block <pattern>, --ignore <selector>, --wait-for <selector>, --delay <ms>, and ordered --click/--hover/--fill/--focus to inspect interactive or dark-mode states.
 Chromium comes from PAGE_CHROMIUM, ~/.cache/ms-playwright or /usr/bin, never downloaded.
 
 Exits 0 when nothing is found, 1 when something is, 2 on a usage error or when a target would not load.`
@@ -35,6 +35,7 @@ const OPTIONS = {
   'no-shots': { type: 'boolean', description: 'skip writing screenshot PNGs' },
   'only': { type: 'string', description: `run only these kinds, comma separated: ${KINDS.join(', ')}` },
   'skip': { type: 'string', description: `kinds left out, comma separated: ${KINDS.join(', ')}` },
+  'ignore': { type: 'string', multiple: true, description: 'CSS selector of elements (and descendants) excluded from DOM, font and contrast checks, repeatable' },
   'all': { type: 'boolean', description: 'print all findings per kind instead of capping at 10' },
   ...SESSION_OPTIONS,
   'json': jsonOption('{shots: [{target, width, path}], findings: [{target, width, kind, selector, message}], failed: [{target, error}]}'),
@@ -51,7 +52,7 @@ function shortUrl(url: string): string {
 }
 
 // Console errors and warnings and failed requests, gathered while the page loads; a console line about a failed resource repeats the request one, so it is left out.
-function listen(page: Page, into: Omit<Finding, 'target' | 'width'>[]): void {
+function listen(page: Page, into: Omit<Finding, 'target' | 'width'>[], blocks: readonly string[]): void {
   page.on('console', (message) => {
     if (message.type() === 'error' && !message.text().startsWith('Failed to load resource'))
       into.push({ kind: 'console', message: message.text() })
@@ -61,17 +62,29 @@ function listen(page: Page, into: Omit<Finding, 'target' | 'width'>[]): void {
       into.push({ kind: 'console', message: `warning: ${message.text()}` })
   })
   page.on('pageerror', error => into.push({ kind: 'console', message: `uncaught ${error.name}: ${error.message}` }))
-  page.on('requestfailed', request => into.push({ kind: 'request', message: `${request.method()} ${shortUrl(request.url())} failed: ${request.failure()?.errorText ?? 'no answer'}` }))
+  page.on('requestfailed', (request) => {
+    if (matchesBlock(request.url(), blocks))
+      return
+
+    into.push({ kind: 'request', message: `${request.method()} ${shortUrl(request.url())} failed: ${request.failure()?.errorText ?? 'no answer'}` })
+  })
   page.on('response', (response) => {
     if (response.status() >= 400)
       into.push({ kind: 'request', message: `${response.request().method()} ${shortUrl(response.url())} answered ${response.status()}` })
   })
 }
 
-async function contrastFindings(page: Page): Promise<Omit<Finding, 'target' | 'width'>[]> {
+async function contrastFindings(page: Page, filterIgnored: boolean): Promise<Omit<Finding, 'target' | 'width'>[]> {
   const { failures } = await measureContrast(page)
+  let kept = failures
 
-  return failures.map(({ selector, fg, bg, ratio, required }) => ({ kind: 'contrast', selector, message: `${fg} on ${bg}, ${ratio.toFixed(2)}:1, needs ${required}:1` }))
+  if (filterIgnored && failures.length > 0) {
+    const ignored = await inPage<boolean[]>(page, 'measure', 'ignoredSelectors', failures.map(failure => failure.selector))
+
+    kept = failures.filter((_, index) => !ignored[index])
+  }
+
+  return kept.map(({ selector, fg, bg, ratio, required }) => ({ kind: 'contrast', selector, message: `${fg} on ${bg}, ${ratio.toFixed(2)}:1, needs ${required}:1` }))
 }
 
 function activeKinds(only: string | undefined, skip: string | undefined): Set<string> {
@@ -116,8 +129,9 @@ export async function check(args: string[]): Promise<number> {
   const runFont = active.has('font')
   const runContrast = active.has('contrast')
   const noShots = values['no-shots'] === true
+  const ignores = values.ignore ?? []
   const targets = positionals.map(given => targetOf(given, values.out))
-  const session = sessionOf(values)
+  const session = sessionOf(values, args, OPTIONS)
   const shots: Shot[] = []
   const findings: Finding[] = []
   const failed: { target: string, error: string }[] = []
@@ -132,7 +146,7 @@ export async function check(args: string[]): Promise<number> {
 
         try {
           loaded = await open(browser, target.url, vp, session, async (page) => {
-            listen(page, heard)
+            listen(page, heard, session.blocks)
             await beforeLoad(page, 'measure', 'watchShifts')
           })
         }
@@ -150,12 +164,27 @@ export async function check(args: string[]): Promise<number> {
           if (redirect !== undefined)
             heard.unshift({ kind: 'redirect', message: `landed on ${shortUrl(redirect)}` })
 
-          // Measured before the shot: a full-page shot resizes the window and leaves it without its scrollbar.
-          const measured = [
-            ...(runDom ? await inPage<DomFinding[]>(page, 'measure', 'measureDom', vp.width < PHONE_WIDTH) : []),
-            ...(runFont ? await fontFindings(page) : []),
-            ...(runContrast ? await contrastFindings(page) : []),
-          ]
+          if (ignores.length > 0) {
+            const bad = await inPage<string | undefined>(page, 'measure', 'markIgnored', ignores)
+
+            if (bad !== undefined)
+              badUsage(`--ignore takes a valid CSS selector, not ${bad}`)
+          }
+
+          let measured: Omit<Finding, 'target' | 'width'>[]
+
+          try {
+            // Measured before the shot: a full-page shot resizes the window and leaves it without its scrollbar.
+            measured = [
+              ...(runDom ? await inPage<DomFinding[]>(page, 'measure', 'measureDom', vp.width < PHONE_WIDTH) : []),
+              ...(runFont ? await fontFindings(page) : []),
+              ...(runContrast ? await contrastFindings(page, ignores.length > 0) : []),
+            ]
+          }
+          finally {
+            if (ignores.length > 0)
+              await inPage(page, 'measure', 'unmarkIgnored')
+          }
           let shot: Shot | undefined
 
           if (!noShots) {

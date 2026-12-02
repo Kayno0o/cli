@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>a11y extra</title><style>body{font-family:monospace;margin:16px}button,a,[role="button"],[role="link"]{display:inline-flex;align-items:center;justify-content:center;min-width:48px;min-height:48px;padding:8px;margin:4px}</style>
+<main>
+  <h1 id="lbl">Controls</h1>
+  <button class="empty-btn"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button>
+  <a class="empty-link" href="/next"></a>
+  <div class="empty-role-btn" role="button"></div>
+  <div class="empty-role-link" role="link"></div>
+  <button aria-label="Close"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button>
+  <button aria-labelledby="lbl"></button>
+  <button title="More info"></button>
+  <button><img src="stretch.png" alt="Save" width="20" height="10"></button>
+  <button><svg width="16" height="16"><title>Settings</title><path d="M0 0h16v16H0z"/></svg></button>
+  <button disabled></button>
+  <button aria-hidden="true"></button>
+
+  <div id="dup">First</div>
+  <div id="dup">Second</div>
+  <div id="dup">Third</div>
+
+  <a name="named-section"></a>
+  <section id="real-section"><p>Section</p></section>
+  <a class="broken-anchor" href="#missing-section">Broken anchor</a>
+  <a href="#">Plain hash</a>
+  <a href="#top">Back to top</a>
+  <a href="#real-section">Valid id</a>
+  <a href="#named-section">Valid name</a>
+</main>

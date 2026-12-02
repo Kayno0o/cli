@@ -63,7 +63,7 @@ export async function diff(args: string[]): Promise<number> {
   const masks = values.mask ?? []
   const mockup = targetOf(mockupGiven, values.out)
   const built = targetOf(builtGiven, values.out)
-  const session = sessionOf(values)
+  const session = sessionOf(values, args, OPTIONS)
   const results: Compared[] = []
   const findings: Finding[] = []
   const path = role('path', process.stdout)

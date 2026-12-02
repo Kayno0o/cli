@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>svg broken</title><style>body{font-family:monospace;margin:16px}</style>
+<svg style="display:none"><symbol id="real-icon" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></symbol></svg>
+<svg class="broken-use" width="24" height="24"><use href="#missing-icon"></use></svg>
+<svg class="broken-xlink" width="24" height="24" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#missing-xlink"></use></svg>
+<svg class="valid-use" width="24" height="24"><use href="#real-icon"></use></svg>
+<svg class="empty-svg" width="24" height="24"></svg>
+<svg class="defs-only" width="24" height="24"><defs><path id="hidden-path" d="M0 0h10v10z"/></defs></svg>
+<svg class="hidden-empty" width="24" height="24" aria-hidden="true"></svg>

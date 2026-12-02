@@ -54,7 +54,7 @@ export async function shift(args: string[]): Promise<number> {
   // Neither writes a file, so no --out.
   const before = targetOf(beforeGiven, undefined)
   const after = targetOf(afterGiven, undefined)
-  const session = sessionOf(values)
+  const session = sessionOf(values, args, OPTIONS)
   const findings: Finding[] = []
   const browser = await launch()
 

@@ -20,6 +20,57 @@ const SVG_SOURCE = /^data:image\/svg|\.svg(?:[?#]|$)/i
 const LABEL_CAP = 80
 const UNBOXED = new Set(['head', 'script', 'style', 'noscript', 'template'])
 const CONTROLS = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"]'
+const INTERACTIVE = 'button, a[href], [role="button"], [role="link"]'
+const SVG_DRAWABLE = 'path, circle, ellipse, rect, line, polyline, polygon, text, image, use, foreignObject'
+const SVG_NON_RENDERED = 'defs, symbol, clipPath, mask, pattern, marker'
+const OVERSIZED_MIN_WIDTH = 1000
+const OVERSIZED_RATIO = 3
+const IGNORE_ATTR = 'data-page-ignore'
+let anyIgnored = false
+
+function ignored(element: Element): boolean {
+  return anyIgnored && element.closest(`[${IGNORE_ATTR}]`) !== null
+}
+
+/** Marks every element matching any `--ignore` selector so DOM, font and contrast checks skip it and its descendants; returns the first invalid selector if any. */
+export function markIgnored(selectors: string[]): string | undefined {
+  for (const selector of selectors) {
+    try {
+      for (const element of document.querySelectorAll(selector))
+        element.setAttribute(IGNORE_ATTR, '')
+    }
+    catch {
+      return selector
+    }
+  }
+
+  return undefined
+}
+
+/** Removes the markers `markIgnored` placed once measuring finishes. */
+export function unmarkIgnored(): void {
+  for (const element of document.querySelectorAll(`[${IGNORE_ATTR}]`))
+    element.removeAttribute(IGNORE_ATTR)
+}
+
+/** For each CSS selector, whether its target element is currently marked as ignored (or inside one). */
+export function ignoredSelectors(selectors: string[]): boolean[] {
+  anyIgnored = document.querySelector(`[${IGNORE_ATTR}]`) !== null
+
+  if (!anyIgnored)
+    return selectors.map(() => false)
+
+  return selectors.map((selector) => {
+    try {
+      const element = document.querySelector(selector)
+
+      return element !== null && ignored(element)
+    }
+    catch {
+      return false
+    }
+  })
+}
 
 interface ShiftState {
   score: number
@@ -128,8 +179,27 @@ function alpha(color: string): number {
   return color.startsWith('rgba') || parts.length === 4 ? Number(parts[3] ?? 1) : 1
 }
 
+// The canvas colour painted behind the document when no ancestor sets an opaque background.
+function defaultBackdrop(): string {
+  const scheme = new Set(getComputedStyle(document.documentElement).colorScheme.split(SPACES))
+  const dark = scheme.has('dark') && (!scheme.has('light') || matchMedia('(prefers-color-scheme: dark)').matches)
+
+  if (!dark)
+    return 'rgb(255, 255, 255)'
+
+  const probe = document.createElement('div')
+
+  probe.style.backgroundColor = 'Canvas'
+  document.documentElement.append(probe)
+  const color = getComputedStyle(probe).backgroundColor
+
+  probe.remove()
+
+  return alpha(color) > 0 ? color : 'rgb(18, 18, 18)'
+}
+
 // The colour painted behind an element by its nearest ancestor with an opaque enough background.
-function backdrop(element: Element | null): string {
+function backdrop(element: Element | null, fallback: string): string {
   for (let at = element; at !== null; at = at.parentElement) {
     const color = getComputedStyle(at).backgroundColor
 
@@ -137,15 +207,15 @@ function backdrop(element: Element | null): string {
       return color
   }
 
-  return 'rgb(255, 255, 255)'
+  return fallback
 }
 
 // The sides on which the element draws an edge of its own: each side with a visible border, or all four for a background unlike what is behind it.
-function edgesOf(element: Element): string[] {
+function edgesOf(element: Element, pageBackdrop: string): string[] {
   const style = getComputedStyle(element)
   const sides = ['top', 'right', 'bottom', 'left']
 
-  if (style.backgroundImage !== 'none' || (alpha(style.backgroundColor) > 0 && style.backgroundColor !== backdrop(element.parentElement)))
+  if (style.backgroundImage !== 'none' || (alpha(style.backgroundColor) > 0 && style.backgroundColor !== backdrop(element.parentElement, pageBackdrop)))
     return sides
 
   return sides.filter(side => Number.parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0 && style.getPropertyValue(`border-${side}-style`) !== 'none' && alpha(style.getPropertyValue(`border-${side}-color`)) > 0)
@@ -153,6 +223,8 @@ function edgesOf(element: Element): string[] {
 
 /** Every DOM-measured defect at the current width; `phone` raises the smallest tap target from 24px to 44px. */
 export function measureDom(phone: boolean): DomFinding[] {
+  anyIgnored = document.querySelector(`[${IGNORE_ATTR}]`) !== null
+  const pageBackdrop = defaultBackdrop()
   const findings: DomFinding[] = []
   const root = document.scrollingElement ?? document.documentElement
   const viewport = root.clientWidth
@@ -175,13 +247,15 @@ export function measureDom(phone: boolean): DomFinding[] {
 
       return true
     }
-    const culprits = [...document.body.querySelectorAll('*')]
+    const rawCulprits = [...document.body.querySelectorAll('*')]
       .filter((element) => {
         const right = element.getBoundingClientRect().right
         const parent = element.parentElement
 
         return right > viewport + 0.5 && escapes(element) && (parent === null || parent === document.body || parent.getBoundingClientRect().right <= viewport + 0.5)
       })
+    const culprits = rawCulprits
+      .filter(element => !ignored(element))
       .toSorted((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right)
       .slice(0, 3)
 
@@ -191,7 +265,7 @@ export function measureDom(phone: boolean): DomFinding[] {
       findings.push({ kind: 'overflow', selector: describe(element), message: `right edge at ${px(right)}, ${px(right - viewport)} past the ${px(viewport)} viewport` })
     }
 
-    if (culprits.length === 0)
+    if (rawCulprits.length === 0 && !ignored(document.documentElement))
       findings.push({ kind: 'overflow', selector: 'html', message: `the page scrolls ${px(by)} sideways` })
   }
 
@@ -200,7 +274,7 @@ export function measureDom(phone: boolean): DomFinding[] {
   const controls = document.querySelectorAll(CONTROLS)
 
   for (const control of controls) {
-    if (!visible(control) || (control as HTMLButtonElement).disabled)
+    if (ignored(control) || !visible(control) || (control as HTMLButtonElement).disabled)
       continue
 
     let rect = control.getBoundingClientRect()
@@ -240,20 +314,20 @@ export function measureDom(phone: boolean): DomFinding[] {
   for (const element of document.body.querySelectorAll('*')) {
     const texts = ownTexts(element)
 
-    if (texts.length === 0 || !visible(element) || ['MARK', 'SCRIPT', 'STYLE', 'NOSCRIPT'].includes(element.tagName))
+    if (texts.length === 0 || ignored(element) || !visible(element) || ['MARK', 'SCRIPT', 'STYLE', 'NOSCRIPT'].includes(element.tagName))
       continue
 
     let box: Element | null = element
     let edges: string[] = []
 
     for (; box !== null && box !== document.body; box = box.parentElement) {
-      edges = edgesOf(box)
+      edges = edgesOf(box, pageBackdrop)
 
       if (edges.length > 0)
         break
     }
 
-    if (box === null || box === document.body)
+    if (box === null || box === document.body || ignored(box))
       continue
 
     let left = Infinity
@@ -319,7 +393,7 @@ export function measureDom(phone: boolean): DomFinding[] {
 
   // Wrap: a word broken between two letters or digits, in a column too narrow for it; a break at a hyphen or slash is the browser's own.
   for (const element of document.body.querySelectorAll('*')) {
-    if (!visible(element) || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'PRE', 'TEXTAREA'].includes(element.tagName))
+    if (ignored(element) || !visible(element) || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'PRE', 'TEXTAREA'].includes(element.tagName))
       continue
 
     for (const node of element.childNodes) {
@@ -371,15 +445,7 @@ export function measureDom(phone: boolean): DomFinding[] {
     }
   }
 
-  findings.push(...clippedText(range), ...overlappingText(range), ...smallText(phone), ...stretchedImages(), ...doubleBorders(), ...coveredControls(), ...a11yChecks(), ...headChecks())
-
-  // Images that finished loading with nothing to draw.
-  for (const image of document.images) {
-    const source = image.currentSrc || image.src
-
-    if (source !== '' && image.complete && image.naturalWidth === 0)
-      findings.push({ kind: 'image', selector: describe(image), message: `${source.length > 120 ? `${source.slice(0, 117)}...` : source} did not load` })
-  }
+  findings.push(...clippedText(range), ...overlappingText(range), ...smallText(phone), ...stretchedImages(), ...doubleBorders(), ...coveredControls(), ...imageChecks(), ...a11yChecks(), ...headChecks())
 
   const shifts = globalThis.__pageShifts
 
@@ -387,7 +453,8 @@ export function measureDom(phone: boolean): DomFinding[] {
     const node = shifts.node
     const element = node instanceof Element ? node : node?.parentElement ?? null
 
-    findings.push({ kind: 'layout-shift', selector: element === null ? 'html' : describe(element), message: `layout shift score ${shifts.score.toFixed(2)}, over 0.1` })
+    if (element === null ? !ignored(document.documentElement) : !ignored(element))
+      findings.push({ kind: 'layout-shift', selector: element === null ? 'html' : describe(element), message: `layout shift score ${shifts.score.toFixed(2)}, over 0.1` })
   }
 
   return findings
@@ -419,7 +486,7 @@ function clippedText(range: Range): DomFinding[] {
   const cut = new Map<Element, string>()
 
   for (const element of document.body.querySelectorAll('*')) {
-    if (!visible(element) || ownTexts(element).length === 0 || element.closest('[title]') !== null)
+    if (ignored(element) || !visible(element) || ownTexts(element).length === 0 || element.closest('[title]') !== null)
       continue
 
     let box: Element | null = element
@@ -427,7 +494,7 @@ function clippedText(range: Range): DomFinding[] {
     while (box !== null && box !== document.body && !['hidden', 'clip'].includes(getComputedStyle(box).overflowX) && !['hidden', 'clip'].includes(getComputedStyle(box).overflowY))
       box = box.parentElement
 
-    if (box === null || box === document.body || cut.has(box))
+    if (box === null || box === document.body || ignored(box) || cut.has(box))
       continue
 
     const outer = box.getBoundingClientRect()
@@ -500,7 +567,7 @@ function intersection(runs: [Run, Run]): DOMRect | undefined {
 
 // Overlap: two runs of text drawn over each other with nothing opaque between them, a panel laid over text being fine.
 function overlappingText(range: Range): DomFinding[] {
-  const runs = [...document.body.querySelectorAll('*')].filter(element => visible(element) && !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA'].includes(element.tagName)).flatMap(element => runsOf(element, range)).filter(run => run.rects.length > 0)
+  const runs = [...document.body.querySelectorAll('*')].filter(element => !ignored(element) && visible(element) && !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA'].includes(element.tagName)).flatMap(element => runsOf(element, range)).filter(run => run.rects.length > 0)
   const candidates: [Run, Run][] = []
   const sorted = runs.flatMap(run => run.rects.map(rect => ({ run, rect }))).toSorted((a, b) => a.rect.top - b.rect.top)
 
@@ -582,7 +649,7 @@ function coveredControls(): DomFinding[] {
   for (const control of document.querySelectorAll(CONTROLS)) {
     const first = control.getClientRects()[0]
 
-    if (first === undefined || first.width <= 1 || first.height <= 1 || !visible(control) || getComputedStyle(control).pointerEvents === 'none' || control.closest('[inert]') !== null)
+    if (ignored(control) || first === undefined || first.width <= 1 || first.height <= 1 || !visible(control) || getComputedStyle(control).pointerEvents === 'none' || control.closest('[inert]') !== null)
       continue
 
     for (let at = control.parentElement; at !== null; at = at.parentElement) {
@@ -626,7 +693,7 @@ function smallText(phone: boolean): DomFinding[] {
   }
 
   for (const element of document.body.querySelectorAll('*')) {
-    if (!visible(element) || ownTexts(element).length === 0 || ['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(element.tagName))
+    if (ignored(element) || !visible(element) || ownTexts(element).length === 0 || ['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(element.tagName))
       continue
 
     const size = Number.parseFloat(getComputedStyle(element).fontSize)
@@ -639,7 +706,7 @@ function smallText(phone: boolean): DomFinding[] {
     for (const field of document.querySelectorAll(FIELDS)) {
       const size = Number.parseFloat(getComputedStyle(field).fontSize)
 
-      if (visible(field) && size < SMALLEST_FIELD)
+      if (!ignored(field) && visible(field) && size < SMALLEST_FIELD)
         add({ kind: 'text-size', selector: describe(field), message: `${Math.round(size * 10) / 10}px text in a field, under ${SMALLEST_FIELD}px: iOS zooms in on focus` })
     }
   }
@@ -655,7 +722,7 @@ function stretchedImages(): DomFinding[] {
     const source = image.currentSrc || image.src
     const style = getComputedStyle(image)
 
-    if (!image.complete || image.naturalWidth === 0 || image.naturalHeight === 0 || SVG_SOURCE.test(source) || style.objectFit !== 'fill' || !visible(image))
+    if (ignored(image) || !image.complete || image.naturalWidth === 0 || image.naturalHeight === 0 || SVG_SOURCE.test(source) || style.objectFit !== 'fill' || !visible(image))
       continue
 
     const rect = image.getBoundingClientRect()
@@ -723,7 +790,7 @@ function doubleBorders(): DomFinding[] {
   for (const element of document.body.querySelectorAll('*')) {
     const own = borderSides(element)
 
-    if (own.length === 0 || !visible(element))
+    if (ignored(element) || own.length === 0 || !visible(element))
       continue
 
     const rect = element.getBoundingClientRect()
@@ -767,14 +834,69 @@ function doubleBorders(): DomFinding[] {
   return findings
 }
 
+// Images that failed to load, oversized rasters, and broken or empty inline SVGs.
+function imageChecks(): DomFinding[] {
+  const findings: DomFinding[] = []
+  const dpr = window.devicePixelRatio || 1
+
+  for (const image of document.images) {
+    if (ignored(image))
+      continue
+
+    const source = image.currentSrc || image.src
+
+    if (source !== '' && image.complete && image.naturalWidth === 0) {
+      findings.push({ kind: 'image', selector: describe(image), message: `${source.length > 120 ? `${source.slice(0, 117)}...` : source} did not load` })
+
+      continue
+    }
+
+    if (image.complete && image.naturalWidth >= OVERSIZED_MIN_WIDTH && !SVG_SOURCE.test(source) && visible(image)) {
+      const rect = image.getBoundingClientRect()
+
+      if (image.naturalWidth > rect.width * dpr * OVERSIZED_RATIO)
+        findings.push({ kind: 'image', selector: describe(image), message: `oversized image: ${image.naturalWidth}×${image.naturalHeight}px drawn at ${Math.round(rect.width)}×${Math.round(rect.height)}px` })
+    }
+  }
+
+  for (const use of document.querySelectorAll('svg use')) {
+    const svg = use.closest('svg')
+
+    if (svg === null || ignored(use) || !visible(svg) || use.closest('defs, symbol') !== null)
+      continue
+
+    const href = use.getAttribute('href') ?? use.getAttribute('xlink:href') ?? use.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? ''
+
+    if (!href.startsWith('#'))
+      continue
+
+    const targetId = href.slice(1)
+
+    if (targetId === '' || document.getElementById(targetId) === null)
+      findings.push({ kind: 'image', selector: describe(svg), message: `broken <use href="${href}">: target id not found` })
+  }
+
+  for (const svg of document.querySelectorAll('svg')) {
+    if (ignored(svg) || !visible(svg) || svg.closest('[aria-hidden="true"]') !== null || svg.closest('defs, symbol') !== null)
+      continue
+
+    const hasDrawable = [...svg.querySelectorAll(SVG_DRAWABLE)].some(element => element.closest(SVG_NON_RENDERED) === null)
+
+    if (!hasDrawable)
+      findings.push({ kind: 'image', selector: describe(svg), message: 'empty <svg> has no drawable elements' })
+  }
+
+  return findings
+}
+
 const ZOOM_DISABLED = /user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?:\.0+)?(?:\D|$)/i
 
-// Semantic accessibility checks: missing img alt, unlabeled form controls, heading hierarchy jumps and multiple h1s.
+// Semantic accessibility checks: missing img alt, unlabeled form controls, nameless buttons/links, heading hierarchy jumps, multiple h1s, duplicate ids, broken #anchor links.
 function a11yChecks(): DomFinding[] {
   const findings: DomFinding[] = []
 
   for (const image of document.images) {
-    if (!visible(image) || image.getAttribute('aria-hidden') === 'true' || image.getAttribute('role') === 'presentation' || image.getAttribute('role') === 'none')
+    if (ignored(image) || !visible(image) || image.getAttribute('aria-hidden') === 'true' || image.getAttribute('role') === 'presentation' || image.getAttribute('role') === 'none')
       continue
 
     if (!image.hasAttribute('alt'))
@@ -784,7 +906,7 @@ function a11yChecks(): DomFinding[] {
   const controls = document.querySelectorAll('input:not([type="hidden"], [type="submit"], [type="button"], [type="reset"], [type="image"]), select, textarea')
 
   for (const control of controls) {
-    if (!visible(control) || (control as HTMLInputElement).disabled || control.getAttribute('aria-hidden') === 'true')
+    if (ignored(control) || !visible(control) || (control as HTMLInputElement).disabled || control.closest('[aria-hidden="true"]') !== null)
       continue
 
     const labels = (control as HTMLInputElement).labels
@@ -797,11 +919,29 @@ function a11yChecks(): DomFinding[] {
       findings.push({ kind: 'a11y', selector: describe(control), message: 'form field has no <label> or aria-label' })
   }
 
+  for (const control of document.querySelectorAll(INTERACTIVE)) {
+    if (ignored(control) || !visible(control) || (control as HTMLButtonElement).disabled || control.closest('[aria-hidden="true"]') !== null)
+      continue
+
+    const hasName = (control.textContent ?? '').trim() !== ''
+      || (control.getAttribute('aria-label') ?? '').trim() !== ''
+      || (control.getAttribute('aria-labelledby') ?? '').trim() !== ''
+      || (control.getAttribute('title') ?? '').trim() !== ''
+      || [...control.querySelectorAll('img[alt]')].some(img => (img.getAttribute('alt') ?? '').trim() !== '')
+      || [...control.querySelectorAll('svg title')].some(title => (title.textContent ?? '').trim() !== '')
+
+    if (!hasName) {
+      const isLink = control.tagName === 'A' || control.getAttribute('role') === 'link'
+
+      findings.push({ kind: 'a11y', selector: describe(control), message: `${isLink ? 'link' : 'button'} has no accessible name (add text, aria-label, or title)` })
+    }
+  }
+
   let prevLevel = 0
   let h1Count = 0
 
   for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
-    if (!visible(heading) || heading.getAttribute('aria-hidden') === 'true')
+    if (ignored(heading) || !visible(heading) || heading.closest('[aria-hidden="true"]') !== null)
       continue
 
     const level = Number(heading.tagName[1])
@@ -819,12 +959,57 @@ function a11yChecks(): DomFinding[] {
     prevLevel = level
   }
 
+  const ids = new Map<string, { first: Element, count: number }>()
+
+  for (const element of document.querySelectorAll('[id]')) {
+    if (ignored(element) || element.id === '')
+      continue
+
+    const entry = ids.get(element.id)
+
+    if (entry === undefined)
+      ids.set(element.id, { first: element, count: 1 })
+    else
+      entry.count++
+  }
+
+  for (const [id, { first, count }] of ids) {
+    if (count > 1)
+      findings.push({ kind: 'a11y', selector: describe(first), message: `duplicate id "${id}" appears ${count} times` })
+  }
+
+  const namedAnchors = new Set([...document.querySelectorAll('a[name]')].map(anchor => anchor.getAttribute('name') ?? '').filter(Boolean))
+
+  for (const link of document.querySelectorAll('a[href^="#"]')) {
+    if (ignored(link) || !visible(link) || link.closest('[aria-hidden="true"]') !== null)
+      continue
+
+    const href = link.getAttribute('href') ?? ''
+    const fragment = href.slice(1)
+
+    if (fragment === '' || fragment.toLowerCase() === 'top')
+      continue
+
+    let decoded = fragment
+
+    try {
+      decoded = decodeURIComponent(fragment)
+    }
+    catch {}
+
+    if (document.getElementById(fragment) === null && document.getElementById(decoded) === null && !namedAnchors.has(fragment) && !namedAnchors.has(decoded))
+      findings.push({ kind: 'a11y', selector: describe(link), message: `broken anchor link "${href}" (no matching id or name in document)` })
+  }
+
   return findings
 }
 
 // Document head hygiene: title, charset, zoom-blocking viewport, empty meta description.
 function headChecks(): DomFinding[] {
   const findings: DomFinding[] = []
+
+  if (ignored(document.head))
+    return findings
 
   if (document.title.trim() === '')
     findings.push({ kind: 'head', selector: 'head', message: 'missing or empty <title>' })
@@ -838,12 +1023,12 @@ function headChecks(): DomFinding[] {
   if (viewport === null)
     findings.push({ kind: 'head', selector: 'head', message: 'missing <meta name="viewport">, so a phone lays the page out 980px wide and zooms it out' })
 
-  if (content !== '' && ZOOM_DISABLED.test(content))
+  if (viewport !== null && !ignored(viewport) && content !== '' && ZOOM_DISABLED.test(content))
     findings.push({ kind: 'head', selector: 'meta[name="viewport"]', message: 'viewport meta blocks pinch-to-zoom' })
 
   const description = document.querySelector('meta[name="description"]')
 
-  if (description !== null && (description.getAttribute('content') ?? '').trim() === '')
+  if (description !== null && !ignored(description) && (description.getAttribute('content') ?? '').trim() === '')
     findings.push({ kind: 'head', selector: 'meta[name="description"]', message: 'empty meta description' })
 
   return findings
@@ -851,11 +1036,12 @@ function headChecks(): DomFinding[] {
 
 // Marks a few elements per family, weight and style holding text of their own, so CDP can find them by selector.
 export function markFontSamples({ mark, perStyle, max }: { mark: string, perStyle: number, max: number }): FontSample[] {
+  anyIgnored = document.querySelector(`[${IGNORE_ATTR}]`) !== null
   const counts = new Map<string, number>()
   const samples: FontSample[] = []
 
   for (const element of document.body.querySelectorAll('*')) {
-    if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(element.tagName))
+    if (ignored(element) || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(element.tagName))
       continue
 
     const hasText = [...element.childNodes].some(node => node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').trim() !== '')
@@ -898,6 +1084,39 @@ export function monospaced(family: string): boolean {
 
 export async function fontsReady(): Promise<void> {
   await document.fonts.ready
+}
+
+/** Scrolls through the page in viewport-height steps so lazy images and scroll-reveal sections load, waits for media/fonts, then returns to top. */
+export async function scrollPage(): Promise<void> {
+  const step = Math.max(100, window.innerHeight)
+  const maxSteps = 50
+  let y = 0
+
+  for (let i = 0; i < maxSteps; i++) {
+    const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+
+    if (y >= maxY)
+      break
+
+    y = Math.min(y + step, maxY)
+    window.scrollTo(0, y)
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+
+  const pending = [...document.images]
+    .filter(image => (image.currentSrc || image.src) !== '' && !image.complete && image.checkVisibility({ visibilityProperty: true }))
+    .map(async image => new Promise<void>((resolve) => {
+      const done = (): void => resolve()
+
+      image.addEventListener('load', done, { once: true })
+      image.addEventListener('error', done, { once: true })
+    }))
+
+  if (pending.length > 0)
+    await Promise.race([Promise.all(pending), new Promise(resolve => setTimeout(resolve, 3000))])
+
+  await document.fonts.ready
+  window.scrollTo(0, 0)
 }
 
 // Takes off the marks markFontSamples left once CDP has read them.

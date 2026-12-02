@@ -16,6 +16,7 @@ const FILE_URL = /^file:\/\//
 const FRAGMENT = /#[^/]*$/
 const UNSAFE = /[^\w.-]+/g
 const EDGE_DASHES = /^-+|-+$/g
+const REGEX_SPECIAL = /[.+?^${}()|[\]\\]/g
 
 // Below this width a page is laid out for a phone, where a finger needs 44px to hit a target.
 export const PHONE_WIDTH = 600
@@ -99,7 +100,10 @@ export const SESSION_OPTIONS = {
   'cookie': { type: 'string', multiple: true, description: 'name=value, a cookie for a URL target\'s site, repeatable' },
   'header': { type: 'string', short: 'H', multiple: true, description: '"Name: value", a header sent with every request to a URL target\'s origin and nowhere else, repeatable' },
   'storage-state': { type: 'string', description: 'a Playwright storage state file (cookies and localStorage) every page starts from' },
+  'insecure': { type: 'boolean', short: 'k', description: 'ignore HTTPS certificate errors' },
   'dark': { type: 'boolean', description: 'emulate prefers-color-scheme: dark' },
+  'scroll': { type: 'boolean', description: 'scroll through the page before measuring so lazy images and reveal sections load' },
+  'block': { type: 'string', multiple: true, description: 'abort requests whose URL matches this substring or * glob, repeatable' },
   'wait-for': { type: 'string', description: 'CSS selector to wait for (visible) instead of waiting for networkidle' },
   'delay': { type: 'string', description: 'extra milliseconds to wait after load and interactions before measuring/shooting' },
   'click': { type: 'string', multiple: true, description: 'CSS selector to click after load, repeatable' },
@@ -108,32 +112,119 @@ export const SESSION_OPTIONS = {
   'focus': { type: 'string', multiple: true, description: 'CSS selector to focus after load, repeatable' },
 } as const
 
+export type InteractionStep
+  = | { kind: 'fill', selector: string, value: string }
+    | { kind: 'click', selector: string }
+    | { kind: 'hover', selector: string }
+    | { kind: 'focus', selector: string }
+
 export interface Session {
   cookies: { name: string, value: string }[]
   headers: Record<string, string>
   storageState?: string
+  insecure: boolean
   dark: boolean
+  scroll: boolean
+  blocks: string[]
   waitFor?: string
   delay?: number
   fills: { selector: string, value: string }[]
   clicks: string[]
   hovers: string[]
   focuses: string[]
+  steps: InteractionStep[]
 }
 
-/** The session the options describe, refusing a malformed cookie, header, or fill without echoing secrets. */
+/** Whether `url` matches any `--block` pattern (simple `*` glob or substring match). */
+export function matchesBlock(url: string, patterns: readonly string[]): boolean {
+  if (patterns.length === 0)
+    return false
+
+  const lower = url.toLowerCase()
+
+  return patterns.some((pattern) => {
+    if (!pattern.includes('*'))
+      return lower.includes(pattern.toLowerCase())
+
+    return new RegExp(pattern.replace(REGEX_SPECIAL, '\\$&').replaceAll('*', '.*'), 'i').test(url)
+  })
+}
+
+function parseFill(entry: string): { selector: string, value: string } {
+  const at = entry.indexOf('=')
+
+  if (at < 1)
+    badUsage('--fill takes selector=value')
+
+  return { selector: entry.slice(0, at), value: entry.slice(at + 1) }
+}
+
+function orderedSteps(args: readonly string[], options: Record<string, { type: string, short?: string }>): InteractionStep[] {
+  const stringFlags = new Set<string>(['--color'])
+
+  for (const [name, option] of Object.entries(options)) {
+    if (option.type !== 'string')
+      continue
+
+    stringFlags.add(`--${name}`)
+
+    if (option.short !== undefined)
+      stringFlags.add(`-${option.short}`)
+  }
+
+  const steps: InteractionStep[] = []
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+
+    if (arg === '--')
+      break
+
+    const eq = arg.indexOf('=')
+    const flag = eq === -1 ? arg : arg.slice(0, eq)
+    const inline = eq === -1 ? undefined : arg.slice(eq + 1)
+
+    if (flag === '--fill' || flag === '--click' || flag === '--hover' || flag === '--focus') {
+      const value = inline ?? args[++i]
+
+      if (value === undefined)
+        continue
+
+      if (flag === '--fill')
+        steps.push({ kind: 'fill', ...parseFill(value) })
+      else if (flag === '--click')
+        steps.push({ kind: 'click', selector: value })
+      else if (flag === '--hover')
+        steps.push({ kind: 'hover', selector: value })
+      else
+        steps.push({ kind: 'focus', selector: value })
+
+      continue
+    }
+
+    if (eq === -1 && stringFlags.has(flag))
+      i++
+  }
+
+  return steps
+}
+
+/** The session the options describe, refusing a malformed cookie, header, fill or block pattern without echoing secrets. */
 export function sessionOf(values: {
   'cookie'?: string[] | undefined
   'header'?: string[] | undefined
   'storage-state'?: string | undefined
+  'insecure'?: boolean | undefined
   'dark'?: boolean | undefined
+  'scroll'?: boolean | undefined
+  'block'?: string[] | undefined
   'wait-for'?: string | undefined
   'delay'?: string | undefined
   'click'?: string[] | undefined
   'hover'?: string[] | undefined
   'fill'?: string[] | undefined
   'focus'?: string[] | undefined
-}): Session {
+}, args?: readonly string[], options: Record<string, { type: string, short?: string }> = SESSION_OPTIONS): Session {
   const cookies = (values.cookie ?? []).map((cookie) => {
     const at = cookie.indexOf('=')
 
@@ -153,14 +244,17 @@ export function sessionOf(values: {
     headers[header.slice(0, at).trim().toLowerCase()] = header.slice(at + 1).trim()
   }
 
-  const fills = (values.fill ?? []).map((entry) => {
-    const at = entry.indexOf('=')
+  const blocks = (values.block ?? []).map((pattern) => {
+    if (pattern.trim() === '')
+      badUsage('--block takes a non-empty URL pattern')
 
-    if (at < 1)
-      badUsage('--fill takes selector=value')
-
-    return { selector: entry.slice(0, at), value: entry.slice(at + 1) }
+    return pattern
   })
+
+  const fills = (values.fill ?? []).map(parseFill)
+  const clicks = values.click ?? []
+  const hovers = values.hover ?? []
+  const focuses = values.focus ?? []
 
   const storageState = values['storage-state']
 
@@ -168,18 +262,30 @@ export function sessionOf(values: {
     fail(`--storage-state ${storageState} does not exist`)
 
   const delay = values.delay === undefined ? undefined : wholeNumber(values.delay, 'delay', 0, 0)
+  const steps: InteractionStep[] = args === undefined
+    ? [
+      ...fills.map(fill => ({ kind: 'fill' as const, ...fill })),
+      ...clicks.map(selector => ({ kind: 'click' as const, selector })),
+      ...hovers.map(selector => ({ kind: 'hover' as const, selector })),
+      ...focuses.map(selector => ({ kind: 'focus' as const, selector })),
+    ]
+    : orderedSteps(args, options)
 
   return {
     cookies,
     headers,
     ...(storageState === undefined ? {} : { storageState }),
+    insecure: values.insecure === true,
     dark: values.dark === true,
+    scroll: values.scroll === true,
+    blocks,
     ...(values['wait-for'] === undefined ? {} : { waitFor: values['wait-for'] }),
     ...(delay === undefined ? {} : { delay }),
     fills,
-    clicks: values.click ?? [],
-    hovers: values.hover ?? [],
-    focuses: values.focus ?? [],
+    clicks,
+    hovers,
+    focuses,
+    steps,
   }
 }
 
@@ -190,7 +296,7 @@ export interface Loaded {
   landed: string
 }
 
-/** Opens the target at one viewport in the session, waits for load/wait-for/fonts, and runs any requested interactions. */
+/** Opens the target at one viewport in the session, waits for load/wait-for/fonts, optionally scrolls, and runs any requested interactions. */
 export async function open(browser: Browser, url: string, viewport: ViewportSpec | number, session: Session, prepare?: (page: Page) => Promise<void>): Promise<Loaded> {
   const spec: ViewportSpec = typeof viewport === 'number'
     ? { width: viewport, height: 900, scale: 1, suffix: String(viewport), label: `${viewport}px` }
@@ -199,6 +305,7 @@ export async function open(browser: Browser, url: string, viewport: ViewportSpec
     viewport: { width: spec.width, height: spec.height },
     deviceScaleFactor: spec.scale,
     colorScheme: session.dark ? 'dark' : 'light',
+    ignoreHTTPSErrors: session.insecure,
     hasTouch: spec.width < PHONE_WIDTH,
     // A phone honours the viewport meta, laying out a page without one 980px wide.
     isMobile: spec.width < PHONE_WIDTH,
@@ -216,6 +323,10 @@ export async function open(browser: Browser, url: string, viewport: ViewportSpec
       await context.route(requested => requested.origin === origin, async route => route.continue({ headers: { ...route.request().headers(), ...session.headers } }))
     }
   }
+
+  // Registered after headers (Playwright runs routes LIFO) so blocked URLs abort before headers are attached.
+  if (session.blocks.length > 0)
+    await context.route(requested => matchesBlock(requested.href, session.blocks), async route => route.abort('blockedbyclient'))
 
   const page = await context.newPage()
 
@@ -235,19 +346,21 @@ export async function open(browser: Browser, url: string, viewport: ViewportSpec
 
   await inPage(page, 'measure', 'fontsReady')
 
-  const interacted = session.fills.length > 0 || session.clicks.length > 0 || session.hovers.length > 0 || session.focuses.length > 0
+  if (session.scroll)
+    await inPage(page, 'measure', 'scrollPage')
 
-  for (const { selector, value } of session.fills)
-    await page.locator(selector).first().fill(value, { timeout: 10_000 })
+  const interacted = session.steps.length > 0
 
-  for (const selector of session.clicks)
-    await page.locator(selector).first().click({ timeout: 10_000 })
-
-  for (const selector of session.hovers)
-    await page.locator(selector).first().hover({ timeout: 10_000 })
-
-  for (const selector of session.focuses)
-    await page.locator(selector).first().focus({ timeout: 10_000 })
+  for (const step of session.steps) {
+    if (step.kind === 'fill')
+      await page.locator(step.selector).first().fill(step.value, { timeout: 10_000 })
+    else if (step.kind === 'click')
+      await page.locator(step.selector).first().click({ timeout: 10_000 })
+    else if (step.kind === 'hover')
+      await page.locator(step.selector).first().hover({ timeout: 10_000 })
+    else
+      await page.locator(step.selector).first().focus({ timeout: 10_000 })
+  }
 
   const waitMs = session.delay ?? (interacted ? 50 : 0)
 

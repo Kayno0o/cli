@@ -1,5 +1,7 @@
 import type { Finding } from '../src/report'
+import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
+import { deflateSync } from 'node:zlib'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 
@@ -263,5 +265,248 @@ describe('page check dark mode, --only, --no-shots, interactions, a11y, head', (
 
     expect(modal.code).toBe(1)
     expect(modalReport.findings.some(f => f.kind === 'overflow' && f.selector === 'div#panel')).toBe(true)
+  }, 60_000)
+})
+
+function solidPng(width: number, height: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n
+
+    for (let k = 0; k < 8; k++)
+      c = (c & 1) !== 0 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1
+
+    return c >>> 0
+  })
+  const crc32 = (buf: Buffer): number => {
+    let c = 0xFFFFFFFF
+
+    for (const byte of buf)
+      c = crcTable[(c ^ byte) & 0xFF]! ^ (c >>> 8)
+
+    return (c ^ 0xFFFFFFFF) >>> 0
+  }
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const head = Buffer.alloc(8)
+
+    head.writeUInt32BE(data.length, 0)
+    head.write(type, 4, 4, 'ascii')
+    const tail = Buffer.alloc(4)
+
+    tail.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0)
+
+    return Buffer.concat([head, data, tail])
+  }
+  const ihdr = Buffer.alloc(13)
+
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 0 // grayscale
+  const raw = Buffer.alloc(height * (1 + width))
+
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+describe('page check new DOM checks and workflow options', () => {
+  test('a11y catches nameless buttons/links, duplicate ids and broken #anchor links', async () => {
+    const { code, out } = await page(['check', 'a11y-extra.html', '-w', '800', '--only', 'a11y', '--no-shots', '--json'])
+    const report = JSON.parse(out) as Report
+    const found = report.findings.map(({ selector, message }) => `${selector}: ${message}`)
+
+    expect(code).toBe(1)
+    expect(found).toEqual([
+      'button.empty-btn: button has no accessible name (add text, aria-label, or title)',
+      'a.empty-link: link has no accessible name (add text, aria-label, or title)',
+      'div.empty-role-btn: button has no accessible name (add text, aria-label, or title)',
+      'div.empty-role-link: link has no accessible name (add text, aria-label, or title)',
+      'div#dup: duplicate id "dup" appears 3 times',
+      'a.broken-anchor: broken anchor link "#missing-section" (no matching id or name in document)',
+    ])
+  }, 60_000)
+
+  test('image catches broken inline svg <use>, empty <svg>, and oversized raster images', async () => {
+    const svgRun = await page(['check', 'svg-broken.html', '-w', '800', '--only', 'image', '--no-shots', '--json'])
+    const svgReport = JSON.parse(svgRun.out) as Report
+
+    expect(svgRun.code).toBe(1)
+    expect(svgReport.findings.map(({ selector, message }) => `${selector}: ${message}`)).toEqual([
+      'svg.broken-use: broken <use href="#missing-icon">: target id not found',
+      'svg.broken-xlink: broken <use href="#missing-xlink">: target id not found',
+      'svg.empty-svg: empty <svg> has no drawable elements',
+      'svg.defs-only: empty <svg> has no drawable elements',
+    ])
+
+    const dir = temp('page-oversized-')
+    const pngPath = `${dir}/huge.png`
+    const htmlPath = `${dir}/oversized.html`
+
+    await Bun.write(pngPath, solidPng(1200, 1200))
+    await Bun.write(htmlPath, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Oversized</title><style>body{font-family:monospace;margin:16px}</style><img class="tiny" src="huge.png" alt="Tiny" style="width:100px;height:100px"><img class="large" src="huge.png" alt="Large" style="width:500px;height:500px"><img class="vector" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='1200' height='1200'><rect width='1200' height='1200'/></svg>" alt="Svg" style="width:50px;height:50px">`)
+
+    const imgRun = await page(['check', htmlPath, '-w', '800', '--only', 'image', '--no-shots', '--json'])
+    const imgReport = JSON.parse(imgRun.out) as Report
+
+    expect(imgRun.code).toBe(1)
+    expect(imgReport.findings.map(({ selector, message }) => `${selector}: ${message}`)).toEqual([
+      'img.tiny: oversized image: 1200×1200px drawn at 100×100px',
+    ])
+  }, 60_000)
+
+  test('dark-mode backdrop uses dark canvas rather than assuming white', async () => {
+    const { code, out } = await page(['check', 'dark-backdrop.html', '-w', '800', '--dark', '--only', 'padding', '--no-shots', '--json'])
+    const report = JSON.parse(out) as Report
+
+    expect(code).toBe(1)
+    expect(report.findings.map(({ selector }) => selector)).toEqual(['span.white-chip'])
+  }, 60_000)
+
+  test('--ignore excludes matching elements and descendants from DOM, font and contrast checks', async () => {
+    const dir = temp('page-ignore-')
+    const file = `${dir}/ignore.html`
+
+    await Bun.write(file, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Ignore</title><style>body{font-family:monospace;margin:16px;background:#fff;color:#111}.third-party{font-family:"No Such Font Zz",monospace}.third-party .faint{color:#999}.third-party .wide{width:700px}.third-party button{width:16px;height:16px}</style><div class="third-party"><p class="faint">Faint widget text</p><div class="wide">Wide widget</div><button></button></div><main><p>Clean app content</p></main>`)
+
+    const withoutIgnore = await page(['check', file, '-w', '400', '--no-shots', '--json'])
+    const withoutReport = JSON.parse(withoutIgnore.out) as Report
+
+    expect(withoutIgnore.code).toBe(1)
+    expect(new Set(withoutReport.findings.map(f => f.kind))).toEqual(new Set(['overflow', 'tap-target', 'a11y', 'font', 'contrast']))
+
+    const withIgnore = await page(['check', file, '-w', '400', '--ignore', '.third-party', '--no-shots', '--json'])
+    const withReport = JSON.parse(withIgnore.out) as Report
+
+    expect(withIgnore.code).toBe(0)
+    expect(withReport.findings).toEqual([])
+
+    const invalid = await page(['check', file, '-w', '400', '--ignore', '[[[', '--no-shots'])
+
+    expect(invalid.code).toBe(2)
+  }, 60_000)
+
+  test('--block aborts matching requests without reporting them as request failures', async () => {
+    const hits: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(request) {
+        const { pathname } = new URL(request.url)
+
+        hits.push(pathname)
+
+        if (pathname === '/analytics/beacon.js')
+          return new Response('broken', { status: 500 })
+
+        return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Block</title><style>body{font-family:monospace;margin:16px}</style><p>Page</p><script src="/analytics/beacon.js"></script>', { headers: { 'content-type': 'text/html; charset=utf-8' } })
+      },
+    })
+
+    try {
+      const unblocked = await page(['check', server.url.href, '-w', '800', '--no-shots', '--json'])
+      const unblockedReport = JSON.parse(unblocked.out) as Report
+
+      expect(unblocked.code).toBe(1)
+      expect(unblockedReport.findings.some(f => f.kind === 'request' && f.message.includes('/analytics/beacon.js'))).toBe(true)
+
+      hits.length = 0
+      const blocked = await page(['check', server.url.href, '-w', '800', '--block', '*analytics*', '--no-shots', '--json'])
+      const blockedReport = JSON.parse(blocked.out) as Report
+
+      expect(blocked.code).toBe(0)
+      expect(blockedReport.findings).toEqual([])
+      expect(hits).toEqual(['/'])
+    }
+    finally {
+      await server.stop(true)
+    }
+  }, 60_000)
+
+  test('--scroll scrolls down to trigger lazy images and scroll-reveal sections then returns to top', async () => {
+    const requested: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(request) {
+        const { pathname } = new URL(request.url)
+
+        requested.push(pathname)
+
+        if (pathname === '/lazy-missing.png')
+          return new Response('nope', { status: 404 })
+
+        return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Scroll</title><style>body{font-family:monospace;margin:16px}.spacer{height:10000px}#reveal{display:none}#reveal.shown{display:block;width:900px}</style><p>Top</p><div class="spacer"></div><img class="lazy" loading="lazy" src="/lazy-missing.png" alt="Lazy" width="100" height="100"><div id="sentinel" style="height:20px"></div><div id="reveal">Revealed</div><script>new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) document.getElementById("reveal").classList.add("shown") }).observe(document.getElementById("sentinel"))</script>', { headers: { 'content-type': 'text/html; charset=utf-8' } })
+      },
+    })
+
+    try {
+      const withoutScroll = await page(['check', server.url.href, '-w', '800x600', '--only', 'request,image,overflow', '--no-shots', '--json'])
+
+      expect((JSON.parse(withoutScroll.out) as Report).findings).toEqual([])
+      expect(withoutScroll.code).toBe(0)
+      expect(requested).not.toContain('/lazy-missing.png')
+
+      requested.length = 0
+      const withScroll = await page(['check', server.url.href, '-w', '800x600', '--scroll', '--only', 'request,image,overflow', '--no-shots', '--json'])
+      const report = JSON.parse(withScroll.out) as Report
+
+      expect(withScroll.code).toBe(1)
+      expect(requested).toContain('/lazy-missing.png')
+      expect(report.findings.some(f => f.kind === 'image' && f.selector === 'img.lazy')).toBe(true)
+      expect(report.findings.some(f => f.kind === 'overflow' && f.selector === 'div#reveal')).toBe(true)
+    }
+    finally {
+      await server.stop(true)
+    }
+  }, 60_000)
+
+  test('interactions execute in exact CLI order (--click then --fill then --click)', async () => {
+    const dir = temp('page-order-')
+    const file = `${dir}/order.html`
+
+    await Bun.write(file, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Order</title><style>body{font-family:monospace;margin:16px}#form,#result{display:none}#form.open{display:block}#result.shown{display:block;width:700px}</style><button id="open" onclick="document.getElementById('form').classList.add('open')">Open</button><div id="form"><input id="name" aria-label="Name"><button id="save" onclick="if(document.getElementById('name').value==='hi')document.getElementById('result').classList.add('shown')">Save</button></div><div id="result">Saved</div>`)
+
+    const run = await page(['check', file, '-w', '400', '--click', '#open', '--fill', '#name=hi', '--click', '#save', '--only', 'overflow', '--no-shots', '--json'])
+    const report = JSON.parse(run.out) as Report
+
+    expect(run.code).toBe(1)
+    expect(report.findings.some(f => f.kind === 'overflow' && f.selector === 'div#result')).toBe(true)
+  }, 60_000)
+
+  test('-k / --insecure allows self-signed HTTPS certificates', async () => {
+    const dir = temp('page-tls-')
+    const keyPath = `${dir}/key.pem`
+    const certPath = `${dir}/cert.pem`
+    const certProc = Bun.spawnSync(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath, '-days', '1', '-nodes', '-subj', '/CN=127.0.0.1'])
+
+    expect(certProc.exitCode).toBe(0)
+
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      tls: {
+        key: Bun.file(keyPath),
+        cert: Bun.file(certPath),
+      },
+      fetch() {
+        return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TLS</title><style>body{font-family:monospace;margin:16px}</style><p>Secure dev</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } })
+      },
+    })
+
+    try {
+      const strict = await page(['check', server.url.href, '-w', '800', '--no-shots', '--json'])
+
+      expect(strict.code).toBe(2)
+
+      const insecure = await page(['check', server.url.href, '-w', '800', '-k', '--no-shots', '--json'])
+
+      expect(insecure.code).toBe(0)
+    }
+    finally {
+      await server.stop(true)
+    }
   }, 60_000)
 })
