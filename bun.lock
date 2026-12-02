@@ -63,7 +63,7 @@
     },
     "packages/dl": {
       "name": "@kaynooo/cli-dl",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "bin": {
         "dl": "./dist/cli.js",
       },
