@@ -476,11 +476,11 @@ describe('page check new DOM checks and workflow options', () => {
     expect(report.findings.some(f => f.kind === 'overflow' && f.selector === 'div#result')).toBe(true)
   }, 60_000)
 
-  test('-k / --insecure allows self-signed HTTPS certificates', async () => {
+  test.skipIf(Bun.which('openssl') === null)('-k / --insecure allows self-signed HTTPS certificates', async () => {
     const dir = temp('page-tls-')
     const keyPath = `${dir}/key.pem`
     const certPath = `${dir}/cert.pem`
-    const certProc = Bun.spawnSync(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath, '-days', '1', '-nodes', '-subj', '/CN=127.0.0.1'])
+    const certProc = Bun.spawnSync([Bun.which('openssl') ?? 'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath, '-days', '1', '-nodes', '-subj', '/CN=127.0.0.1'])
 
     expect(certProc.exitCode).toBe(0)
 
