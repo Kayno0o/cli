@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { onTerminal, tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
+import { TEST_CA_PEM, TEST_LEAF_PEM } from './cert.test'
 
 const CLI = new URL('../src/cli.ts', import.meta.url).pathname
 const temp = tempDirs()
@@ -18,8 +19,8 @@ async function typedOnTerminal(args: string[], prompt: string, typed: string): P
   }, { env: { ...process.env, NO_COLOR: '1', TZ: 'UTC' }, cols: 120 })
 }
 
-function dev(args: string[], stdin?: string) {
-  const result = Bun.spawnSync([process.execPath, CLI, ...args], { stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1', TZ: 'UTC' } })
+function dev(args: string[], stdin?: string, extraEnv?: Record<string, string>) {
+  const result = Bun.spawnSync([process.execPath, CLI, ...args], { stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1', TZ: 'UTC', ...extraEnv } })
 
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() }
 }
@@ -258,11 +259,173 @@ describe('dev hash', () => {
   })
 })
 
+describe('dev hmac', () => {
+  const expected = '88aab3ede8d3adf94d26ab90d3bafd4a2083070c3bcce9c014ee04a443847c0b'
+
+  test('computes hex and base64 HMAC from arg or stdin', () => {
+    expect(dev(['hmac', 'sha256', 'secret', 'hello']).out).toBe(`${expected}\n`)
+    expect(dev(['hmac', 'sha256', 'secret'], 'hello').out).toBe(`${expected}\n`)
+    expect(dev(['hmac', 'sha256', 'secret', 'hello', '--encoding', 'base64']).out).toBe('iKqz7ejTrflNJquQ07r9SiCDBww7zOnAFO4EpEOEfAs=\n')
+    expect(JSON.parse(dev(['hmac', 'sha256', 'secret', 'hello', '--json']).out)).toEqual({
+      algorithm: 'sha256',
+      encoding: 'hex',
+      digest: expected,
+    })
+  })
+
+  test('supports -, --secret-env and --secret-file, and masked TTY prompt', async () => {
+    expect(dev(['hmac', 'sha256', '-', 'hello'], 'secret\n').out).toBe(`${expected}\n`)
+    expect(dev(['hmac', 'sha256', '--secret-env', 'TEST_HMAC_SECRET'], 'hello', { TEST_HMAC_SECRET: 'secret' }).out).toBe(`${expected}\n`)
+
+    const dir = temp('dev-hmac-')
+    const keyFile = join(dir, 'secret.txt')
+
+    writeFileSync(keyFile, 'secret\n')
+    expect(dev(['hmac', 'sha256', '--secret-file', keyFile, 'hello']).out).toBe(`${expected}\n`)
+
+    const { code, screen, raw } = await typedOnTerminal(['hmac', 'sha256', '-', 'hello'], 'the secret', 'typed_key_42')
+    const ttyExpected = dev(['hmac', 'sha256', 'typed_key_42', 'hello']).out.trim()
+
+    expect(code).toBe(0)
+    expect(screen).toContain(ttyExpected)
+    expect(raw).not.toContain('typed_key_42')
+  })
+
+  test('--verify strips webhook prefix, exits 0 on match and 1 on mismatch', () => {
+    const ok = dev(['hmac', 'sha256', 'secret', 'hello', '--verify', `sha256=${expected}`])
+
+    expect(ok.code).toBe(0)
+    expect(ok.out).toContain('valid')
+
+    const bad = dev(['hmac', 'sha256', 'secret', 'hello', '--verify', 'sha256=deadbeef', '--json'])
+
+    expect(bad.code).toBe(1)
+    expect(JSON.parse(bad.out)).toEqual({
+      algorithm: 'sha256',
+      encoding: 'hex',
+      valid: false,
+      expected: 'deadbeef',
+      actual: expected,
+    })
+  })
+
+  test('exit 1 on missing env/file, 2 on usage errors', () => {
+    expect(dev(['hmac', 'sha256', '--secret-env', 'UNSET_HMAC_VAR_XYZ', 'hello']).code).toBe(1)
+    expect(dev(['hmac', 'sha256', '--secret-file', '/nonexistent', 'hello']).code).toBe(1)
+    expect(dev(['hmac', 'md5', 'secret', 'hello']).code).toBe(2)
+    expect(dev(['hmac', 'sha256']).code).toBe(2)
+    expect(dev(['hmac', 'sha256', '-'], 'piped').code).toBe(2)
+  })
+})
+
+describe('dev cert', () => {
+  test('inspects a single PEM cert from file or stdin, and chains', () => {
+    const dir = temp('dev-cert-')
+    const leafPath = join(dir, 'leaf.pem')
+    const chainPath = join(dir, 'chain.pem')
+
+    writeFileSync(leafPath, TEST_LEAF_PEM)
+    writeFileSync(chainPath, `${TEST_LEAF_PEM}\n${TEST_CA_PEM}\n`)
+
+    const single = dev(['cert', leafPath])
+
+    expect(single.code).toBe(0)
+    expect(single.out).toContain('CN=app.example.com')
+    expect(single.out).toContain('DNS:app.example.com')
+    expect(single.out).toContain('ec (prime256v1)')
+
+    const singleJson = JSON.parse(dev(['cert', '--json'], TEST_LEAF_PEM).out) as { ca: boolean, sans: string[] }
+
+    expect(singleJson.ca).toBe(false)
+    expect(singleJson.sans).toContain('DNS:*.example.com')
+
+    const chainJson = JSON.parse(dev(['cert', chainPath, '--json']).out) as { ca: boolean }[]
+
+    expect(chainJson).toHaveLength(2)
+    expect(chainJson[1]!.ca).toBe(true)
+
+    const chainText = dev(['cert', chainPath])
+
+    expect(chainText.out).toContain('certificate 1/2')
+    expect(chainText.out).toContain('certificate 2/2')
+  })
+
+  test('exit 1 on invalid PEM or missing file, 2 with nothing given', () => {
+    expect(dev(['cert', '/nonexistent.pem']).code).toBe(1)
+    expect(dev(['cert'], 'not a pem').code).toBe(1)
+    expect(dev(['cert']).code).toBe(2)
+  })
+})
+
+describe('dev cidr', () => {
+  test('prints IPv4 and IPv6 subnet info and --json', () => {
+    const v4 = dev(['cidr', '192.168.1.42/24'])
+
+    expect(v4.code).toBe(0)
+    expect(v4.out).toContain('network     192.168.1.0')
+    expect(v4.out).toContain('broadcast   192.168.1.255')
+    expect(v4.out).toContain('netmask     255.255.255.0')
+    expect(v4.out).toContain('usable      254')
+
+    const v6 = JSON.parse(dev(['cidr', '2001:db8::1/64', '--json']).out) as { version: number, network: string, total: string }
+
+    expect(v6).toMatchObject({ version: 6, network: '2001:db8::', total: '18446744073709551616' })
+  })
+
+  test('--contains exits 0 when inside, 1 when outside, 2 on invalid IP', () => {
+    expect(dev(['cidr', '10.0.0.0/8', '--contains', '10.1.2.3']).code).toBe(0)
+    expect(dev(['cidr', '10.0.0.0/8', '--contains', '11.0.0.1']).code).toBe(1)
+    expect(JSON.parse(dev(['cidr', '10.0.0.0/8', '--contains', '10.1.2.3', '--json']).out)).toEqual({
+      cidr: '10.0.0.0/8',
+      version: 4,
+      ip: '10.1.2.3',
+      contained: true,
+    })
+    expect(dev(['cidr', '10.0.0.0/8', '--contains', 'not-an-ip']).code).toBe(2)
+    expect(dev(['cidr', 'not-a-cidr']).code).toBe(1)
+  })
+})
+
+describe('dev regex', () => {
+  test('matches with flags, literals, stdin and capture groups', () => {
+    const res = dev(['regex', '(?<year>\\d{4})-(?<month>\\d{2})', '2026-12'])
+
+    expect(res.code).toBe(0)
+    expect(res.out).toContain('#1 [0..7]')
+    expect(res.out).toContain('$1')
+    expect(res.out).toContain('year')
+
+    const literal = JSON.parse(dev(['regex', '/foo/gi', '--json'], 'FOO bar foo').out) as { matched: boolean, count: number }
+
+    expect(literal).toMatchObject({ matched: true, count: 2 })
+
+    const flagged = JSON.parse(dev(['regex', 'foo', 'FOO bar foo', '-f', 'i', '--json']).out) as { count: number }
+
+    expect(flagged.count).toBe(1)
+  })
+
+  test('exits 1 on no match and 2 on invalid regex or missing text', () => {
+    const miss = dev(['regex', 'xyz', 'abc', '--json'])
+
+    expect(miss.code).toBe(1)
+    expect(JSON.parse(miss.out)).toMatchObject({ matched: false, count: 0, matches: [] })
+    expect(dev(['regex', '[unclosed', 'abc']).code).toBe(2)
+    expect(dev(['regex', 'abc']).code).toBe(2)
+  })
+})
+
 describe('dev __complete', () => {
   test('lists the commands and a command\'s values', () => {
-    expect(dev(['__complete', '']).out).toContain('password')
+    const commands = dev(['__complete', '']).out
+
+    expect(commands).toContain('password')
+    expect(commands).toContain('hmac')
+    expect(commands).toContain('cert')
+    expect(commands).toContain('cidr')
+    expect(commands).toContain('regex')
     expect(dev(['__complete', 'password', '']).out).toBe('16\n24\n32\n48\n64\n')
     expect(dev(['__complete', 'password', '16', '']).out).toContain('hex\thexadecimal')
     expect(dev(['__complete', 'hash', '']).out).toContain('sha256')
+    expect(dev(['__complete', 'hmac', '']).out).toContain('sha256')
   })
 })

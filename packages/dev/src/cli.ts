@@ -1,19 +1,25 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 
 import type { ExitRow } from '@kaynooo/cli-kit'
+import type { CertInfo } from './cert'
 import type { Encoding } from './encode'
 import type { Algorithm } from './hash'
+import type { HmacAlgorithm, HmacEncoding } from './hmac'
 import type { Format } from './password'
 import process from 'node:process'
 import { badUsage, copyOption, copyText, fail, isInteractive, isStdinPiped, jsonOption, oneOf, paint, parse, printJson, runCli, wholeNumber, writeErr } from '@kaynooo/cli-kit'
 import { input } from '@kaynooo/cli-kit/prompt'
+import { inspectPemChain } from './cert'
+import { cidrContains, parseCidr, parseIp } from './cidr'
 import { CONVERT_FORMATS, formatStructured, normalizeFormat, parseStructured } from './convert'
 import { evaluateCron } from './cron'
 import { decodeValue, encodeValue, ENCODINGS } from './encode'
 import { ALGORITHMS, hashHex, hashStream } from './hash'
+import { computeHmac, HMAC_ALGORITHMS, HMAC_ENCODINGS, verifyHmac } from './hmac'
 import { hexId, monotonic, nextUlid, nextUuidV7, ulid, uuidV4, uuidV7 } from './ids'
 import { claimTimes, decodeJwt } from './jwt'
 import { BCRYPT_MAX_BYTES, bcryptHash, DEFAULT_LENGTH, FORMATS, generatePassword } from './password'
+import { matchRegex } from './regex'
 import { convert } from './ts'
 import { urlParts } from './url'
 
@@ -468,12 +474,350 @@ export async function convertCommand(args: string[]): Promise<number> {
   return 0
 }
 
+const HMAC_USAGE = `dev hmac <sha256|sha1|sha512> <secret|-> [text]: computes or verifies an HMAC digest
+
+The secret is an argument, "-" (asks masked on a terminal or reads stdin), --secret-env <VAR> or --secret-file <path>. When [text] is omitted, the payload is read from stdin. With --verify <signature>, optional sha256=/sha1=/sha512= prefixes are stripped and the comparison is constant-time.`
+
+const HMAC_EXITS: ExitRow[] = [
+  [0, 'it printed the digest or the signature matched'],
+  [1, 'the signature did not match, or the secret source could not be read'],
+  [2, 'a usage error'],
+  [130, 'the prompt was cancelled'],
+]
+
+const HMAC_OPTIONS = {
+  'encoding': { type: 'string', choices: HMAC_ENCODINGS, description: 'digest encoding (default hex)' },
+  'verify': { type: 'string', description: 'verify against an expected signature (constant-time, strips optional alg= prefix)' },
+  'secret-env': { type: 'string', conflicts: ['secret-file'], description: 'read the secret from this environment variable' },
+  'secret-file': { type: 'string', conflicts: ['secret-env'], description: 'read the secret from this file' },
+  'json': jsonOption('{algorithm, encoding, digest} or with --verify {algorithm, encoding, valid, expected, actual}'),
+} as const
+
+export async function hmac(args: string[]): Promise<number> {
+  const { values, positionals } = parse(args, HMAC_USAGE, HMAC_OPTIONS, {
+    exits: HMAC_EXITS,
+    positionals: ['<algorithm>', '[secret]', '[text]'],
+    candidates: { '<algorithm>': () => [...HMAC_ALGORITHMS] },
+    replaces: 'openssl dgst -sha256 -hmac and hand-written webhook signature checks',
+    examples: [
+      'dev hmac sha256 mysecret "hello"',
+      ['echo -n "payload" | dev hmac sha256 --secret-env WEBHOOK_SECRET --verify "sha256=..."', 'verify a GitHub or Forgejo webhook signature'],
+      ['dev hmac sha512 - "hello" --encoding base64', 'prompt for the secret and output base64'],
+    ],
+  })
+  const algorithm: HmacAlgorithm = oneOf(positionals[0], '<algorithm>', HMAC_ALGORITHMS)
+  const encoding: HmacEncoding = values.encoding ?? 'hex'
+  const secretEnv = values['secret-env']
+  const secretFile = values['secret-file']
+  let secret: string
+  let textArg: string | undefined
+
+  if (secretEnv !== undefined) {
+    if (positionals[2] !== undefined)
+      badUsage('do not pass a secret argument with --secret-env')
+
+    const envValue = process.env[secretEnv]
+
+    if (envValue === undefined)
+      return fail(`environment variable ${secretEnv} is not set`, 1)
+
+    secret = envValue
+    textArg = positionals[1]
+  }
+  else if (secretFile !== undefined) {
+    if (positionals[2] !== undefined)
+      badUsage('do not pass a secret argument with --secret-file')
+
+    const source = Bun.file(secretFile)
+
+    if (!await source.exists())
+      return fail(`no file ${secretFile}`, 1)
+
+    secret = (await source.text()).replace(TRAILING_NEWLINE, '')
+    textArg = positionals[1]
+  }
+  else {
+    const secretArg = positionals[1]
+
+    if (secretArg === undefined)
+      badUsage('give <secret> (or "-", --secret-env, --secret-file)')
+
+    textArg = positionals[2]
+
+    if (secretArg === '-') {
+      if (textArg === undefined && !isInteractive())
+        badUsage('cannot read both secret and text from stdin; pass [text], --secret-env, or --secret-file')
+
+      secret = await secretInput('the secret')
+    }
+    else {
+      secret = secretArg
+    }
+  }
+
+  const data = await bytesInput(textArg, 'the text')
+
+  if (values.verify !== undefined) {
+    const result = verifyHmac(algorithm, secret, data, values.verify, encoding)
+
+    if (values.json === true) {
+      printJson(result)
+
+      return result.valid ? 0 : 1
+    }
+
+    const { green, red } = paint(process.stdout)
+
+    if (result.valid) {
+      printRows([['status', green('valid')], ['algorithm', algorithm], ['encoding', encoding], ['digest', result.actual]])
+
+      return 0
+    }
+
+    printRows([['status', red('invalid')], ['algorithm', algorithm], ['encoding', encoding], ['expected', result.expected], ['actual', result.actual]])
+
+    return 1
+  }
+
+  const digest = computeHmac(algorithm, secret, data, encoding)
+
+  if (values.json === true)
+    printJson({ algorithm, encoding, digest })
+  else
+    console.log(digest)
+
+  return 0
+}
+
+const CERT_USAGE = `dev cert [file]: inspects one or more PEM X.509 certificates from a file or stdin
+
+Supports certificate chains (multiple PEM blocks). Prints subject, issuer, SANs, validity dates and days left, serial, SHA-256 fingerprint, CA flag and key type.`
+
+const CERT_EXITS: ExitRow[] = [
+  [0, 'it inspected the certificate(s)'],
+  [1, 'the file does not exist or is not a valid PEM certificate'],
+  [2, 'a usage error'],
+]
+
+function certRows(cert: CertInfo): [string, string][] {
+  const { green, red, yellow } = paint(process.stdout)
+  let validity: string
+
+  if (cert.status === 'expired')
+    validity = red(`expired ${Math.abs(cert.daysLeft)}d ago`)
+  else if (cert.status === 'not-yet-valid')
+    validity = yellow('not yet valid')
+  else if (cert.daysLeft <= 30)
+    validity = yellow(`valid, ${cert.daysLeft}d left`)
+  else
+    validity = green(`valid, ${cert.daysLeft}d left`)
+
+  return [
+    ['subject', cert.subject],
+    ['issuer', cert.issuer],
+    ...cert.sans.length > 0 ? [['sans', cert.sans.join(', ')] as [string, string]] : [],
+    ['valid from', cert.validFrom],
+    ['valid to', `${cert.validTo}  (${validity})`],
+    ['serial', cert.serial],
+    ['sha256', cert.fingerprint256],
+    ['ca', cert.ca ? 'yes' : 'no'],
+    ['key', cert.keyType],
+  ]
+}
+
+export async function cert(args: string[]): Promise<number> {
+  const { values, positionals } = parse(args, CERT_USAGE, {
+    json: jsonOption('{subject, issuer, sans, validFrom, validTo, daysLeft, status, serial, fingerprint256, ca, keyType} or an array for a chain'),
+  }, {
+    exits: CERT_EXITS,
+    positionals: ['[file]'],
+    replaces: 'openssl x509 -in <file> -noout -text',
+    examples: ['dev cert fullchain.pem', ['cat server.crt | dev cert --json', 'inspect a piped certificate as JSON']],
+  })
+  const file = positionals[0]
+  let raw: string
+
+  if (file === undefined || file === '-') {
+    raw = await textInput(undefined, 'a certificate')
+  }
+  else {
+    const source = Bun.file(file)
+
+    if (!await source.exists())
+      return fail(`no file ${file}`, 1)
+
+    raw = await source.text()
+  }
+
+  const certs = reading(() => inspectPemChain(raw))
+
+  if (values.json === true) {
+    printJson(certs.length === 1 ? certs[0] : certs)
+
+    return 0
+  }
+
+  const { bold } = paint(process.stdout)
+
+  for (const [index, item] of certs.entries()) {
+    if (certs.length > 1) {
+      if (index > 0)
+        console.log('')
+
+      console.log(bold(`certificate ${index + 1}/${certs.length}`))
+    }
+
+    printRows(certRows(item))
+  }
+
+  return 0
+}
+
+const CIDR_USAGE = `dev cidr <cidr> [--contains <ip>]: calculates IPv4 or IPv6 subnet details, or checks if an IP belongs to the CIDR`
+
+const CIDR_EXITS: ExitRow[] = [
+  [0, 'it described the CIDR or the IP is inside it'],
+  [1, 'the CIDR is invalid or the IP is outside it'],
+  [2, 'a usage error'],
+]
+
+export function cidr(args: string[]): number {
+  const { values, positionals } = parse(args, CIDR_USAGE, {
+    contains: { type: 'string', description: 'check whether this IP address falls inside <cidr>' },
+    json: jsonOption('{cidr, version, prefix, network, broadcast?, netmask?, firstHost, lastHost, total, usable} or with --contains {cidr, version, ip, contained}'),
+  }, {
+    exits: CIDR_EXITS,
+    positionals: ['<cidr>'],
+    replaces: 'ipcalc, sipcalc and subnet math by hand',
+    examples: [
+      'dev cidr 192.168.1.42/24',
+      'dev cidr 2001:db8::1/64',
+      ['dev cidr 10.0.0.0/8 --contains 10.42.0.1', 'check membership (exits 0 if inside, 1 if outside)'],
+    ],
+  })
+  const info = reading(() => parseCidr(positionals[0]))
+
+  if (values.contains !== undefined) {
+    try {
+      parseIp(values.contains)
+    }
+    catch {
+      badUsage(`--contains takes an IP address, not ${values.contains}`)
+    }
+
+    const result = cidrContains(positionals[0], values.contains)
+
+    if (values.json === true) {
+      printJson({ cidr: result.cidr.cidr, version: result.cidr.version, ip: result.ip.normalized, contained: result.contained })
+
+      return result.contained ? 0 : 1
+    }
+
+    const { green, red } = paint(process.stdout)
+
+    printRows([
+      ['cidr', result.cidr.cidr],
+      ['ip', result.ip.normalized],
+      ['contained', result.contained ? green('yes') : red('no')],
+    ])
+
+    return result.contained ? 0 : 1
+  }
+
+  if (values.json === true) {
+    printJson(info)
+
+    return 0
+  }
+
+  const rows: [string, string][] = [
+    ['cidr', info.cidr],
+    ['version', `IPv${info.version}`],
+    ['network', info.network],
+    ...info.broadcast !== undefined ? [['broadcast', info.broadcast] as [string, string]] : [],
+    ...info.netmask !== undefined ? [['netmask', info.netmask] as [string, string]] : [],
+    ['first host', info.firstHost],
+    ['last host', info.lastHost],
+    ['total', info.total],
+    ['usable', info.usable],
+  ]
+
+  printRows(rows)
+
+  return 0
+}
+
+const REGEX_USAGE = `dev regex <pattern> [text] [-f|--flags <flags>]: tests a JavaScript regular expression against an argument or stdin
+
+Accepts either a pattern (default flags: g, override with -f/--flags) or a /pattern/flags literal. Prints each match with its character range and any numbered or named capture groups.`
+
+const REGEX_EXITS: ExitRow[] = [
+  [0, 'at least one match was found'],
+  [1, 'no match was found'],
+  [2, 'invalid regex or a usage error'],
+]
+
+export async function regex(args: string[]): Promise<number> {
+  const { values, positionals } = parse(args, REGEX_USAGE, {
+    flags: { type: 'string', short: 'f', description: 'regex flags such as gi (default g unless /pattern/flags literal sets them)' },
+    json: jsonOption('{pattern, flags, matched, count, matches: [{match, index, end, groups, named}]}'),
+  }, {
+    exits: REGEX_EXITS,
+    positionals: ['<pattern>', '[text]'],
+    replaces: 'opening regex101.com or one-off node -e regex scripts',
+    examples: [
+      'dev regex "(?<year>\\d{4})-(?<month>\\d{2})" "date: 2026-12"',
+      ['dev regex "/foo/i" "FOO bar foo"', 'regex literal syntax with flags'],
+      ['echo "v1.2.3" | dev regex "v(\\d+)\\.(\\d+)\\.(\\d+)" --json', 'match piped text as JSON'],
+    ],
+  })
+  const text = await textInput(positionals[1], 'the text')
+  let result
+
+  try {
+    result = matchRegex(positionals[0], text, values.flags)
+  }
+  catch (error) {
+    badUsage(error instanceof Error ? error.message : String(error))
+  }
+
+  if (values.json === true) {
+    printJson(result)
+
+    return result.matched ? 0 : 1
+  }
+
+  const { dim } = paint(process.stdout)
+
+  if (!result.matched) {
+    console.log(dim('no match'))
+
+    return 1
+  }
+
+  const rows: [string, string][] = []
+
+  for (const [index, item] of result.matches.entries()) {
+    rows.push([`#${index + 1} [${item.index}..${item.end}]`, item.match === '' ? dim('(empty)') : item.match])
+
+    for (const [groupIndex, value] of item.groups.entries())
+      rows.push([`  $${groupIndex + 1}`, value ?? dim('(unmatched)')])
+
+    for (const [name, value] of Object.entries(item.named))
+      rows.push([`  ${name}`, value ?? dim('(unmatched)')])
+  }
+
+  printRows(rows)
+
+  return 0
+}
+
 if (import.meta.main) {
   process.exitCode = await runCli({
     name: 'dev',
-    about: 'small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, URLs, file hashes, cron schedules and JSON/YAML/TOML conversion',
-    replaces: 'openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, crontab.guru, yq and one-off scripts for each',
-    examples: ['dev password', ['dev jwt <token>', 'header, payload and expiry'], ['dev ts 1700000000', 'an epoch as dates'], ['dev id v7', 'time-ordered UUID'], ['dev enc b64url hello', 'URL-safe base64'], ['dev cron "*/5 * * * *"', 'explain a cron schedule'], ['dev convert yaml json config.yml', 'convert YAML to JSON']],
+    about: 'small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, URLs, file hashes, HMACs, X.509 certs, CIDRs, regexes, cron schedules and JSON/YAML/TOML conversion',
+    replaces: 'openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, openssl x509, ipcalc, regex101, crontab.guru, yq and one-off scripts for each',
+    examples: ['dev password', ['dev jwt <token>', 'header, payload and expiry'], ['dev ts 1700000000', 'an epoch as dates'], ['dev id v7', 'time-ordered UUID'], ['dev enc b64url hello', 'URL-safe base64'], ['dev hmac sha256 secret "hello"', 'HMAC-SHA256 digest'], ['dev cert fullchain.pem', 'inspect a PEM certificate'], ['dev cidr 192.168.1.42/24', 'subnet details'], ['dev regex "/\\d+/g" "a1 b22"', 'test a regex'], ['dev cron "*/5 * * * *"', 'explain a cron schedule'], ['dev convert yaml json config.yml', 'convert YAML to JSON']],
     commands: {
       password: { summary: 'a random password, or its bcrypt hash', run: password },
       jwt: { summary: 'decode a JWT without verifying it, expiry shown as dates', run: jwt },
@@ -483,6 +827,10 @@ if (import.meta.main) {
       dec: { summary: 'decode b64, b64url, hex, url or html', run: dec },
       url: { summary: 'the parts of a URL and its decoded query', run: url },
       hash: { summary: 'sha256, sha1, md5 or sha512 of a file or stdin', run: hash },
+      hmac: { summary: 'compute or verify sha256, sha1 or sha512 HMAC digests', run: hmac },
+      cert: { summary: 'inspect PEM X.509 certificate(s) from a file or stdin', run: cert },
+      cidr: { summary: 'calculate IPv4/IPv6 subnet ranges and check membership', run: async args => Promise.resolve(cidr(args)) },
+      regex: { summary: 'test a regex and show match ranges and capture groups', run: regex },
       cron: { summary: 'explain a cron expression and list its next run times', run: async args => Promise.resolve(cron(args)) },
       convert: { summary: 'convert between json, yaml and toml', run: convertCommand },
     },

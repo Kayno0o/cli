@@ -11,14 +11,19 @@ bun add -g @kaynooo/cli-dev
 | `dev password [length] [format] [-b\|--bcrypt [password]] [--copy]` | `length` random bytes (default 32) as `hex`, `base64` (default) or `base64url`, printed, and copied with `wl-copy` under `--copy`; `--bcrypt` prints the hash of the password given, or of a generated one |
 | `dev jwt [token]` | header and payload of a JWT, `iat`, `nbf` and `exp` as local and UTC dates with how far from now; the signature is not verified |
 | `dev ts [value]` | epoch seconds or milliseconds (told apart by size), an ISO date or date-time, or a duration such as `90m` or `2h30m`, as local and UTC dates; no value is now, `-` reads stdin |
-| `dev uuid [-n <count>] [--v7]` | random UUIDs, version 4 or 7 |
-| `dev ulid [-n <count>]` | random ULIDs |
-| `dev b64 [-d] [--url] [text]` | base64 of the text, or with `-d` the text behind it (either alphabet, padding optional) |
+| `dev id [uuid\|v7\|ulid\|hex] [-n <count>] [--bytes <n>]` | random or time-ordered identifiers: UUID v4 (default), monotonic UUID v7, ULID or random hex |
+| `dev enc <b64\|b64url\|hex\|url\|html> [text]` | encodes an argument or stdin as base64, base64url, hex, URL-encoded or HTML-escaped text |
+| `dev dec <b64\|b64url\|hex\|url\|html> [text]` | decodes base64, base64url, hex, URL-encoded or HTML-escaped text |
 | `dev url [url]` | the parts of a URL and its decoded query |
 | `dev hash <sha256\|sha1\|md5\|sha512> [file]` | the hex digest of a file or of stdin |
-| `dev ip [-4\|-6]` | the public IP address of this host, over IPv4 or IPv6 only when asked (needs `curl`) |
+| `dev hmac <sha256\|sha1\|sha512> <secret\|-> [text]` | computes or verifies (`--verify <sig>`) an HMAC digest as `hex` or `base64`; secret via arg, `-`, `--secret-env`, or `--secret-file` |
+| `dev cert [file]` | inspects PEM X.509 certificate(s) or chains from a file or stdin: subject, issuer, SANs, validity and days left, serial, SHA-256 fingerprint, CA flag and key type |
+| `dev cidr <cidr> [--contains <ip>]` | calculates IPv4 or IPv6 subnet ranges, netmask/broadcast and host counts, or checks whether an IP falls inside the CIDR |
+| `dev regex <pattern> [text] [-f\|--flags <flags>]` | tests a JavaScript regex (or `/pattern/flags` literal) against an argument or stdin, printing match ranges and numbered/named capture groups |
+| `dev cron <expression> [-n <count>] [--zone <iana>]` | explains a 5-field cron schedule (or `@macro`) and lists its upcoming run times |
+| `dev convert <from> <to> [file] [--compact]` | converts structured data between `json` (with JSONC comments), `yaml`/`yml` and `toml` |
 
-`--json` prints the structured result of every command. `jwt` and `ts` take `--zone <IANA zone>` for the local dates instead of the host's.
+`--json` prints the structured result of every command. `jwt`, `ts` and `cron` take `--zone <IANA zone>` for the local dates instead of the host's.
 
 Fish completes it through the bin itself: `dev __complete`, installed for every bin by `cli completions fish --install`.
 
@@ -32,5 +37,9 @@ The password is read from `crypto.getRandomValues` and written as `openssl rand 
 
 - `ts` reads an ISO date-time without a zone, and a bare date, in the local zone (`--zone` to change it); one ending in `Z` or an offset carries its own. A number of 12 digits or more is milliseconds.
 - `ts` reads stdin only for `-`, so a bare `dev ts` always means now, even in a script whose stdin is a pipe.
-- `b64` encodes the bytes it is given, so `echo hi | dev b64` includes the newline, as `base64` does.
-- Exit codes: 0 done, 1 the input could not be read (not a JWT, not base64, no such file), 2 a usage error.
+- `enc` encodes the bytes it is given, so `echo hi | dev enc b64` includes the newline, as `base64` does.
+- `hmac --verify` uses a constant-time comparison and strips optional `sha256=`, `sha1=` and `sha512=` webhook prefixes (GitHub/Forgejo style).
+- `cert` supports PEM chains with multiple `-----BEGIN CERTIFICATE-----` blocks; `--json` prints an object for a single certificate and an array for a chain.
+- `cidr` handles IPv4 `/31` (RFC 3021, 2 usable hosts) and `/32` (1 usable host) as well as IPv6 subnets up to `/128`.
+- `regex` defaults to `g` when given a plain pattern, or preserves the exact flags of a `/pattern/flags` literal.
+- Exit codes: 0 done / matched / contained, 1 the input could not be read, no match, mismatch or IP outside CIDR, 2 a usage error or invalid regex.
