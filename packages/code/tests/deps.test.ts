@@ -1,0 +1,185 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tempDirs } from '@kaynooo/cli-kit/test'
+import { describe, expect, test } from 'bun:test'
+import { analyzeDeps, parseJsonc, resolveLocal, TsConfigResolver } from '../src/deps'
+
+const temp = tempDirs()
+const CLI = [new URL('../src/cli.ts', import.meta.url).pathname, 'deps']
+
+function write(dir: string, path: string, text: string): void {
+  mkdirSync(join(dir, path, '..'), { recursive: true })
+  writeFileSync(join(dir, path), text)
+}
+
+function runDeps(dir: string, args: string[]) {
+  const result = Bun.spawnSync([process.execPath, ...CLI, ...args], { cwd: dir, stdout: 'pipe', stderr: 'pipe' })
+
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() }
+}
+
+describe('parseJsonc', () => {
+  test('strips line comments, block comments and trailing commas while preserving strings', () => {
+    const raw = `{
+      // single-line comment
+      "compilerOptions": {
+        /* block
+           comment */
+        "baseUrl": ".",
+        "paths": {
+          "@/*": ["./src/*", /* inline */ ],
+          "url": ["https://example.com//keep, }"],
+        }, // trailing comma before brace
+      },
+    }`
+
+    expect(parseJsonc(raw)).toEqual({
+      compilerOptions: {
+        baseUrl: '.',
+        paths: {
+          '@/*': ['./src/*'],
+          'url': ['https://example.com//keep, }'],
+        },
+      },
+    })
+  })
+})
+
+describe('tsconfig alias resolution', () => {
+  test('resolves paths wildcards, exact aliases, index barrels, .js-to-.ts and JSONC comments', async () => {
+    const dir = temp('deps-paths-')
+
+    write(dir, 'tsconfig.json', `{
+      // JSONC tsconfig with trailing commas
+      "compilerOptions": {
+        "paths": {
+          "@/*": ["./src/*"],
+          "~/*": ["./src/shared/*", "./src/fallback/*"],
+          "@config": ["./src/config.ts"],
+        },
+      },
+    }`)
+    write(dir, 'src/config.ts', 'export const PORT = 3000\n')
+    write(dir, 'src/utils/index.ts', 'export const sum = (a: number, b: number) => a + b\n')
+    write(dir, 'src/utils/format.ts', 'export const fmt = (n: number) => String(n)\nexport const unusedFmt = () => ""\n')
+    write(dir, 'src/fallback/logger.ts', 'export const log = (msg: string) => msg\n')
+    write(dir, 'src/types.ts', 'export interface User {\n  id: string\n}\n')
+    write(dir, 'src/app/entry.ts', [
+      'import { PORT } from "@config"',
+      'import { sum } from "@/utils"',
+      'import { fmt } from "@/utils/format.js"',
+      'import { log } from "~/logger"',
+      'import type {',
+      '  User,',
+      '} from "@/types"',
+      'import { join } from "node:path"',
+      'export const run = (u: User) => log(fmt(sum(PORT, u.id.length)) + join("a", "b"))',
+    ].join('\n'))
+
+    const [entryReport, utilsIndexReport, formatReport] = await analyzeDeps(
+      ['src/app/entry.ts', 'src/utils/index.ts', 'src/utils/format.ts'],
+      dir,
+    )
+
+    expect(entryReport?.imports).toEqual([
+      'src/config.ts',
+      'src/fallback/logger.ts',
+      'src/types.ts',
+      'src/utils/format.ts',
+      'src/utils/index.ts',
+    ])
+    expect(utilsIndexReport?.importers).toEqual(['src/app/entry.ts'])
+    expect(formatReport?.importers).toEqual(['src/app/entry.ts'])
+    expect(formatReport?.unusedExports).toEqual(['unusedFmt'])
+  })
+
+  test('resolves bare baseUrl imports and keeps relative directory index imports working', async () => {
+    const dir = temp('deps-baseurl-')
+
+    write(dir, 'tsconfig.json', JSON.stringify({
+      compilerOptions: {
+        baseUrl: './src',
+      },
+    }))
+    write(dir, 'src/lib/math.ts', 'export const add = (a: number, b: number) => a + b\n')
+    write(dir, 'src/helpers/index.ts', 'export const id = <T>(x: T) => x\n')
+    write(dir, 'src/app.ts', 'import { add } from "lib/math"\nimport { id } from "./helpers"\nexport const out = id(add(1, 2))\n')
+
+    const [report] = await analyzeDeps(['src/app.ts'], dir)
+
+    expect(report?.imports).toEqual(['src/helpers/index.ts', 'src/lib/math.ts'])
+  })
+
+  test('follows local extends chains (string and array) and guards against cycles', () => {
+    const dir = temp('deps-extends-')
+
+    write(dir, 'tsconfig.base.json', `{
+      /* shared aliases */
+      "compilerOptions": {
+        "paths": {
+          "@shared/*": ["./shared/*"],
+          "@override/*": ["./shared/old/*"],
+        },
+      },
+    }`)
+    write(dir, 'packages/web/tsconfig.extra.json', `{
+      "compilerOptions": {
+        "paths": {
+          "@extra/*": ["./extra/*"],
+        },
+      },
+    }`)
+    write(dir, 'packages/web/tsconfig.json', `{
+      "extends": ["../../tsconfig.base", "./tsconfig.extra.json", "@nonexistent/pkg/tsconfig.json"],
+      "compilerOptions": {
+        "paths": {
+          "@override/*": ["./src/new/*"],
+          "@/*": ["./src/*"],
+        },
+      },
+    }`)
+    write(dir, 'shared/util.ts', 'export const u = 1\n')
+    write(dir, 'shared/old/item.ts', 'export const oldItem = 1\n')
+    write(dir, 'packages/web/extra/feat.ts', 'export const feat = 1\n')
+    write(dir, 'packages/web/src/new/item.ts', 'export const newItem = 2\n')
+    write(dir, 'packages/web/src/comp.ts', 'export const comp = 3\n')
+    write(dir, 'packages/web/src/pages/home.ts', '')
+
+    const resolver = new TsConfigResolver()
+
+    expect(resolveLocal('packages/web/src/pages/home.ts', '@shared/util', dir, resolver)).toBe('shared/util.ts')
+    expect(resolveLocal('packages/web/src/pages/home.ts', '@extra/feat', dir, resolver)).toBe('packages/web/extra/feat.ts')
+    expect(resolveLocal('packages/web/src/pages/home.ts', '@override/item', dir, resolver)).toBe('packages/web/src/new/item.ts')
+    expect(resolveLocal('packages/web/src/pages/home.ts', '@/comp', dir, resolver)).toBe('packages/web/src/comp.ts')
+    expect(resolveLocal('packages/web/src/pages/home.ts', 'external-pkg', dir, resolver)).toBeUndefined()
+
+    // Cyclic extends must not hang.
+    const cycleDir = temp('deps-extends-cycle-')
+
+    write(cycleDir, 'tsconfig.json', '{ "extends": "./tsconfig.a.json" }')
+    write(cycleDir, 'tsconfig.a.json', '{ "extends": "./tsconfig.json", "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }')
+    write(cycleDir, 'src/a.ts', 'export const a = 1\n')
+    write(cycleDir, 'src/b.ts', '')
+
+    expect(resolveLocal('src/b.ts', '@/a', cycleDir)).toBe('src/a.ts')
+  })
+
+  test('src deps CLI detects cycles and importers through tsconfig aliases', () => {
+    const dir = temp('deps-cli-')
+
+    write(dir, 'tsconfig.json', '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }')
+    write(dir, 'src/a.ts', 'import { b } from "@/b"\nexport const a = () => b\n')
+    write(dir, 'src/b.ts', 'import { a } from "@/a"\nexport const b = () => a\n')
+
+    const res = runDeps(dir, ['src/a.ts', '--json'])
+
+    expect(res.code).toBe(0)
+    expect(JSON.parse(res.out)).toEqual({
+      file: 'src/a.ts',
+      imports: ['src/b.ts'],
+      importers: ['src/b.ts'],
+      cycles: [['src/a.ts', 'src/b.ts', 'src/a.ts']],
+      unusedExports: [],
+    })
+  })
+})

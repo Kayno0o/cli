@@ -12,6 +12,8 @@ src peek --around 'TODO|FIXME' -C 2 src
 errs -- bun check | src peek
 src todo-scan
 src todo-scan --stale
+src deps src/cli.ts
+src dead src
 src hotspots --since '3 months ago' --limit 10
 ```
 
@@ -31,7 +33,14 @@ src hotspots --since '3 months ago' --limit 10
 
 ## src deps
 
-- `src deps <file|folder>...` prints each file's local imports, importers, cycles and unused exports; a folder stands for the JS/TS files under it, one report each, a blank line between. `--json` prints one object for a single file, an array of them for several files or a folder.
+- `src deps <file|folder>...` prints each file's local imports, importers, cycles and unused exports; a folder stands for the JS/TS files under it, one report each, a blank line between. Resolves relative imports as well as `tsconfig.json` `compilerOptions.paths` and `baseUrl` aliases (walking up to the nearest `tsconfig.json`, handling JSONC comments/trailing commas and local `extends` chains). `--json` prints one object for a single file, an array of them for several files or a folder.
+
+## src dead
+
+- `src dead [path...]` scans JS/TS files under the paths (here by default) against the repository's alias-aware dependency graph and reports unreferenced files (0 local importers) and unused exports (exports of referenced files that no other file in the repository imports).
+- Entrypoints are excluded automatically: `package.json` `bin`, `main`, `module` and `exports` targets (including `dist/`/`build/`/`lib/` mapped back to `src/`), `cli.*`, `index.*`, `main.*`, `*.test.*`, `*.spec.*`, `*.config.*`, `*.d.ts`, and files under `tests/`, `__tests__/` or `scripts/`.
+- `--files` shows only unreferenced files, `--exports` shows only unused exports (both by default), `--include-index` also checks `index.*` barrel files (unless explicitly named in `package.json`), `--max-size` raises the 2 MB read limit, and `--json` prints `{unreferencedFiles, unusedExports: [{file, exports}]}`.
+- Exits 0 when nothing dead is found, 1 when unreferenced files or unused exports are found, 2 on a usage error.
 
 ## src todo-scan
 

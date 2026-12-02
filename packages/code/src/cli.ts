@@ -3,6 +3,7 @@
 import process from 'node:process'
 import { runCli } from '@kaynooo/cli-kit'
 import { coupling } from './coupling'
+import { dead } from './dead'
 import { deps } from './deps'
 import { hotspots } from './hotspots'
 import { aroundCmd, defCmd, outlineCmd, peek, refsCmd } from './peek'
@@ -10,9 +11,9 @@ import { todoScan } from './todo-scan'
 
 process.exitCode = await runCli({
   name: 'src',
-  about: 'reads, outlines, graphs and ranks source code: spans, definitions, references, deps, coupling, TODOs and hotspots',
+  about: 'reads, outlines, graphs and ranks source code: spans, definitions, references, deps, dead code, coupling, TODOs and hotspots',
   replaces: 'sed -n N,Mp, grep -n chains and grep -rn TODO',
-  examples: ['src peek src/cli.ts:10-40', 'src def parseArgs src', 'src outline src/cli.ts', 'src deps src/cli.ts', ['src hotspots -n 10', 'the ten files both complex and often edited']],
+  examples: ['src peek src/cli.ts:10-40', 'src def parseArgs src', 'src outline src/cli.ts', 'src deps src/cli.ts', 'src dead src', ['src hotspots -n 10', 'the ten files both complex and often edited']],
   commands: {
     'peek': { summary: 'files or line spans with their line numbers, several in one call', run: peek },
     'def': { summary: 'whole declaration of a symbol (with leading comments)', run: defCmd },
@@ -20,6 +21,7 @@ process.exitCode = await runCli({
     'outline': { summary: 'top-level declarations (including arrow functions), class members and Markdown headings', run: outlineCmd },
     'around': { summary: 'lines around each regex match, overlapping spans merged', run: aroundCmd },
     'deps': { summary: 'imports, importers, circular dependencies and unused exports of a file', run: deps },
+    'dead': { summary: 'unreferenced JS/TS files and unused exports across the repository', run: dead },
     'coupling': { summary: 'pairs of files that frequently change together in git history', run: coupling },
     'todo-scan': { summary: 'the TODO, FIXME, #N and owner/repo#N comments under the paths', run: todoScan },
     'hotspots': { summary: 'the source files ranked by complexity times git churn', run: hotspots },
