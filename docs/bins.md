@@ -85,13 +85,14 @@ db "select count(*) from users"
 db ./app.db "select count(*) from users"  # query a local SQLite file directly
 db schema  # compact map of all tables, columns, PKs, and FKs
 db describe users  # columns, indexes and foreign keys of a table
+db indexes --missing-fk  # indexes, unused indexes (Postgres), and unindexed foreign keys
 db sample users --latest  # newest rows of a table, sensitive columns masked
 db explain "select * from users where email = 'a'"  # the plan, nothing executed
 ```
 
 ## dc
 
-unified Docker Compose CLI — service picker/listing, health & error summary, redacted logs, shell/exec, deterministic ports, and compose passthrough. Package `docker`.
+unified Docker Compose CLI — service picker/listing, health & error summary, redacted logs, masked env, resource stats, shell/exec, deterministic ports, and compose passthrough. Package `docker`.
 
 Instead of: docker compose -f ..., docker compose ps/logs/exec, dlog, dx, and stack port
 
@@ -100,6 +101,8 @@ dc
 dc
 dc health  # every service state, health and recent errors
 dc logs api --tail 50 --no-follow  # redacted logs for api
+dc env api --grep ^DB_  # masked environment variables of api matching ^DB_
+dc stats  # one-shot CPU, memory, I/O and PIDs across running services
 dc shell app  # open a shell inside app
 dc port api  # deterministic FNV-1a port for api
 dc up -d  # pass through to docker compose on the nearest stack
@@ -107,9 +110,9 @@ dc up -d  # pass through to docker compose on the nearest stack
 
 ## dev
 
-small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, URLs, file hashes, cron schedules and JSON/YAML/TOML conversion. Package `dev`.
+small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, URLs, file hashes, HMACs, X.509 certs, CIDRs, regexes, cron schedules and JSON/YAML/TOML conversion. Package `dev`.
 
-Instead of: openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, crontab.guru, yq and one-off scripts for each
+Instead of: openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, openssl x509, ipcalc, regex101, crontab.guru, yq and one-off scripts for each
 
 ```sh
 dev <command> [options]
@@ -118,6 +121,10 @@ dev jwt <token>  # header, payload and expiry
 dev ts 1700000000  # an epoch as dates
 dev id v7  # time-ordered UUID
 dev enc b64url hello  # URL-safe base64
+dev hmac sha256 secret "hello"  # HMAC-SHA256 digest
+dev cert fullchain.pem  # inspect a PEM certificate
+dev cidr 192.168.1.42/24  # subnet details
+dev regex "/\d+/g" "a1 b22"  # test a regex
 dev cron "*/5 * * * *"  # explain a cron schedule
 dev convert yaml json config.yml  # convert YAML to JSON
 ```
@@ -427,9 +434,9 @@ pkg update --apply  # update dependencies safely across workspaces
 
 ## probe
 
-HTTP, DNS, CORS, TLS and public IP diagnostics. Package `probe`.
+HTTP, DNS, CORS, TLS, TCP and public IP diagnostics. Package `probe`.
 
-Instead of: curl -sI chains, openssl s_client, dig @server one-liners and ip lookups
+Instead of: curl -sI chains, openssl s_client, nc -zv, dig @server one-liners and ip lookups
 
 ```sh
 probe <command> [options]
@@ -438,6 +445,7 @@ probe a.test b.test  # one line each
 probe dns -t MX,TXT example.com
 probe cors https://app.test https://api.test/items
 probe tls example.com
+probe tcp example.com:443
 probe ip
 ```
 
@@ -487,7 +495,7 @@ slot ls
 
 ## src
 
-reads, outlines, graphs and ranks source code: spans, definitions, references, deps, coupling, TODOs and hotspots. Package `code`.
+reads, outlines, graphs and ranks source code: spans, definitions, references, deps, dead code, coupling, TODOs and hotspots. Package `code`.
 
 Instead of: sed -n N,Mp, grep -n chains and grep -rn TODO
 
@@ -497,6 +505,7 @@ src peek src/cli.ts:10-40
 src def parseArgs src
 src outline src/cli.ts
 src deps src/cli.ts
+src dead src
 src hotspots -n 10  # the ten files both complex and often edited
 ```
 
@@ -529,7 +538,7 @@ git diff | view
 
 ## waitfor
 
-waits until a file shows a line, a port listens, a URL answers 2xx, a Docker service is healthy, a process exits or a command exits 0. Package `wait`.
+waits until a file shows a line or goes idle, a port listens or frees up, a URL answers 2xx, a Docker service is healthy, a process exits or a command exits 0. Package `wait`.
 
 Instead of: sleep loops, tail -f and until ! pgrep -f
 
@@ -537,6 +546,8 @@ Instead of: sleep loops, tail -f and until ! pgrep -f
 waitfor [options]
 waitfor --file dev.log --from-end --until "ready in" --fail error  # a dev server up from new log lines, or its first error
 waitfor --port 5432 --while-pid 1234 -t 2m  # Postgres accepting connections while its launcher is alive
+waitfor --port-free 8000  # old server has released port 8000
+waitfor --file out.bin --idle 2s  # file finished writing and stayed unchanged for 2s
 ```
 
 ## ws
