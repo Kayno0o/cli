@@ -188,7 +188,7 @@
     },
     "packages/out": {
       "name": "@kaynooo/cli-out",
-      "version": "0.17.0",
+      "version": "0.18.0",
       "bin": {
         "out": "./dist/cli.js",
       },

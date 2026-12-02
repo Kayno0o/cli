@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-out",
   "type": "module",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "out: shortens noisy command output, folds long logs, extracts file:line:col errors (out errs), and inspects saved logs.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
