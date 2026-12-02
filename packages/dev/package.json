@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-dev",
   "type": "module",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "dev: small developer utilities in one bin: passwords/bcrypt, JWT, timestamps, IDs, encodings, URLs, hashes, HMAC, certs, CIDR, regex, cron, JSON/YAML/TOML conversion and shell command explanations.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
