@@ -1,6 +1,6 @@
 # docker
 
-Four helpers: `dc` runs compose on the stack found here, `dx` lists a stack's services and opens a shell in one, follows its logs, restarts, stops or rebuilds it, `dlog` shows every service's health and recent errors, `sf` picks a Symfony console command and runs it.
+Unified Docker Compose CLI (`dc`): service picker and listing, health and error summary, redacted logs, masked container environment inspection, one-shot container stats, shell/exec, deterministic ports, and compose passthrough.
 
 ```sh
 bun install -g @kaynooo/cli-docker
@@ -10,21 +10,20 @@ bun install -g @kaynooo/cli-docker
 
 | Command | What it does |
 | --- | --- |
-| `dc <compose args>` | `docker compose` on the nearest compose file (or `.env` setting `COMPOSE_FILE`) up to the repository root |
+| `dc` / `dc --json` | without a terminal (a script, a pipe, an agent) it lists the services with their state, ports and image, `--json` for the full record. On a terminal it picks one instead: enter opens its shell (or brings it up), ctrl-l follows its logs, ctrl-r restarts, ctrl-x stops, ctrl-b rebuilds; the ones acted on last come first |
+| `dc -` | the last picker action again |
+| `dc health [service...]` | one line per service with its state and health, then the last distinct error lines of its logs (`-n` per service, `--since 1h`), a repeated message once with `×N` and secrets masked as `ev redact` does; `--all` adds the last lines of a quiet service, `--level warn` keeps warnings too, and `--grep <regex>` keeps matching lines. Exits 1 when a service is down, unhealthy or logged a line; `--fail-on down\|unhealthy\|errors` (repeatable, all three by default) picks what counts |
+| `dc logs [service...]` | prints or follows compose service logs with secrets masked by default (`--tail N`, `--since <dur>`, `--grep <regex>`, `--errors`, `--follow` / `--no-follow`, `--raw`). Follows on a terminal unless `--no-follow` or `--grep` is set; prints once off a terminal |
+| `dc env <service> [--grep <pattern>] [--json]` | reads the container's environment via `docker inspect` (works even in distroless containers without an `env` binary) with secret values always masked by key-name heuristics, token/URL patterns and known `.env` secrets; `--grep` filters keys by case-insensitive regex and `--json` prints `{service, container, env: [{key, value, masked}]}` |
+| `dc stats [service...] [--json]` | one-shot resource usage table (`SERVICE`, `CPU`, `MEM`, `MEM %`, `NET I/O`, `BLOCK I/O`, `PIDS`) via `docker stats --no-stream` for running containers of the stack (optionally narrowed to named services); `--json` prints the parsed records |
+| `dc shell [service]` | opens an interactive shell in the service (bash when available, else sh; starts it if stopped) |
+| `dc exec <service> <cmd...>` | runs a command inside a compose service on the nearest stack |
+| `dc port <name> [--min <n>] [--max <n>] [--json]` | deterministic 32-bit FNV-1a host port for a service name (1024-32767 by default), warning on stderr when something already listens on it |
+| `dc ports [--json]` | lists published host -> container ports across all discovered compose services |
+| `dc <compose args>` | passes any other `docker compose` verb (`up`, `down`, `ps`, `restart`, `stop`, `build`, `config`...) to the nearest compose file (or `.env` setting `COMPOSE_FILE`) up to the repository root |
 | `dc <project> <compose args>` | the same on a stack that came up from other files (`-f docker-compose.prod.yaml --env-file .env.prod`), found through the labels compose put on its containers |
-| `dx` | without a terminal (a script, a pipe, an agent) it lists the services with their state, ports and image, `--json` for the full record: that is the form to use there. On a terminal it picks one instead: enter opens its shell (or brings it up), ctrl-l follows its logs, ctrl-r restarts, ctrl-x stops, ctrl-b rebuilds; the ones acted on last come first |
-| `dx -` | the last action again |
-| `dx <service> [action]` | `shell` (the default, `up` for a stopped service), `logs`, `restart`, `up`, `stop` or `build` |
-| `dx <service> logs --tail 50 --no-follow` | `--tail N` sets the lines (200), `--follow` and `--no-follow` force either way (followed on a terminal, printed once without one), `--no-follow` printing them once and exiting so a script or an agent gets them without hanging; `--tail` and the follow flags are refused for any other action. `shell` uses bash when the container has it |
-| `dlog [service...]` | one line per service with its state and health, then the last distinct error lines of its logs (`-n` per service, `--since 1h`), a repeated message once with `×N` and secrets masked as `ev redact` does; `--all` adds the last lines of a quiet service. `--level warn` keeps warnings too and `--grep <regex>` keeps the lines matching a case insensitive regex instead of the error words. Exits 1 when a service is down or unhealthy or logged a line; `--fail-on down|unhealthy|errors` (repeatable, all three by default) picks what counts, so `--fail-on down --fail-on unhealthy` gates on health and ignores an old error still inside `--since` |
-| `sf` | without a terminal (a script, a pipe, an agent) it lists the Symfony console commands with their description, `sf --list --json` adding arguments and options: that is the form to use there. On a terminal it picks a command and runs it, asking for each required argument; the commands run last come first, and the picker opens on the list cached from the last run. It runs in the php service of the nearest compose stack, else with the local php |
-| `sf --list --json` | every command with its console folder, signature, arguments and options as JSON |
-| `sf -` | the last command again, with the arguments it ran with |
-| `sf <command> [args...]` | runs without the picker; a name the list does not hold goes to the console as is, which resolves `c:c` to `cache:clear` itself |
 
-`sf` finds the nearest `bin/console` up to the repository root, then those of the child folders (keyed `api/cache:clear`); in a container, the working directory is taken to be the app. The hidden flags `--list`, `--names`, `--rows`, `--show`, `--record` and `--emit` are for term, tmux and the shell completions; `sf --json` is `sf --list --json`.
-
-`dc` takes no option of its own, every word reaches compose as typed. With several stacks that only have containers here and no name, it asks with `pick` when that is installed and a terminal is attached, and otherwise lists the projects. When it picked the stack through its containers it prints the compose command it stands for on stderr.
+With several stacks that only have containers here and no name, `dc` asks with `pick` when that is installed and a terminal is attached, and otherwise lists the projects. When it picked the stack through its containers it prints the compose command it stands for on stderr.
 
 Services are named `php` for this folder's stack, `api/php` for a child folder's and `<project>:php` for a stack found through its containers; a bare name also finds the same service in a child folder.
 

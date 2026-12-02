@@ -11,6 +11,8 @@ describe('dc unified cli', () => {
 
     expect(help).toContain('dc health')
     expect(help).toContain('dc logs')
+    expect(help).toContain('dc env')
+    expect(help).toContain('dc stats')
     expect(help).toContain('dc shell')
     expect(help).toContain('dc exec')
     expect(help).toContain('dc port')
@@ -18,7 +20,14 @@ describe('dc unified cli', () => {
 
     expect(Bun.spawnSync([process.execPath, DC, 'health', '--help'], { stdout: 'pipe' }).stdout.toString()).toContain('dlog [service...]')
     expect(Bun.spawnSync([process.execPath, DC, 'logs', '--help'], { stdout: 'pipe' }).stdout.toString()).toContain('dc logs [service...]')
+    expect(Bun.spawnSync([process.execPath, DC, 'env', '--help'], { stdout: 'pipe' }).stdout.toString()).toContain('dc env <service>')
+    expect(Bun.spawnSync([process.execPath, DC, 'stats', '--help'], { stdout: 'pipe' }).stdout.toString()).toContain('dc stats [service...]')
     expect(Bun.spawnSync([process.execPath, DC, 'port', '--help'], { stdout: 'pipe' }).stdout.toString()).toContain('dc port <name>')
     expect(Bun.spawnSync([process.execPath, DC, 'port', 'hello'], { stdout: 'pipe' }).stdout.toString().trim()).toBe('13483')
+
+    const completions = Bun.spawnSync([process.execPath, DC, '__complete', ''], { stdout: 'pipe' }).stdout.toString()
+
+    expect(completions).toContain('env\t')
+    expect(completions).toContain('stats\t')
   })
 })

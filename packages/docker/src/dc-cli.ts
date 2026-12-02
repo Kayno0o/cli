@@ -6,15 +6,19 @@ import { completion, fail, parse, runMain } from '@kaynooo/cli-kit'
 import { dc } from './dc'
 import { dlog } from './dlog'
 import { dx } from './dx'
+import { dcEnv } from './env'
 import { dcLogs } from './logs'
 import { dcPort, dcPorts } from './port'
 import { ACTIONS, allServices, key } from './stack'
+import { dcStats } from './stats'
 
-const usage = `dc: unified Docker Compose CLI — service picker/listing, health & error summary, redacted logs, shell/exec, deterministic ports, and compose passthrough
+const usage = `dc: unified Docker Compose CLI — service picker/listing, health & error summary, redacted logs, masked env, resource stats, shell/exec, deterministic ports, and compose passthrough
 
   dc [--json]                      pick a compose service (TTY) or list services (non-TTY)
   dc health [service...]           service state, health, and deduplicated recent errors (formerly dlog)
   dc logs [service...]             redacted logs by default (--raw, --tail, --since, --grep, --errors, --no-follow)
+  dc env <service>                 container environment via docker inspect with secrets masked (--grep, --json)
+  dc stats [service...]            one-shot CPU, memory, network, block I/O and PIDs table (--json)
   dc shell [service]               open an interactive shell in a service (starts it if stopped)
   dc exec <service> <cmd...>       run a command inside a compose service
   dc port <name> [--min] [--max]   deterministic FNV-1a host port for a service name (formerly stack port)
@@ -26,6 +30,8 @@ const EXITS: ExitRow[] = [['its own', 'the exit code of compose or the command r
 const SUBCOMMANDS: [string, string][] = [
   ['health', 'service state, health and deduplicated recent errors'],
   ['logs', 'redacted service logs (--tail, --since, --grep, --errors, --raw)'],
+  ['env', 'container environment with secrets masked (--grep, --json)'],
+  ['stats', 'one-shot container resource usage table (--json)'],
   ['shell', 'open a shell in a compose service'],
   ['exec', 'run a command in a compose service'],
   ['port', 'deterministic FNV-1a host port for a service name'],
@@ -50,7 +56,7 @@ async function complete(words: string[]): Promise<number> {
     return 0
   }
 
-  if (words[0] === 'health' || words[0] === 'logs' || words[0] === 'shell' || words[0] === 'exec') {
+  if (words[0] === 'health' || words[0] === 'logs' || words[0] === 'env' || words[0] === 'stats' || words[0] === 'shell' || words[0] === 'exec') {
     const prefix = words.at(-1) ?? ''
 
     try {
@@ -98,6 +104,8 @@ async function main(args: string[]): Promise<number> {
         'dc',
         ['dc health', 'every service state, health and recent errors'],
         ['dc logs api --tail 50 --no-follow', 'redacted logs for api'],
+        ['dc env api --grep ^DB_', 'masked environment variables of api matching ^DB_'],
+        ['dc stats', 'one-shot CPU, memory, I/O and PIDs across running services'],
         ['dc shell app', 'open a shell inside app'],
         ['dc port api', 'deterministic FNV-1a port for api'],
         ['dc up -d', 'pass through to docker compose on the nearest stack'],
@@ -116,6 +124,12 @@ async function main(args: string[]): Promise<number> {
 
   if (first === 'logs')
     return dcLogs(rest)
+
+  if (first === 'env')
+    return dcEnv(rest)
+
+  if (first === 'stats')
+    return dcStats(rest)
 
   if (first === 'port')
     return dcPort(rest)

@@ -44,6 +44,8 @@ interface Config {
 }
 
 export interface Container {
+  ID?: string
+  Name?: string
   Service: string
   State: string
   Status: string
