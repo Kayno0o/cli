@@ -376,7 +376,11 @@ async function execute(emitting: boolean, typed: string, recorded: string, comma
   if (recorded !== '')
     record('sf', { id: recorded, args: done.given })
 
-  return Bun.spawn(done.argv, { stdio: ['inherit', 'inherit', 'inherit'] }).exited
+  const [argv, cwd] = done.argv[0] === 'env' && done.argv[1] === '-C' && done.argv[2] !== undefined
+    ? [done.argv.slice(3), done.argv[2]]
+    : [done.argv, undefined]
+
+  return Bun.spawn(argv, { ...(cwd === undefined ? {} : { cwd }), stdio: ['inherit', 'inherit', 'inherit'] }).exited
 }
 
 function listing(found: Entry[]): string {
