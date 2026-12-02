@@ -11,11 +11,15 @@ describe('waitfor usage', () => {
   })
 
   test('refuses what cannot be waited for', async () => {
-    expect((await waitfor([])).err).toContain('give --until with --file, --port, --url, --healthy, --pid or --cmd')
+    expect((await waitfor([])).err).toContain('give --until or --idle with --file, --port, --port-free, --url, --healthy, --pid or --cmd')
     expect((await waitfor(['-u', 'x'])).err).toContain('--file needs one of them')
+    expect((await waitfor(['--idle', '1s'])).err).toContain('--file needs one of them')
     expect((await waitfor(['-f', 'a.log', '-p', '80'])).err).toContain('--file needs one of them')
     expect((await waitfor(['-f', 'a.log', '-u', '('])).err).toContain('--until is no valid regular expression')
+    expect((await waitfor(['-f', 'a.log', '--idle', 'soon'])).err).toContain('--idle takes a duration')
     expect((await waitfor(['-p', '70000'])).err).toContain('up to 65535')
+    expect((await waitfor(['--port-free', '70000'])).err).toContain('up to 65535')
+    expect((await waitfor(['--host', '127.0.0.1', '--port-free', '70000'])).err).toContain('up to 65535')
     expect((await waitfor(['-p', '80', '-t', 'soon'])).err).toContain('--timeout takes a duration')
     expect((await waitfor(['--url', 'nope'])).code).toBe(2)
   })

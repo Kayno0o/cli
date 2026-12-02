@@ -6,13 +6,13 @@ import { existsSync } from 'node:fs'
 import process from 'node:process'
 import { duration, fail, formatDuration, formatElapsed, jsonOption, paint, parse, printJson, problem, runCommand, runMain, truncate, wholeNumber, writeErr } from '@kaynooo/cli-kit'
 import { liveRegion } from '@kaynooo/cli-kit/progress'
-import { FileWatch, healthyProblem, parseStatus, portProblem, urlCheck } from './conditions'
+import { FileWatch, healthyProblem, IdleWatch, parseStatus, portFreeHost, portProblem, urlCheck } from './conditions'
 import { exitCode, isTranscript, pidAlive, taskEnd, taskFile } from './task'
 
-const USAGE = `waitfor [options]: waits until a file shows a line, a port listens, a URL answers 2xx, a Docker service is healthy, a process exits or a command exits 0
+const USAGE = `waitfor [options]: waits until a file shows a line or goes idle, a port listens or frees up, a URL answers 2xx, a Docker service is healthy, a process exits or a command exits 0
 waitfor task <task id | file>: waits for a Claude Code background task to end (waitfor task --help)
 
-All conditions are polled in parallel every tick. Every condition given must be met, or with --any the first of them; --port, --url and --healthy may be repeated. A --fail line in --file or a --while-pid process exiting ends the wait immediately with exit 1.`
+All conditions are polled in parallel every tick. Every condition given must be met, or with --any the first of them; --port, --port-free, --url and --healthy may be repeated. A --fail line in --file or a --while-pid process exiting ends the wait immediately with exit 1.`
 
 const TASK_USAGE = `waitfor task [options] <task id | file>: waits for a Claude Code background task to end, then prints its exit code, its last lines and the (fail) and error: lines above them
 
@@ -33,12 +33,14 @@ const TASK_OPTIONS = {
 } as const
 
 const OPTIONS = {
-  'file': { type: 'string', short: 'f', description: 'a log file to read, waiting for it to exist' },
+  'file': { type: 'string', short: 'f', description: 'a file to read or watch, waiting for it to exist' },
   'from-end': { type: 'boolean', description: 'with --file, start reading from the current end of the file (ignore existing lines)' },
   'until': { type: 'string', short: 'u', description: 'a regular expression a line of --file must match' },
   'fail': { type: 'string', short: 'e', description: 'a regular expression whose first matching line of --file is a failure' },
+  'idle': { type: 'string', description: 'with --file, wait until its size and mtime stay unchanged for this duration (e.g. 2s)' },
   'port': { type: 'string', short: 'p', multiple: true, description: 'a TCP port that must accept connections, repeatable' },
-  'host': { type: 'string', description: 'the host of --port (127.0.0.1 and ::1)' },
+  'port-free': { type: 'string', multiple: true, description: 'a TCP port that must stop accepting connections, repeatable' },
+  'host': { type: 'string', description: 'the host of --port and --port-free (127.0.0.1 and ::1)' },
   'url': { type: 'string', multiple: true, description: 'a URL that must answer 2xx (or --status), repeatable' },
   'header': { type: 'string', short: 'H', multiple: true, description: '"Name: value" header sent with every --url request, repeatable' },
   'insecure': { type: 'boolean', short: 'k', description: 'with --url, ignore untrusted TLS certificates' },
@@ -155,11 +157,24 @@ async function waitTask(args: string[]): Promise<number> {
   return code === 0 ? 0 : 1
 }
 
+function hostPort(host: string, port: number): string {
+  return `${host.includes(':') ? `[${host}]` : host}:${port}`
+}
+
 async function main(args: string[]): Promise<number> {
   if (args[0] === 'task')
     return waitTask(args.slice(1))
 
-  const parsed = parse(args, USAGE, OPTIONS, { exits: EXITS, replaces: 'sleep loops, tail -f and until ! pgrep -f', examples: [['waitfor --file dev.log --from-end --until "ready in" --fail error', 'a dev server up from new log lines, or its first error'], ['waitfor --port 5432 --while-pid 1234 -t 2m', 'Postgres accepting connections while its launcher is alive']] })
+  const parsed = parse(args, USAGE, OPTIONS, {
+    exits: EXITS,
+    replaces: 'sleep loops, tail -f and until ! pgrep -f',
+    examples: [
+      ['waitfor --file dev.log --from-end --until "ready in" --fail error', 'a dev server up from new log lines, or its first error'],
+      ['waitfor --port 5432 --while-pid 1234 -t 2m', 'Postgres accepting connections while its launcher is alive'],
+      ['waitfor --port-free 8000', 'old server has released port 8000'],
+      ['waitfor --file out.bin --idle 2s', 'file finished writing and stayed unchanged for 2s'],
+    ],
+  })
 
   const { values, positionals } = parsed
 
@@ -167,31 +182,34 @@ async function main(args: string[]): Promise<number> {
     fail(`unexpected argument ${positionals[0]}\n\n${USAGE}`)
 
   const portTexts = values.port ?? []
+  const portFreeTexts = values['port-free'] ?? []
   const urlTexts = values.url ?? []
   const healthyTexts = values.healthy ?? []
 
-  if (values.until === undefined && portTexts.length === 0 && urlTexts.length === 0 && healthyTexts.length === 0 && values.pid === undefined && values.cmd === undefined)
-    fail(`give --until with --file, --port, --url, --healthy, --pid or --cmd\n\n${USAGE}`)
+  if (values.until === undefined && values.idle === undefined && portTexts.length === 0 && portFreeTexts.length === 0 && urlTexts.length === 0 && healthyTexts.length === 0 && values.pid === undefined && values.cmd === undefined)
+    fail(`give --until or --idle with --file, --port, --port-free, --url, --healthy, --pid or --cmd\n\n${USAGE}`)
 
-  if ((values.until !== undefined || values.fail !== undefined) !== (values.file !== undefined))
-    fail('--until and --fail read the --file lines, and --file needs one of them')
+  if ((values.until !== undefined || values.fail !== undefined || values.idle !== undefined) !== (values.file !== undefined))
+    fail('--until, --fail and --idle work with --file, and --file needs one of them')
 
   if (values['from-end'] === true && values.file === undefined)
     fail('--from-end goes with --file')
 
-  if (values.host !== undefined && portTexts.length === 0)
-    fail('--host goes with --port')
+  if (values.host !== undefined && portTexts.length === 0 && portFreeTexts.length === 0)
+    fail('--host goes with --port or --port-free')
 
   if ((values.status !== undefined || values.body !== undefined || (values.header?.length ?? 0) > 0 || values.insecure === true) && urlTexts.length === 0)
     fail('--status, --body, --header and --insecure go with --url')
 
-  const conditions = [values.until, ...portTexts, ...urlTexts, ...healthyTexts, values.pid, values.cmd].filter(condition => condition !== undefined).length
+  const conditions = [values.until, values.idle, ...portTexts, ...portFreeTexts, ...urlTexts, ...healthyTexts, values.pid, values.cmd].filter(condition => condition !== undefined).length
 
   if (values.any === true && conditions < 2)
-    fail('--any needs two or more of --until, --port, --url, --healthy, --pid and --cmd')
+    fail('--any needs two or more of --until, --idle, --port, --port-free, --url, --healthy, --pid and --cmd')
 
   if (values.interval !== undefined && values.cmd === undefined)
     fail('--interval goes with --cmd')
+
+  const hosts = values.host === undefined ? ['127.0.0.1', '::1'] : [values.host]
 
   const ports = portTexts.map((text): Probe => {
     const port = wholeNumber(text, 'port', 0)
@@ -200,6 +218,15 @@ async function main(args: string[]): Promise<number> {
       fail(`--port takes a port up to 65535, not ${port}`)
 
     return { name: String(port), port, left: 'not checked yet' }
+  })
+
+  const freePorts = portFreeTexts.map((text): Probe => {
+    const port = wholeNumber(text, 'port-free', 0)
+
+    if (port > 65_535)
+      fail(`--port-free takes a port up to 65535, not ${port}`)
+
+    return { name: hostPort(hosts[0]!, port), port, left: 'not checked yet' }
   })
 
   for (const url of urlTexts) {
@@ -240,12 +267,13 @@ async function main(args: string[]): Promise<number> {
 
   const pid = values.pid === undefined ? undefined : wholeNumber(values.pid, 'pid', 0)
   const whilePid = values['while-pid'] === undefined ? undefined : wholeNumber(values['while-pid'], 'while-pid', 0)
-  const hosts = values.host === undefined ? ['127.0.0.1', '::1'] : [values.host]
+  const idleMs = values.idle === undefined ? undefined : duration(values.idle, 'idle', 0)
 
   const interval = duration(values.interval, 'interval', 1000)
   const isAny = values.any === true
   const timeout = duration(values.timeout, 'timeout', 5 * 60_000)
-  const watch = values.file === undefined ? undefined : new FileWatch(values.file, regex(values.until, 'until'), regex(values.fail, 'fail'), values['from-end'] === true)
+  const watch = values.file !== undefined && (values.until !== undefined || values.fail !== undefined) ? new FileWatch(values.file, regex(values.until, 'until'), regex(values.fail, 'fail'), values['from-end'] === true) : undefined
+  const idle = values.file !== undefined && idleMs !== undefined ? new IdleWatch(values.file, idleMs) : undefined
   const started = Date.now()
   const json = values.json === true
   const say = json ? writeErr : console.log
@@ -261,7 +289,9 @@ async function main(args: string[]): Promise<number> {
       const waited = dim(formatElapsed(Date.now() - started))
       const left = [
         watch === undefined || watch.done ? undefined : `${watch.path}: ${watch.exists ? 'no --until line yet' : 'does not exist yet'}`,
-        ...ports.filter(probe => probe.left !== undefined).map(probe => `${hosts[0]}:${probe.port}: ${probe.left}`),
+        idle === undefined || idle.done ? undefined : `${idle.path}: ${idle.exists ? `idle ${formatDuration(idle.stableFor)} / ${formatDuration(idle.durationMs)}` : 'does not exist yet'}`,
+        ...ports.filter(probe => probe.left !== undefined).map(probe => `${hostPort(hosts[0]!, probe.port ?? 0)}: ${probe.left}`),
+        ...freePorts.filter(probe => probe.left !== undefined).map(probe => `${probe.name}: ${probe.left}`),
         ...urls.filter(probe => probe.left !== undefined).map(probe => `${probe.name}: ${probe.left}`),
         ...services.filter(probe => probe.left !== undefined).map(probe => `service ${probe.name}: ${probe.left}`),
         isPidLeft ? `pid ${pid}: still running` : undefined,
@@ -292,7 +322,7 @@ async function main(args: string[]): Promise<number> {
               probe.left = prob
 
             if (prob === undefined) {
-              const name = `${candidate.includes(':') ? `[${candidate}]` : candidate}:${probe.port}`
+              const name = hostPort(candidate, probe.port ?? 0)
 
               probe.left = undefined
               probe.name = name
@@ -302,6 +332,23 @@ async function main(args: string[]): Promise<number> {
               return
             }
           }
+        })),
+        Promise.all(freePorts.filter(probe => probe.left !== undefined).map(async (probe) => {
+          const busy = await portFreeHost(hosts, probe.port ?? 0)
+
+          if (busy !== undefined) {
+            probe.name = hostPort(busy, probe.port ?? 0)
+            probe.left = 'still listening'
+
+            return
+          }
+
+          const name = hostPort(hosts[0]!, probe.port ?? 0)
+
+          probe.left = undefined
+          probe.name = name
+          metAt.push({ name: `port-free:${name}`, ms: Date.now() - started })
+          say(`${name} free after ${formatDuration(Date.now() - started)}`)
         })),
         Promise.all(urls.filter(probe => probe.left !== undefined).map(async (probe) => {
           const budget = Math.max(1, Math.min(URL_TIMEOUT, started + timeout - Date.now()))
@@ -361,6 +408,11 @@ async function main(args: string[]): Promise<number> {
         return 1
       }
 
+      if (idle !== undefined && !idle.done && idle.poll()) {
+        metAt.push({ name: `${idle.path} --idle`, ms: Date.now() - started })
+        say(`${idle.path} idle for ${formatDuration(idle.durationMs)} after ${formatDuration(Date.now() - started)}`)
+      }
+
       if (pid !== undefined && isPidLeft) {
         isPidLeft = pidAlive(pid)
 
@@ -372,14 +424,16 @@ async function main(args: string[]): Promise<number> {
 
       const isMet = [
         values.until !== undefined && (watch?.done ?? false),
+        idle !== undefined && idle.done,
         ports.some(probe => probe.left === undefined),
+        freePorts.some(probe => probe.left === undefined),
         urls.some(probe => probe.left === undefined),
         services.some(probe => probe.left === undefined),
         pid !== undefined && !isPidLeft,
         values.cmd !== undefined && cmdLeft === undefined,
       ]
 
-      const isAllMet = (watch?.done ?? true) && ports.every(probe => probe.left === undefined) && urls.every(probe => probe.left === undefined) && services.every(probe => probe.left === undefined) && !isPidLeft && cmdLeft === undefined
+      const isAllMet = (watch?.done ?? true) && (idle?.done ?? true) && ports.every(probe => probe.left === undefined) && freePorts.every(probe => probe.left === undefined) && urls.every(probe => probe.left === undefined) && services.every(probe => probe.left === undefined) && !isPidLeft && cmdLeft === undefined
 
       if ((isAny ? isMet.includes(true) : isAllMet) && !(watch?.failsFirst ?? false)) {
         if (json)
@@ -403,9 +457,24 @@ async function main(args: string[]): Promise<number> {
   if (watch !== undefined && !watch.done)
     missing.push(watch.exists ? `no line of ${watch.path} matched --until` : `${watch.path} does not exist`)
 
+  if (idle !== undefined && !idle.done) {
+    if (!idle.exists) {
+      if (watch === undefined || watch.done || watch.exists)
+        missing.push(`${idle.path} does not exist`)
+    }
+    else {
+      missing.push(`${idle.path} has not been idle for ${formatDuration(idle.durationMs)} (stable ${formatDuration(idle.stableFor)})`)
+    }
+  }
+
   for (const probe of ports) {
     if (probe.left !== undefined)
-      missing.push(`${hosts[0]}:${probe.port} is not listening (${probe.left})`)
+      missing.push(`${hostPort(hosts[0]!, probe.port ?? 0)} is not listening (${probe.left})`)
+  }
+
+  for (const probe of freePorts) {
+    if (probe.left !== undefined)
+      missing.push(probe.left === 'still listening' ? `${probe.name} is still listening` : `${probe.name} is not free (${probe.left})`)
   }
 
   for (const probe of urls) {

@@ -161,6 +161,87 @@ export class FileWatch {
   }
 }
 
+// Watches a file until it exists and its size, mtime and identity stay unchanged for `durationMs`.
+export class IdleWatch {
+  private last: { size: bigint, mtimeNs: bigint, dev: bigint, ino: bigint } | undefined
+  private stableSince: number | undefined
+  private matched = false
+  private lastNow = Date.now()
+
+  constructor(readonly path: string, readonly durationMs: number) {}
+
+  get done(): boolean {
+    return this.matched
+  }
+
+  get exists(): boolean {
+    return this.last !== undefined
+  }
+
+  get stableFor(): number {
+    return this.stableSince === undefined ? 0 : Math.max(0, this.lastNow - this.stableSince)
+  }
+
+  // Returns true on the poll that first reaches `durationMs` of stability.
+  poll(now = Date.now()): boolean {
+    this.lastNow = now
+
+    if (this.matched)
+      return false
+
+    let stats
+
+    try {
+      stats = statSync(this.path, { bigint: true, throwIfNoEntry: false })
+    }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+
+      if (code === 'ENOTDIR') {
+        this.last = undefined
+        this.stableSince = undefined
+
+        return false
+      }
+
+      badUsage(`--file ${this.path} cannot be stat'd (${code ?? String(error)})`)
+    }
+
+    if (stats === undefined) {
+      this.last = undefined
+      this.stableSince = undefined
+
+      return false
+    }
+
+    if (stats.isDirectory())
+      badUsage(`--file ${this.path} is a folder, not a file`)
+
+    const current = { size: stats.size, mtimeNs: stats.mtimeNs, dev: stats.dev, ino: stats.ino }
+
+    if (
+      this.last === undefined
+      || this.last.size !== current.size
+      || this.last.mtimeNs !== current.mtimeNs
+      || this.last.dev !== current.dev
+      || this.last.ino !== current.ino
+    ) {
+      this.last = current
+      this.stableSince = now
+
+      return false
+    }
+
+    if (this.stableSince !== undefined && now - this.stableSince >= this.durationMs) {
+      this.matched = true
+
+      return true
+    }
+
+    return false
+  }
+}
+
 // Undefined once something accepts connections on the port, else why the connection failed.
 export async function portProblem(host: string, port: number, timeoutMs = PORT_TIMEOUT_MS): Promise<string | undefined> {
   const attempt = Bun.connect({ hostname: host, port, socket: { data: socket => void socket.end() } })
@@ -188,6 +269,16 @@ export async function portProblem(host: string, port: number, timeoutMs = PORT_T
   finally {
     clearTimeout(timer)
   }
+}
+
+// The first host still accepting connections on the port, or undefined once none of `hosts` does.
+export async function portFreeHost(hosts: readonly string[], port: number, timeoutMs = PORT_TIMEOUT_MS): Promise<string | undefined> {
+  for (const host of hosts) {
+    if (await portProblem(host, port, timeoutMs) === undefined)
+      return host
+  }
+
+  return undefined
 }
 
 async function closeWhenConnected(attempt: ReturnType<typeof Bun.connect>): Promise<void> {
