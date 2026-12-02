@@ -57,7 +57,8 @@ export function findChromium(env: Record<string, string | undefined> = process.e
 export async function launch(): Promise<Browser> {
   const { chromium } = await import('playwright-core')
 
-  return chromium.launch({ executablePath: findChromium() })
+  // Playwright hides scrollbars by default; a desktop draws them, and a 100vw element then scrolls the page sideways by their width.
+  return chromium.launch({ executablePath: findChromium(), ignoreDefaultArgs: ['--hide-scrollbars'] })
 }
 
 export interface Target {
@@ -199,7 +200,8 @@ export async function open(browser: Browser, url: string, viewport: ViewportSpec
     deviceScaleFactor: spec.scale,
     colorScheme: session.dark ? 'dark' : 'light',
     hasTouch: spec.width < PHONE_WIDTH,
-    isMobile: false,
+    // A phone honours the viewport meta, laying out a page without one 980px wide.
+    isMobile: spec.width < PHONE_WIDTH,
     ...(session.storageState === undefined ? {} : { storageState: session.storageState }),
   })
 

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 
 const CLI = new URL('../src/cli.ts', import.meta.url).pathname
 const FIXTURES = new URL('fixtures/', import.meta.url).pathname
-const KINDS = ['overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift']
+const KINDS = ['overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered']
 const temp = tempDirs()
 
 interface Report {
@@ -28,7 +28,7 @@ describe('page check', () => {
 
   // One run over every fixture, starting Chromium being the slow part.
   beforeAll(async () => {
-    const run = await page(['check', 'clean.html', 'webfont.html', ...KINDS.map(kind => `${kind}.html`), '-o', out, '--json'])
+    const run = await page(['check', 'clean.html', 'webfont.html', 'scrollbar.html', 'no-viewport.html', 'covered-modal.html', 'covered-dialog.html', ...KINDS.map(kind => `${kind}.html`), '-o', out, '--json'])
 
     code = run.code
     report = JSON.parse(run.out) as Report
@@ -53,8 +53,22 @@ describe('page check', () => {
     expect(lines('overflow.html')).toEqual(['400 overflow div.wide: right edge at 716px, 316px past the 400px viewport'])
   })
 
-  test('console errors and uncaught exceptions, once for every width', () => {
-    expect(lines('console.html')).toEqual(['1440 console -: boom', '1440 console -: uncaught Error: bad'])
+  test('a 100vw element overflows by the scrollbar a desktop draws and a phone does not', () => {
+    expect(lines('scrollbar.html')).toEqual(['1440 overflow div.full: right edge at 1440px, 15px past the 1425px viewport'])
+  })
+
+  test('a page without a viewport meta is said so, and a phone lays it out 980px wide', () => {
+    expect(lines('no-viewport.html')).toEqual(['1440 head head: missing <meta name="viewport">, so a phone lays the page out 980px wide and zooms it out'])
+  })
+
+  test('a control another element takes the click from, not one under a sticky header it scrolls clear of, its own label, a modal dialog or a backdrop over the whole window', () => {
+    expect(lines('covered.html')).toEqual(['1440 covered button.save: covered by div.bar, which takes the click', '400 covered button.save: covered by div.bar, which takes the click'])
+    expect(lines('covered-modal.html')).toEqual([])
+    expect(lines('covered-dialog.html')).toEqual([])
+  })
+
+  test('console errors, warnings and uncaught exceptions, once for every width', () => {
+    expect(lines('console.html')).toEqual(['1440 console -: boom', '1440 console -: warning: careful', '1440 console -: uncaught Error: bad'])
   })
 
   test('a request that fails', () => {
@@ -140,6 +154,14 @@ describe('page check output', () => {
     expect((await page(['check', 'tap-target.html', '-w', '375', '-o', out, '--skip', 'tap-target'])).code).toBe(0)
   }, 60_000)
 
+  test('content a --click pushes down is the page answering it, not a layout shift', async () => {
+    const file = `${temp('page-check-')}/menu.html`
+
+    await Bun.write(file, '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Menu</title><style>body{font-family:monospace;margin:16px}button{font:inherit;min-width:48px;min-height:48px}</style><button id="more" onclick="document.body.insertAdjacentHTML(\'afterbegin\', \'<div style=&quot;height:300px&quot;>Menu</div>\')">More</button><div style="height:600px">Content</div>')
+
+    expect((await page(['check', file, '-w', '400', '--click', '#more', '--delay', '300', '--only', 'layout-shift', '--no-shots'])).code).toBe(0)
+  }, 60_000)
+
   test('a missing file and an unknown kind are usage errors', async () => {
     expect((await page(['check', 'nope.html'])).code).toBe(2)
     expect((await page(['check', 'clean.html', '--skip', 'colour'])).code).toBe(2)
@@ -159,12 +181,12 @@ describe('page check behind a login', () => {
     const signedIn = (request.headers.get('cookie') ?? '').includes('session=ok') || request.headers.get('authorization') === 'Bearer t'
 
     if (url.pathname === '/login')
-      return new Response('<!doctype html><meta charset="utf-8"><title>login</title><style>body{font-family:monospace}</style><p>Sign in</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } })
+      return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>login</title><style>body{font-family:monospace}</style><p>Sign in</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } })
 
     if (!signedIn)
       return Response.redirect(`${url.origin}/login`, 302)
 
-    return new Response(`<!doctype html><meta charset="utf-8"><title>app</title><style>body{font-family:monospace}</style><p>Dashboard</p><script>fetch('${assets.url.href}beacon', { mode: 'no-cors' })</script>`, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+    return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>app</title><style>body{font-family:monospace}</style><p>Dashboard</p><script>fetch('${assets.url.href}beacon', { mode: 'no-cors' })</script>`, { headers: { 'content-type': 'text/html; charset=utf-8' } })
   } })
   const home = `${app.url.href}home`
 
@@ -215,9 +237,9 @@ describe('page check dark mode, --only, --no-shots, interactions, a11y, head', (
     const a11yFile = `${dir}/a11y.html`
     const interactiveFile = `${dir}/modal.html`
 
-    await Bun.write(darkFile, '<!doctype html><meta charset="utf-8"><title>Dark</title><style>body{font-family:monospace;background:#fff;color:#111}@media(prefers-color-scheme:dark){body{background:#111;color:#222}}</style><p class="msg">Dark contrast fail</p>')
+    await Bun.write(darkFile, '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dark</title><style>body{font-family:monospace;background:#fff;color:#111}@media(prefers-color-scheme:dark){body{background:#111;color:#222}}</style><p class="msg">Dark contrast fail</p>')
     await Bun.write(a11yFile, '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, maximum-scale=1"><style>body{font-family:monospace}</style><h1>One</h1><h3>Skipped</h3><img src="data:image/svg+xml,<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'20\' height=\'20\'></svg>"><input type="text">')
-    await Bun.write(interactiveFile, '<!doctype html><meta charset="utf-8"><title>Modal</title><style>body{font-family:monospace}#panel{display:none}#panel.open{display:block;width:700px}</style><input id="name" aria-label="Name"><button id="open" onclick="document.getElementById(\'panel\').classList.add(\'open\')">Open</button><div id="panel">Opened panel overflowing phone</div>')
+    await Bun.write(interactiveFile, '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Modal</title><style>body{font-family:monospace}#panel{display:none}#panel.open{display:block;width:700px}</style><input id="name" aria-label="Name"><button id="open" onclick="document.getElementById(\'panel\').classList.add(\'open\')">Open</button><div id="panel">Opened panel overflowing phone</div>')
 
     const dark = await page(['check', darkFile, '-w', '800x600@2x', '--dark', '--only', 'contrast', '--no-shots', '--json'])
     const darkReport = JSON.parse(dark.out) as Report

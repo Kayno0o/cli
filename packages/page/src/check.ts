@@ -12,8 +12,8 @@ import { fontFindings } from './fonts'
 import { beforeLoad, inPage } from './inpage'
 import { findingLines, printLines, viewportsOf } from './report'
 
-const KINDS = ['redirect', 'overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'a11y', 'head'] as const
-const DOM_KINDS = new Set(['overflow', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'a11y', 'head'])
+const KINDS = ['redirect', 'overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered', 'a11y', 'head'] as const
+const DOM_KINDS = new Set(['overflow', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered', 'a11y', 'head'])
 // What a page does the same at every width, so it is reported once, at the first width it shows at.
 const ONCE = new Set(['redirect', 'console', 'request', 'font', 'contrast', 'a11y', 'head'])
 const URL_CAP = 160
@@ -23,7 +23,7 @@ const EXITS: ExitRow[] = [[0, 'nothing found'], [1, 'a defect was found'], [2, '
 const USAGE = `page check <file|url>...
 
 Opens each HTML file or URL in a local Chromium at every viewport (parallel contexts per target), writes a full-page PNG per viewport (into the cache folder by default, or into --out; skip with --no-shots) and prints its path, then a <target> <width>px <kind> line per kind found with its defects under it.
-Kinds: redirect, overflow, console, request, font, contrast, tap-target, padding, wrap, clip, spill, overlap, text-size, stretch, double-border, image, layout-shift, a11y (missing img alt, unlabeled inputs, skipped headings, multiple h1), head (missing title, non-UTF-8 charset, zoom-blocking viewport, empty meta description).
+Kinds: redirect, overflow, console, request, font, contrast, tap-target, padding, wrap, clip, spill, overlap, text-size, stretch, double-border, image, layout-shift, covered (a control another element takes the click from), a11y (missing img alt, unlabeled inputs, skipped headings, multiple h1), head (missing title, non-UTF-8 charset, missing or zoom-blocking viewport, empty meta description).
 Viewports take W, WxH, or WxH@2x (default: 1440,400). Use --dark, --wait-for <selector>, --delay <ms>, and --click/--hover/--fill/--focus to inspect interactive or dark-mode states.
 Chromium comes from PAGE_CHROMIUM, ~/.cache/ms-playwright or /usr/bin, never downloaded.
 
@@ -50,11 +50,15 @@ function shortUrl(url: string): string {
   return url.length > URL_CAP ? `${url.slice(0, URL_CAP - 3)}...` : url
 }
 
-// Console errors and failed requests, gathered while the page loads; a console line about a failed resource repeats the request one, so it is left out.
+// Console errors and warnings and failed requests, gathered while the page loads; a console line about a failed resource repeats the request one, so it is left out.
 function listen(page: Page, into: Omit<Finding, 'target' | 'width'>[]): void {
   page.on('console', (message) => {
     if (message.type() === 'error' && !message.text().startsWith('Failed to load resource'))
       into.push({ kind: 'console', message: message.text() })
+
+    // Frameworks warn through the console, Vue on a bad prop or a hydration mismatch say.
+    if (message.type() === 'warning')
+      into.push({ kind: 'console', message: `warning: ${message.text()}` })
   })
   page.on('pageerror', error => into.push({ kind: 'console', message: `uncaught ${error.name}: ${error.message}` }))
   page.on('requestfailed', request => into.push({ kind: 'request', message: `${request.method()} ${shortUrl(request.url())} failed: ${request.failure()?.errorText ?? 'no answer'}` }))
@@ -146,6 +150,12 @@ export async function check(args: string[]): Promise<number> {
           if (redirect !== undefined)
             heard.unshift({ kind: 'redirect', message: `landed on ${shortUrl(redirect)}` })
 
+          // Measured before the shot: a full-page shot resizes the window and leaves it without its scrollbar.
+          const measured = [
+            ...(runDom ? await inPage<DomFinding[]>(page, 'measure', 'measureDom', vp.width < PHONE_WIDTH) : []),
+            ...(runFont ? await fontFindings(page) : []),
+            ...(runContrast ? await contrastFindings(page) : []),
+          ]
           let shot: Shot | undefined
 
           if (!noShots) {
@@ -156,14 +166,7 @@ export async function check(args: string[]): Promise<number> {
             shot = { target: target.label, width: vp.width, path: file }
           }
 
-          const found = [
-            ...heard,
-            ...(runDom ? await inPage<DomFinding[]>(page, 'measure', 'measureDom', vp.width < PHONE_WIDTH) : []),
-            ...(runFont ? await fontFindings(page) : []),
-            ...(runContrast ? await contrastFindings(page) : []),
-          ]
-
-          return { ok: true as const, width: vp.width, shot, found }
+          return { ok: true as const, width: vp.width, shot, found: [...heard, ...measured] }
         }
         finally {
           await context.close()

@@ -19,6 +19,7 @@ const SVG_SOURCE = /^data:image\/svg|\.svg(?:[?#]|$)/i
 // Longer text no longer names one element, a section holding a whole paragraph say.
 const LABEL_CAP = 80
 const UNBOXED = new Set(['head', 'script', 'style', 'noscript', 'template'])
+const CONTROLS = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"]'
 
 interface ShiftState {
   score: number
@@ -37,13 +38,18 @@ export function watchShifts(): void {
   let last = 0
   let biggest = 0
   let biggestNode: Node | null = null
+  // When the last click, key or typing happened: Chromium's own hadRecentInput also marks every shift in a phone-emulated page's first half second.
+  let input = Number.NEGATIVE_INFINITY
 
   globalThis.__pageShifts = state
 
+  for (const type of ['pointerdown', 'mousedown', 'touchstart', 'keydown', 'input'])
+    addEventListener(type, (event) => { input = event.timeStamp }, { capture: true, passive: true })
+
   try {
     new PerformanceObserver((list) => {
-      for (const entry of list.getEntries() as (PerformanceEntry & { value: number, hadRecentInput: boolean, sources?: { node?: Node | null }[] })[]) {
-        if (entry.hadRecentInput)
+      for (const entry of list.getEntries() as (PerformanceEntry & { value: number, sources?: { node?: Node | null }[] })[]) {
+        if (entry.startTime - input < 500)
           continue
 
         // A window closes after a second without a shift, or five seconds after it opened.
@@ -191,7 +197,7 @@ export function measureDom(phone: boolean): DomFinding[] {
 
   // Tap targets: a control smaller than a finger at phone widths, or than WCAG 2.5.8's 24px elsewhere; a link inside a sentence is exempt.
   const least = phone ? 44 : 24
-  const controls = document.querySelectorAll('a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"]')
+  const controls = document.querySelectorAll(CONTROLS)
 
   for (const control of controls) {
     if (!visible(control) || (control as HTMLButtonElement).disabled)
@@ -365,7 +371,7 @@ export function measureDom(phone: boolean): DomFinding[] {
     }
   }
 
-  findings.push(...clippedText(range), ...overlappingText(range), ...smallText(phone), ...stretchedImages(), ...doubleBorders(), ...a11yChecks(), ...headChecks())
+  findings.push(...clippedText(range), ...overlappingText(range), ...smallText(phone), ...stretchedImages(), ...doubleBorders(), ...coveredControls(), ...a11yChecks(), ...headChecks())
 
   // Images that finished loading with nothing to draw.
   for (const image of document.images) {
@@ -549,6 +555,63 @@ function overlappingText(range: Range): DomFinding[] {
     reported.add(top)
     findings.push({ kind: 'overlap', selector: describe(top), message: `${quote(pair.find(run => run.element === top)!.node.textContent ?? '')} drawn over ${quote(below.node.textContent ?? '')} (${describe(below.element)})` })
   }
+
+  window.scrollTo(scrollX, scrollY)
+
+  return findings
+}
+
+// What paints over a point: the nearest positioned box holding the element hit, the element itself when none is.
+function layerOf(hit: Element): Element {
+  for (let at: Element | null = hit; at !== null && at !== document.body; at = at.parentElement) {
+    if (getComputedStyle(at).position !== 'static')
+      return at
+  }
+
+  return hit
+}
+
+// Covered: a control another element takes the click from, even with the control scrolled to the middle of the window, so a sticky header it scrolls clear of is fine.
+// A modal and a backdrop over the whole window are meant to take every click under them.
+function coveredControls(): DomFinding[] {
+  const findings: DomFinding[] = []
+  const { scrollX, scrollY } = window
+  // Bringing a control into view scrolls the boxes holding it too: each is put back as it was.
+  const scrolled = new Map<Element, [number, number]>()
+
+  for (const control of document.querySelectorAll(CONTROLS)) {
+    const first = control.getClientRects()[0]
+
+    if (first === undefined || first.width <= 1 || first.height <= 1 || !visible(control) || getComputedStyle(control).pointerEvents === 'none' || control.closest('[inert]') !== null)
+      continue
+
+    for (let at = control.parentElement; at !== null; at = at.parentElement) {
+      if (!scrolled.has(at) && (at.scrollTop !== 0 || at.scrollLeft !== 0 || at.scrollHeight > at.clientHeight || at.scrollWidth > at.clientWidth))
+        scrolled.set(at, [at.scrollLeft, at.scrollTop])
+    }
+
+    control.scrollIntoView({ block: 'center', inline: 'center' })
+
+    // A link wrapping over two lines is hit on its first.
+    const rect = control.getClientRects()[0]!
+    const x = rect.left + rect.width / 2
+    const y = rect.top + rect.height / 2
+    const hit = x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight ? document.elementFromPoint(x, y) : null
+
+    if (hit === null || control.contains(hit) || hit.contains(control) || [...(control as HTMLInputElement).labels ?? []].some(label => label.contains(hit)) || hit.closest('dialog[open], [aria-modal="true"]') !== null)
+      continue
+
+    const layer = layerOf(hit)
+    const box = layer.getBoundingClientRect()
+
+    if (box.left <= 0 && box.top <= 0 && box.right >= window.innerWidth && box.bottom >= window.innerHeight)
+      continue
+
+    findings.push({ kind: 'covered', selector: describe(control), message: `covered by ${describe(layer)}, which takes the click` })
+  }
+
+  for (const [element, [left, top]] of scrolled)
+    element.scrollTo(left, top)
 
   window.scrollTo(scrollX, scrollY)
 
@@ -771,6 +834,9 @@ function headChecks(): DomFinding[] {
 
   const viewport = document.querySelector('meta[name="viewport"]')
   const content = viewport?.getAttribute('content') ?? ''
+
+  if (viewport === null)
+    findings.push({ kind: 'head', selector: 'head', message: 'missing <meta name="viewport">, so a phone lays the page out 980px wide and zooms it out' })
 
   if (content !== '' && ZOOM_DISABLED.test(content))
     findings.push({ kind: 'head', selector: 'meta[name="viewport"]', message: 'viewport meta blocks pinch-to-zoom' })
