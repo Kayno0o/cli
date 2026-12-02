@@ -151,7 +151,7 @@
     },
     "packages/hub": {
       "name": "@kaynooo/cli-hub",
-      "version": "0.24.0",
+      "version": "0.25.0",
       "bin": {
         "cli": "./dist/cli-bin.js",
       },
