@@ -280,7 +280,8 @@ describe('branchCell', () => {
   test('leaves main and master plain and lifts any other branch on a terminal', () => {
     expect(branchCell(on('main'), { isTTY: true })).toBe('main')
     expect(branchCell(on('master'), { isTTY: true })).toBe('master')
-    expect(branchCell(on('feat/x'), { isTTY: true })).toBe('\x1B[36mfeat/x\x1B[39m')
+    // eslint-disable-next-line no-control-regex
+    expect(branchCell(on('feat/x'), { isTTY: true })).toMatch(/^\x1B\[38;(?:5;117|2;125;211;252)mfeat\/x\x1B\[39m$/)
     expect(branchCell(on('(detached)'), { isTTY: true })).toBe('\x1B[33m(detached)\x1B[39m')
     expect(branchCell(on('feat/x'), {})).toBe('feat/x')
   })

@@ -3,7 +3,7 @@ import process from 'node:process'
 import { formatPercent, textWidth } from './format'
 import { outputMode } from './mode'
 import { paint, takesControlCodes } from './style'
-import { activeTheme, gradientAt, shaded, tinted } from './theme'
+import { activeTheme, gradientAt, renderBar, tinted } from './theme'
 
 type Env = Record<string, string | undefined>
 
@@ -41,7 +41,7 @@ export interface BarSettings extends BarStyle {
   env?: Env
 }
 
-// `━━━━━━━━━━━━━━━━━━━━` for a ratio between 0 and 1, the filled part on the theme's gradient, light purple at the start to light blue at the end, or on the `gradient` or in the `color` given, and the rest the same glyph, the theme's or the `glyph` given, dimmed on a terminal, so the two share one baseline; with no colour the rest is `─`.
+// `━━━━━━━━━━╸─────────` for a ratio between 0 and 1, the filled part and half-cell cap on the theme's gradient over a thin hairline track on a terminal; plain `━` and `─` where there is no colour.
 export function bar(ratio: number, { width = 20, stream = process.stdout, env = process.env, color, gradient, glyph }: BarSettings = {}): string {
   if (outputMode(stream, env) === 'agent')
     return formatPercent(Math.min(1, Math.max(0, ratio)))
@@ -52,10 +52,7 @@ export function bar(ratio: number, { width = 20, stream = process.stdout, env = 
   if (!takesControlCodes(stream, env))
     return `${FILLED.repeat(filled)}${EMPTY.repeat(width - filled)}`
 
-  const { theme } = activeTheme()
-  const cell = glyph ?? theme.glyphs.bar
-
-  return `${shaded(theme, colors, cell, filled, width, env, { color, gradient })}${colors.dim(cell.repeat(width - filled))}`
+  return renderBar(activeTheme().theme, colors, ratio, width, env, { color, gradient, glyph })
 }
 
 export interface KeyValueSettings {
@@ -63,15 +60,20 @@ export interface KeyValueSettings {
   env?: Env
 }
 
-// Labels dimmed and padded to the longest, one pair per line: `state   open`; for an agent the pair is split by a tab with no padding.
+// Labels right-aligned in the muted label colour on a terminal (`  Status  200 OK`), left-aligned off a terminal, and tab-separated for an agent.
 export function keyValue(pairs: [label: string, value: string][], { stream = process.stdout, env = process.env }: KeyValueSettings = {}): string {
   if (outputMode(stream, env) === 'agent')
     return pairs.map(([label, value]) => `${label}\t${value}`).join('\n')
 
-  const colors = paint(stream, env)
   const width = Math.max(0, ...pairs.map(([label]) => textWidth(label)))
 
-  return pairs.map(([label, value]) => `${colors.dim(label)}${' '.repeat(width - textWidth(label))}  ${value}`).join('\n')
+  if (!takesControlCodes(stream, env))
+    return pairs.map(([label, value]) => `${label}${' '.repeat(width - textWidth(label))}  ${value}`).join('\n')
+
+  const colors = paint(stream, env)
+  const labelTint = tinted(colors, activeTheme().theme.colors.label, env)
+
+  return pairs.map(([label, value]) => `${' '.repeat(width - textWidth(label))}${labelTint(label)}  ${value}`).join('\n')
 }
 
 export interface BarChartSettings extends KeyValueSettings {
@@ -79,11 +81,14 @@ export interface BarChartSettings extends KeyValueSettings {
   width?: number
   // Formats the number at the end of each row.
   format?: (value: number) => string
+  // Appends each row's percentage share of the sum.
+  share?: boolean
 }
 
-// A bar per labelled value, scaled to the largest: `label  ██████░░░░░░  42`. For an agent, which cannot read the drawing, each value over the largest instead: `label  30/42`. Off a terminal the bars are left out: `label  42`.
-export function barChart(rows: [label: string, value: number][], { width = 24, format = String, stream = process.stdout, env = process.env }: BarChartSettings = {}): string {
+// A bar per labelled value, scaled to the largest: `label  ━━━━━━━╸────  42`. For an agent, which cannot read the drawing, each value over the largest instead: `label\t30/42`. Off a terminal the bars are left out: `label  42`.
+export function barChart(rows: [label: string, value: number][], { width = 24, format = String, share = false, stream = process.stdout, env = process.env }: BarChartSettings = {}): string {
   const largest = Math.max(0, ...rows.map(([, value]) => value))
+  const total = rows.reduce((sum, [, value]) => sum + Math.max(0, value), 0)
   const labels = Math.max(0, ...rows.map(([label]) => textWidth(label)))
   const values = Math.max(0, ...rows.map(([, value]) => textWidth(format(value))))
 
@@ -91,83 +96,91 @@ export function barChart(rows: [label: string, value: number][], { width = 24, f
     return rows.map(([label, value]) => `${label}\t${format(value)}/${format(largest)}`).join('\n')
 
   const drawn = takesControlCodes(stream, env)
+  const shareTint = drawn ? tinted(paint(stream, env), activeTheme().theme.colors.label, env) : (text: string) => text
+  const shares = share && total > 0 ? rows.map(([, value]) => formatPercent(Math.max(0, value) / total)) : undefined
+  const shareWidth = shares === undefined ? 0 : Math.max(0, ...shares.map(textWidth))
 
-  return rows.map(([label, value]) => `${label}${' '.repeat(labels - textWidth(label))}  ${drawn ? `${bar(largest === 0 ? 0 : value / largest, { width, stream, env })}  ` : ''}${' '.repeat(values - textWidth(format(value)))}${format(value)}`).join('\n')
+  return rows.map(([label, value], index) => {
+    const shownValue = format(value)
+    const barPart = drawn ? `${bar(largest === 0 ? 0 : value / largest, { width, stream, env })}  ` : ''
+    const sharePart = shares === undefined ? '' : `  ${' '.repeat(shareWidth - textWidth(shares[index]!))}${shareTint(shares[index]!)}`
+
+    return `${label}${' '.repeat(labels - textWidth(label))}  ${barPart}${' '.repeat(values - textWidth(shownValue))}${shownValue}${sharePart}`
+  }).join('\n')
 }
 
 export interface TreeNode {
   label: string
+  // Optional muted right-aligned metadata (size, count, etc.).
+  detail?: string
   children?: TreeNode[]
 }
 
 // The nodes one per line, two spaces deeper per level and no branch drawing, which an agent reads by the indent alone.
 function indented(nodes: TreeNode[], indent: string): string {
-  return nodes.map(({ label, children = [] }) => [`${indent}${label}`, ...children.length === 0 ? [] : [indented(children, `${indent}  `)]].join('\n')).join('\n')
+  return nodes.map(({ label, detail, children = [] }) => [`${indent}${label}${detail === undefined ? '' : `\t${detail}`}`, ...children.length === 0 ? [] : [indented(children, `${indent}  `)]].join('\n')).join('\n')
 }
 
-const GUIDE_STRENGTH = 0.55
-
-// A `#rrggbb` colour with its channels scaled down.
-function fade(hex: string): `#${string}` {
-  const channels = [1, 3, 5].map(at => Math.round(Number.parseInt(hex.slice(at, at + 2), 16) * GUIDE_STRENGTH).toString(16).padStart(2, '0'))
-
-  return `#${channels.join('')}`
-}
-
-function depthOf(nodes: TreeNode[]): number {
-  return Math.max(0, ...nodes.map(({ children = [] }) => 1 + depthOf(children)))
-}
-
-// The nodes one per line, a `│` guide per level above each, in that level's gradient shade at half strength: a node with children is a folder, a `•` and its name bold in the theme's accent and ending in a slash on a terminal, any other a file, a dimmed `·` and its name in plain text; the folder dots shade along the theme's gradient from the roots to the deepest level, as a bar does across its cells.
+// The nodes one per line with `├─` / `└─` / `│` branch connectors in the hairline colour; folders are bold in the path colour with a trailing slash, and optional details right-align in the muted label colour.
 export function tree(roots: TreeNode[], { stream = process.stdout, env = process.env }: KeyValueSettings = {}): string {
   if (outputMode(stream, env) === 'agent')
     return indented(roots, '')
 
   const terminal = takesControlCodes(stream, env)
-
-  if (!terminal) {
-    const lines: string[] = []
-    const walkPlain = (nodes: TreeNode[], depth: number) => {
-      const prefix = '│ '.repeat(depth)
-
-      for (const { label, children = [] } of nodes) {
-        const folder = children.length > 0
-
-        lines.push(`${prefix}${folder ? '•' : '·'} ${folder ? `${label}/` : label}`)
-        walkPlain(children, depth + 1)
-      }
-    }
-
-    walkPlain(roots, 0)
-
-    return lines.join('\n')
-  }
-
-  const colors = paint(stream, env)
   const { theme } = activeTheme()
-  const marks = theme.glyphs
-  const deepest = depthOf(roots) - 1
-  const lines: string[] = []
+  const colors = paint(stream, env)
+  const branch = terminal ? theme.glyphs.branch : '├'
+  const last = terminal ? theme.glyphs.last : '└'
+  const rule = terminal ? theme.glyphs.rule : '─'
+  const guide = terminal ? theme.glyphs.guide : '│'
+  const hair = terminal ? tinted(colors, theme.colors.hairline, env) : (text: string) => text
+  const folderTint = terminal ? tinted(colors.bold, theme.colors.path, env) : (text: string) => text
+  const detailTint = terminal ? tinted(colors, theme.colors.label, env) : (text: string) => text
 
-  // The guide of a level, its shade at half strength so it stays behind the names, dimmed where the theme has no gradient.
-  function guide(level: number): string {
-    const at = gradientAt(theme, deepest <= 0 ? 0 : level / deepest)
+  const entries: { left: string, leftWidth: number, detail?: string }[] = []
 
-    return at === undefined ? colors.dim(`${marks.guide} `) : tinted(colors, fade(at), env)(`${marks.guide} `)
-  }
-
-  function walk(nodes: TreeNode[], depth: number) {
-    const shade = tinted(colors, gradientAt(theme, deepest <= 0 ? 0 : depth / deepest) ?? theme.colors.accent, env)
-
-    for (const { label, children = [] } of nodes) {
+  function walk(nodes: TreeNode[], ancestors: boolean[]): void {
+    for (const [index, { label, detail, children = [] }] of nodes.entries()) {
       const folder = children.length > 0
+      const isLast = index === nodes.length - 1
+      const prefixRaw = ancestors.length === 0
+        ? ''
+        : `${ancestors.slice(0, -1).map(cont => cont ? `${guide}  ` : '   ').join('')}${isLast ? last : branch}${rule} `
+      const nameRaw = folder ? `${label}/` : label
+      const left = `${prefixRaw === '' ? '' : hair(prefixRaw)}${folder ? folderTint(nameRaw) : nameRaw}`
 
-      lines.push(`${Array.from({ length: depth }, (_, level) => guide(level)).join('')}${folder ? shade(marks.open) : colors.dim(marks.leaf)} ${folder ? tinted(colors, theme.colors.accent, env).bold(`${label}/`) : label}`)
-      walk(children, depth + 1)
+      entries.push({ left, leftWidth: textWidth(prefixRaw) + textWidth(nameRaw), ...detail === undefined ? {} : { detail } })
+
+      if (folder)
+        walk(children, [...ancestors, !isLast])
     }
   }
 
-  walk(roots, 0)
+  for (const root of roots) {
+    const folder = (root.children?.length ?? 0) > 0
+    const nameRaw = folder ? `${root.label}/` : root.label
 
-  return lines.join('\n')
+    entries.push({ left: folder ? folderTint(nameRaw) : nameRaw, leftWidth: textWidth(nameRaw), ...root.detail === undefined ? {} : { detail: root.detail } })
+
+    if (folder)
+      walk(root.children!, [true])
+  }
+
+  const hasDetail = entries.some(entry => entry.detail !== undefined)
+
+  if (!hasDetail)
+    return entries.map(entry => entry.left).join('\n')
+
+  const leftCol = Math.max(...entries.map(entry => entry.leftWidth))
+  const detailCol = Math.max(...entries.map(entry => entry.detail === undefined ? 0 : textWidth(entry.detail)))
+
+  return entries.map(({ left, leftWidth, detail }) => {
+    if (detail === undefined)
+      return left
+
+    const gap = ' '.repeat(Math.max(2, leftCol - leftWidth + 2))
+    const pad = ' '.repeat(detailCol - textWidth(detail))
+
+    return `${left}${gap}${pad}${detailTint(detail)}`
+  }).join('\n')
 }

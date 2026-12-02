@@ -15,6 +15,7 @@ import { rank } from './picker/score'
 import { parseKeys } from './picker/state'
 import { overwrite, rowsTaken, SYNC_END, SYNC_START } from './redraw'
 import { paint } from './style'
+import { activeTheme, tinted } from './theme'
 
 // Choices drawn at once at most, the rest scrolled to.
 const MAX_ROWS = 10
@@ -57,12 +58,37 @@ function roomAfter(question: string, columns: number): number {
   return Math.max(columns - textWidth(`? ${question} `) % columns - 1, 1)
 }
 
-// A line typed, cut around its caret to the room given, the caret drawn as the character under it reversed, or a dimmed block at the end.
-function withCaret(colors: Colors, line: Line, room: number, dim = false): string {
-  const { before, at, after } = visible(line, room)
-  const tone = dim ? colors.dim : (text: string) => text
+interface PromptPalette {
+  accent: (text: string) => string
+  ok: (text: string) => string
+  problem: (text: string) => string
+  muted: (text: string) => string
+  hair: (text: string) => string
+  bold: (text: string) => string
+  inverse: (text: string) => string
+}
 
-  return `${tone(before)}${at === undefined ? colors.dim('█') : colors.inverse(at)}${tone(after)}`
+function promptPalette(colors: Colors): PromptPalette {
+  const { theme } = activeTheme()
+
+  return {
+    accent: tinted(colors, theme.colors.accent),
+    ok: tinted(colors, theme.colors.ok),
+    problem: tinted(colors, theme.colors.problem),
+    muted: tinted(colors, theme.colors.label),
+    hair: tinted(colors, theme.colors.hairline),
+    bold: colors.bold,
+    inverse: colors.inverse,
+  }
+}
+
+// A line typed, cut around its caret to the room given, the caret drawn as the character under it reversed, or a muted block at the end.
+function withCaret(colors: Colors, line: Line, room: number, dim = false): string {
+  const palette = promptPalette(colors)
+  const { before, at, after } = visible(line, room)
+  const tone = dim ? palette.muted : (text: string) => text
+
+  return `${tone(before)}${at === undefined ? palette.hair('█') : palette.inverse(at)}${tone(after)}`
 }
 
 export interface SelectSettings<T> extends PromptSettings {
@@ -115,9 +141,13 @@ export async function checklist<T>(question: string, choices: Choice<T>[], { ini
   const list = new List(choices, 0)
   let checked = initial
   let invalid: string | undefined
-  const accepted = await ask(question, settings, (colors, state, rows) => state === 'asking'
-    ? [asking(colors, question, list.typed(colors, rows.columns, question), 'type to filter, space toggles, enter accepts'), ...list.rows(colors, rows, choice => checked.has(choice.value) ? `${colors.cyan('◉')} ` : `${colors.dim('◯')} `), ...invalid === undefined ? [] : [`  ${colors.red(invalid)}`]]
-    : [answer(colors, question, state, choices.filter(choice => checked.has(choice.value)).map(choice => choice.label).join(', ') || 'none')], (key) => {
+  const accepted = await ask(question, settings, (colors, state, rows) => {
+    const palette = promptPalette(colors)
+
+    return state === 'asking'
+      ? [asking(colors, question, list.typed(colors, rows.columns, question), 'type to filter, space toggles, enter accepts'), ...list.rows(colors, rows, choice => checked.has(choice.value) ? `${palette.accent('◉')} ` : `${palette.hair('◯')} `), ...invalid === undefined ? [] : [`  ${palette.problem(invalid)}`]]
+      : [answer(colors, question, state, choices.filter(choice => checked.has(choice.value)).map(choice => choice.label).join(', ') || 'none')]
+  }, (key) => {
     if (key === 'cancel')
       return key
 
@@ -240,7 +270,7 @@ function listed(colors: Colors, found: readonly string[], columns: number): stri
   const names = found.slice(0, MAX_LISTED).map(each => each.slice(cut))
   const more = found.length > MAX_LISTED ? `  … ${found.length - MAX_LISTED} more` : ''
 
-  return `  ${colors.dim(truncate(names.join('  ') + more, Math.max(columns - 3, 1)))}`
+  return `  ${promptPalette(colors).muted(truncate(names.join('  ') + more, Math.max(columns - 3, 1)))}`
 }
 
 // A line of text, Enter taking it once `validate` does; undefined once cancelled.
@@ -260,10 +290,11 @@ export async function input(question: string, { default: fallback, mask = false,
     if (state !== 'asking')
       return [answer(colors, question, state, shown())]
 
-    // The default stands dimmed until something is typed, the caret after it.
+    const palette = promptPalette(colors)
+    // The default stands muted until something is typed, the caret after it.
     const typed = line.text === '' ? { text: shown(), caret: [...shown()].length } : { text: shown(), caret: line.caret }
 
-    return [`${colors.cyan('?')} ${question} ${withCaret(colors, typed, roomAfter(question, columns), line.text === '')}`, ...invalid === undefined ? [] : [`  ${colors.red(invalid)}`], ...completions.length > 1 ? [listed(colors, completions, columns)] : []]
+    return [`${palette.accent('?')} ${palette.bold(question)} ${withCaret(colors, typed, roomAfter(question, columns), line.text === '')}`, ...invalid === undefined ? [] : [`  ${palette.problem(invalid)}`], ...completions.length > 1 ? [listed(colors, completions, columns)] : []]
   }, (key) => {
     if (key === 'cancel')
       return 'cancel'
@@ -394,10 +425,12 @@ class List<T> {
     this.top = 0
   }
 
-  // A line per choice in the window, each cut to the terminal's width so none wraps, which would throw off the redraw, and a dimmed count of those scrolled past.
+  // A line per choice in the window, each cut to the terminal's width so none wraps, which would throw off the redraw, and a muted count of those scrolled past.
   rows(colors: Colors, { columns, rows }: { columns: number, rows: number }, marker: (choice: Choice<T>) => string): string[] {
+    const palette = promptPalette(colors)
+
     if (this.matches.length === 0)
-      return [colors.dim('  no match')]
+      return [palette.muted('  no match')]
 
     const height = Math.max(1, Math.min(MAX_ROWS, rows - 3, this.matches.length))
 
@@ -406,27 +439,31 @@ class List<T> {
     const shown = this.matches.slice(this.top, this.top + height).map((choice, index) => {
       const here = this.top + index === this.cursor
       const mark = marker(choice)
-      const head = `${here ? '❯' : ' '} ${mark}`
+      const head = `${here ? '›' : ' '} ${mark}`
       const label = choice.label.padEnd(this.width)
       // What is left of the line for the hint: the pointer and a space, a mark of two visible characters (`◉ `) when there is one, the label, two spaces, and the last column kept free.
       const room = columns - 5 - (mark === '' ? 0 : 2) - this.width
 
-      return `${here ? colors.cyan(head) : head}${here ? colors.cyan(label) : label}  ${colors.dim(truncate(choice.hint, Math.max(room, 0)))}`
+      return `${here ? palette.accent(head) : head}${here ? palette.bold(label) : label}  ${palette.muted(truncate(choice.hint, Math.max(room, 0)))}`
     })
     const below = this.matches.length - this.top - height
 
-    return [...this.top > 0 ? [colors.dim(`  … ${this.top} more`)] : [], ...shown, ...below > 0 ? [colors.dim(`  … ${below} more`)] : []]
+    return [...this.top > 0 ? [palette.muted(`  … ${this.top} more`)] : [], ...shown, ...below > 0 ? [palette.muted(`  … ${below} more`)] : []]
   }
 }
 
-// The question line while asking: what was typed after it, else a dimmed note of the keys.
+// The question line while asking: what was typed after it, else a muted note of the keys.
 function asking(colors: Colors, question: string, typed: string, keys: string): string {
-  return `${colors.cyan('?')} ${question} ${typed === '' ? colors.dim(`(${keys})`) : typed}`
+  const palette = promptPalette(colors)
+
+  return `${palette.accent('?')} ${palette.bold(question)} ${typed === '' ? palette.muted(`(${keys})`) : typed}`
 }
 
 // The line a prompt leaves once answered: what was picked, or that it was cancelled.
 function answer(colors: Colors, question: string, state: Outcome, picked: string): string {
-  return state === 'enter' ? `${colors.green('✓')} ${question} ${colors.cyan(picked)}` : `${colors.red('✗')} ${question} ${colors.dim('cancelled')}`
+  const palette = promptPalette(colors)
+
+  return state === 'enter' ? `${palette.ok('✓')} ${question} ${palette.accent(picked)}` : `${palette.problem('✗')} ${question} ${palette.muted('cancelled')}`
 }
 
 type Render = (colors: Colors, state: State, size: { columns: number, rows: number }) => string[]
@@ -542,8 +579,10 @@ export async function editor(question: string, { default: text = '', extension =
   const file = join(dir, `edit${extension}`)
 
   try {
+    const palette = promptPalette(colors)
+
     await writeFile(file, text)
-    stderr.write(`${colors.cyan('?')} ${question} ${colors.dim(`(${command})`)}\n`)
+    stderr.write(`${palette.accent('?')} ${palette.bold(question)} ${palette.muted(`(${command})`)}\n`)
 
     // Through the shell, so an EDITOR with arguments (`code --wait`) runs as typed.
     const edited = Bun.spawn(['sh', '-c', `${command} "$1"`, 'sh', file], { stdio: ['inherit', 'inherit', 'inherit'], env })

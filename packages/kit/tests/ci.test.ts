@@ -172,7 +172,8 @@ describe('ciLine and ciHeader', () => {
     expect(ciHeader('-', 'CI on abc1234', Date.now(), {})).toMatch(/^- CI on abc1234 \d/)
   })
 
-  test('dim the details on a terminal', () => {
-    expect(ciLine('success', 'test.yml', ['run 5'], { isTTY: true })).toContain('\x1B[2mrun 5')
+  test('mutes the details on a terminal', () => {
+    // eslint-disable-next-line no-control-regex
+    expect(ciLine('success', 'test.yml', ['run 5'], { isTTY: true })).toMatch(/\x1B\[38;(?:5;248|2;154;165;180)mrun 5/)
   })
 })

@@ -15,7 +15,7 @@ const temp = tempDirs()
 
 describe('marked', () => {
   it('draws a coloured symbol on a terminal, and a word anywhere else', () => {
-    expect(marked('ok', 'built', TERMINAL, '1.2s', {})).toBe('\x1B[1m\x1B[32m✓\x1B[39m\x1B[22m built \x1B[2m1.2s\x1B[22m')
+    expect(marked('ok', 'built', TERMINAL, '1.2s', {})).toBe('\x1B[1m\x1B[38;5;114m✓\x1B[39m\x1B[22m built \x1B[38;5;248m1.2s\x1B[39m')
     expect(marked('ok', 'built', {}, '1.2s', {})).toBe('ok: built 1.2s')
     expect(marked('warn', 'no alt', {}, undefined, {})).toBe('warning: no alt')
     expect(marked('problem', 'failed', {}, undefined, {})).toBe('error: failed')
@@ -24,7 +24,7 @@ describe('marked', () => {
 
   it('prints plain words on a terminal under non-empty NO_COLOR, keeping colour for an empty NO_COLOR', () => {
     expect(marked('ok', 'built', TERMINAL, undefined, { NO_COLOR: '1' })).toBe('ok: built')
-    expect(marked('ok', 'built', TERMINAL, undefined, { NO_COLOR: '' })).toBe('\x1B[1m\x1B[32m✓\x1B[39m\x1B[22m built')
+    expect(marked('ok', 'built', TERMINAL, undefined, { NO_COLOR: '' })).toBe('\x1B[1m\x1B[38;5;114m✓\x1B[39m\x1B[22m built')
   })
 })
 
@@ -88,13 +88,13 @@ describe('table', () => {
 
 describe('role and link', () => {
   it('tints by role on a terminal only', () => {
-    expect(role('id', TERMINAL, {})('#49')).toBe('\x1B[33m#49\x1B[39m')
+    expect(role('id', TERMINAL, {})('#49')).toBe('\x1B[38;5;223m#49\x1B[39m')
     expect(role('id', {}, {})('#49')).toBe('#49')
   })
 
   it('tints by mark and status name too', () => {
-    expect(role('ok', TERMINAL, {})('done')).toBe('\x1B[32mdone\x1B[39m')
-    expect(role('problem', TERMINAL, {})('bad')).toBe('\x1B[31mbad\x1B[39m')
+    expect(role('ok', TERMINAL, {})('done')).toBe('\x1B[38;5;114mdone\x1B[39m')
+    expect(role('problem', TERMINAL, {})('bad')).toBe('\x1B[38;5;210mbad\x1B[39m')
     expect(role('ok', {}, {})('done')).toBe('done')
   })
 
@@ -107,11 +107,11 @@ describe('role and link', () => {
 
 describe('badge', () => {
   it('marks and tints a known status on a terminal, keeping the word it was given', () => {
-    expect(badge('success', TERMINAL, {})).toBe('\x1B[32m✓ success\x1B[39m')
-    expect(badge('failed', TERMINAL, {})).toBe('\x1B[31m✗ failed\x1B[39m')
-    expect(badge('in_progress', TERMINAL, {})).toBe('\x1B[36m● in_progress\x1B[39m')
-    expect(badge('waiting', TERMINAL, {})).toBe('\x1B[33m○ waiting\x1B[39m')
-    expect(badge('cancelled', TERMINAL, {})).toBe('\x1B[2m- cancelled\x1B[22m')
+    expect(badge('success', TERMINAL, {})).toBe('\x1B[38;5;114m✓ success\x1B[39m')
+    expect(badge('failed', TERMINAL, {})).toBe('\x1B[38;5;210m✗ failed\x1B[39m')
+    expect(badge('in_progress', TERMINAL, {})).toBe('\x1B[38;5;117m● in_progress\x1B[39m')
+    expect(badge('waiting', TERMINAL, {})).toBe('\x1B[38;5;221m○ waiting\x1B[39m')
+    expect(badge('cancelled', TERMINAL, {})).toBe('\x1B[38;5;248m- cancelled\x1B[39m')
   })
 
   it('leaves the word alone off a terminal, and a word of no known status everywhere', () => {
@@ -126,17 +126,17 @@ describe('badge', () => {
 
 describe('gradientText', () => {
   it('draws each character on the gradient from its first end to its last, spaces left bare', () => {
-    expect(gradientText('abc', TERMINAL, {})).toBe('\x1B[38;5;141ma\x1B[39m\x1B[38;5;147mb\x1B[39m\x1B[38;5;81mc\x1B[39m')
-    expect(gradientText('a c', TERMINAL, {})).toBe('\x1B[38;5;141ma\x1B[39m \x1B[38;5;81mc\x1B[39m')
-    expect(gradientText('ab', TERMINAL, { COLORTERM: 'truecolor' })).toBe('\x1B[38;2;192;132;252ma\x1B[39m\x1B[38;2;103;232;249mb\x1B[39m')
+    expect(gradientText('abc', TERMINAL, {})).toBe('\x1B[38;5;147ma\x1B[39m\x1B[38;5;117mb\x1B[39m\x1B[38;5;117mc\x1B[39m')
+    expect(gradientText('a c', TERMINAL, {})).toBe('\x1B[38;5;147ma\x1B[39m \x1B[38;5;117mc\x1B[39m')
+    expect(gradientText('ab', TERMINAL, { COLORTERM: 'truecolor' })).toBe('\x1B[38;2;165;180;252ma\x1B[39m\x1B[38;2;125;211;252mb\x1B[39m')
   })
 
   it('counts a character drawn from several code points as one', () => {
-    expect(gradientText('é👍🏽x', TERMINAL, {})).toBe('\x1B[38;5;141mé\x1B[39m\x1B[38;5;147m👍🏽\x1B[39m\x1B[38;5;81mx\x1B[39m')
+    expect(gradientText('é👍🏽x', TERMINAL, {})).toBe('\x1B[38;5;147mé\x1B[39m\x1B[38;5;117m👍🏽\x1B[39m\x1B[38;5;117mx\x1B[39m')
   })
 
   it('puts a single character on the first end', () => {
-    expect(gradientText('a', TERMINAL, {})).toBe('\x1B[38;5;141ma\x1B[39m')
+    expect(gradientText('a', TERMINAL, {})).toBe('\x1B[38;5;147ma\x1B[39m')
   })
 
   it('leaves the text as it is off a terminal, and draws it in the accent on a theme with no gradient', () => {
@@ -149,31 +149,24 @@ describe('gradientText', () => {
 })
 
 describe('header', () => {
-  it('draws the bin bold on the gradient on a terminal, and is empty elsewhere', () => {
-    expect(header('ft', 'cli', TERMINAL, {})).toBe('\x1B[1m\x1B[38;5;141mf\x1B[39m\x1B[38;5;81mt\x1B[39m\x1B[22m\x1B[2m › cli\x1B[22m')
+  it('draws the bin bold with a leading mark and muted context on a terminal, and is empty elsewhere', () => {
+    expect(header('ft', 'cli', TERMINAL, {})).toBe('\x1B[1m▸ ft\x1B[22m\x1B[38;5;248m · cli\x1B[39m')
     expect(header('ft', 'cli', {}, {})).toBe('')
     expect(header('ft', 'cli', TERMINAL, { NO_COLOR: '1' })).toBe('')
   })
 
-  it('keeps the colour a theme pins to a bin over the gradient', () => {
+  it('keeps the colour a theme pins to a bin', () => {
     withThemeFile({ bins: { ft: 'magenta' } }, () => {
-      expect(header('ft', undefined, TERMINAL, {})).toBe('\x1B[1m\x1B[35mft\x1B[39m\x1B[22m')
-      expect(header('db', undefined, TERMINAL, {})).toBe('\x1B[1m\x1B[38;5;141md\x1B[39m\x1B[38;5;81mb\x1B[39m\x1B[22m')
-    })
-  })
-
-  it('picks a stable accent by the bin\'s name on a theme with no gradient', () => {
-    withThemeFile({ gradient: null }, () => {
-      expect(header('check', 'cli', TERMINAL, {})).toBe('\x1B[1m\x1B[36mcheck\x1B[39m\x1B[22m\x1B[2m › cli\x1B[22m')
-      expect(header('ft', undefined, TERMINAL, {})).toBe('\x1B[1m\x1B[32mft\x1B[39m\x1B[22m')
+      expect(header('ft', undefined, TERMINAL, {})).toBe('\x1B[1m\x1B[35m▸ ft\x1B[39m\x1B[22m')
+      expect(header('db', undefined, TERMINAL, {})).toBe('\x1B[1m▸ db\x1B[22m')
     })
   })
 })
 
 describe('a slot state as a badge', () => {
   it('reads holding as running and waiting as queued', () => {
-    expect(badge('holding', TERMINAL, {})).toBe('\x1B[36m● holding\x1B[39m')
-    expect(badge('waiting', TERMINAL, {})).toBe('\x1B[33m○ waiting\x1B[39m')
+    expect(badge('holding', TERMINAL, {})).toBe('\x1B[38;5;117m● holding\x1B[39m')
+    expect(badge('waiting', TERMINAL, {})).toBe('\x1B[38;5;221m○ waiting\x1B[39m')
     expect(badge('holding', {}, {})).toBe('holding')
   })
 })
@@ -190,8 +183,8 @@ describe('table for an agent', () => {
 describe('table header rule', () => {
   const rows = [['bin', 'runs'], ['check', '12']]
 
-  it('draws a dim rule under a bold header on a terminal', () => {
-    expect(table(rows, { header: true, stream: TERMINAL })).toBe('\x1B[1mbin    runs\x1B[22m\n\x1B[2m───────────\x1B[22m\ncheck  12')
+  it('draws a muted header and gutter-broken hairline rule on a terminal', () => {
+    expect(table(rows, { header: true, stream: TERMINAL, env: {} })).toBe('\x1B[38;5;248mbin    runs\x1B[39m\n\x1B[38;5;103m─────  ────\x1B[39m\ncheck  12')
   })
 
   it('draws nothing more off a terminal', () => {
@@ -227,12 +220,12 @@ function withThemeFile(theme: object, run: () => void): void {
 describe('a theme in force', () => {
   it('redraws marks, badges, bars and roles on a terminal', () => {
     withTheme('ascii', () => {
-      expect(badge('success', TERMINAL, {})).toBe('\x1B[32m+ success\x1B[39m')
-      expect(marked('problem', 'broke', TERMINAL, undefined, {})).toBe('\x1B[1m\x1B[31mx\x1B[39m\x1B[22m broke')
-      expect(bar(0.5, { stream: TERMINAL, env: {}, width: 4 })).toBe('\x1B[38;5;141m#\x1B[39m\x1B[38;5;147m#\x1B[39m\x1B[2m##\x1B[22m')
+      expect(badge('success', TERMINAL, {})).toBe('\x1B[38;5;114m+ success\x1B[39m')
+      expect(marked('problem', 'broke', TERMINAL, undefined, {})).toBe('\x1B[1m\x1B[38;5;210mx\x1B[39m\x1B[22m broke')
+      expect(bar(0.5, { stream: TERMINAL, env: {}, width: 4 })).toBe('\x1B[38;5;147m#\x1B[39m\x1B[38;5;111m#\x1B[39m\x1B[38;5;103m--\x1B[39m')
     })
 
-    expect(badge('success', TERMINAL, {})).toBe('\x1B[32m✓ success\x1B[39m')
+    expect(badge('success', TERMINAL, {})).toBe('\x1B[38;5;114m✓ success\x1B[39m')
   })
 
   it('changes nothing off a terminal or under NO_COLOR', () => {
@@ -247,19 +240,19 @@ describe('a theme in force', () => {
 
   it('draws a bin with the colour the theme gives it, bold once', () => {
     withTheme('mono', () => {
-      expect(header('ft', undefined, TERMINAL, {})).toBe('\x1B[1mft\x1B[22m')
+      expect(header('ft', undefined, TERMINAL, {})).toBe('\x1B[1m▸ ft\x1B[22m')
     })
   })
 })
 
 describe('section', () => {
-  it('draws a dim rounded rule to the width on a terminal and the title with its count elsewhere', () => {
+  it('draws an inline ledger rule to the width on a terminal and the title with its count elsewhere', () => {
     const line = section('dirty files', 3, { isTTY: true, columns: 30 }, {})
 
-    expect(stripAnsi(line)).toBe(`╭─ dirty files (3) ${'─'.repeat(11)}`)
-    expect(line).toContain('\x1B[2m')
+    expect(stripAnsi(line)).toBe(`dirty files  3  ${'─'.repeat(14)}`)
+    expect(line).toContain('\x1B[38;5;103m')
     expect(section('dirty files', 3, {}, {})).toBe('dirty files (3)')
-    expect(section('dirty files', 3, { isTTY: true, columns: 30 }, {}, 'warn')).toContain('\x1B[33m')
+    expect(section('dirty files', 3, { isTTY: true, columns: 30 }, {}, 'warn')).toContain('\x1B[38;5;221m')
     expect(section('dirty files', undefined, { isTTY: true }, { NO_COLOR: '1' })).toBe('dirty files')
   })
 })
@@ -267,7 +260,7 @@ describe('section', () => {
 describe('printHeader', () => {
   it('prints the header line on a terminal and nothing elsewhere', async () => {
     expect((await capture(() => printHeader('ft', 'board', {}, {}))).out).toBe('')
-    expect(stripAnsi((await capture(() => printHeader('ft', 'board', TERMINAL, {}))).out)).toBe('ft › board\n')
+    expect(stripAnsi((await capture(() => printHeader('ft', 'board', TERMINAL, {}))).out)).toBe('▸ ft · board\n')
   })
 })
 

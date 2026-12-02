@@ -30,20 +30,20 @@ describe('renderDiff', () => {
   test('colours added and removed lines, and tells a hunk\'s `---` content from a file header', () => {
     const lines = renderDiff(DIFF, colour).split('\n')
 
-    expect(lines[2]).toBe('\u001B[2m--- a/src/a.ts\u001B[22m')
+    expect(lines[2]).toBe('\u001B[38;5;248m--- a/src/a.ts\u001B[39m')
     expect(lines[5]).toBe(' keep')
     expect(lines[6]).toBe('\u001B[31m--- a comment line\u001B[39m')
     expect(lines[7]).toBe('\u001B[32m+++ not a header\u001B[39m')
-    expect(lines[8]).toContain('\u001B[2m')
+    expect(lines[8]).toContain('\u001B[38;5;248m')
   })
 
   test('colours a hunk range apart from the context after it, and a commit id', () => {
-    expect(renderDiff('@@ -1 +1 @@ ctx\n-a\n+b\n', colour).split('\n').at(0)).toBe('\u001B[36m@@ -1 +1 @@\u001B[39m\u001B[2m ctx\u001B[22m')
-    expect(renderDiff('commit abcdef1234\n', colour)).toBe('\u001B[2mcommit \u001B[22m\u001B[33mabcdef1234\u001B[39m\u001B[2m\u001B[22m\n')
+    expect(renderDiff('@@ -1 +1 @@ ctx\n-a\n+b\n', colour).split('\n').at(0)).toBe('\u001B[38;5;117m@@ -1 +1 @@\u001B[39m\u001B[38;5;248m ctx\u001B[39m')
+    expect(renderDiff('commit abcdef1234\n', colour)).toBe('\u001B[38;5;248mcommit \u001B[39m\u001B[38;5;223mabcdef1234\u001B[39m\u001B[38;5;248m\u001B[39m\n')
   })
 
   test('counts a hunk without a length as one line', () => {
-    expect(renderDiff('@@ -3 +3 @@\n-a\n+b\n--- next', colour).split('\n')[3]).toBe('\u001B[2m--- next\u001B[22m')
+    expect(renderDiff('@@ -3 +3 @@\n-a\n+b\n--- next', colour).split('\n')[3]).toBe('\u001B[38;5;248m--- next\u001B[39m')
   })
 })
 

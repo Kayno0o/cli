@@ -1,9 +1,9 @@
 import process from 'node:process'
 import { truncate as cut } from '@kaynooo/utils/text'
 import { outputMode } from './mode'
-import { paint, takesControlCodes } from './style'
+import { paint, role, takesControlCodes } from './style'
 import { cutToWidth } from './text'
-import { activeTheme } from './theme'
+import { activeTheme, tinted } from './theme'
 
 export { formatFileSize, formatUnit } from '@kaynooo/utils/format'
 
@@ -110,9 +110,15 @@ export function table(rows: string[][], { cellWidth, header = false, align = [],
     return index === row.length - 1 ? cell : `${cell}${gap}`
   }).join('  ').trimEnd())
 
-  const rule = header && takesControlCodes(stream, env) && lines.length > 1 ? [colors.dim(activeTheme().theme.glyphs.rule.repeat(Math.max(...lines.map(textWidth))))] : []
+  if (!header || !takesControlCodes(stream, env))
+    return lines.join('\n')
 
-  return lines.flatMap((line, index) => header && index === 0 ? [colors.bold(line), ...rule] : [line]).join('\n')
+  const { theme } = activeTheme()
+  const headerTint = tinted(colors, theme.colors.label, env)
+  const ruleText = widths.map(width => theme.glyphs.rule.repeat(width)).join('  ').trimEnd()
+  const rule = lines.length > 1 && ruleText !== '' ? [tinted(colors, theme.colors.hairline, env)(ruleText)] : []
+
+  return lines.flatMap((line, index) => index === 0 ? [headerTint(line), ...rule] : [line]).join('\n')
 }
 
 // The rows with the widest column cut so every line fits `limit`, `widths` shrinking with it; ANSI styles and links are preserved and closed cleanly.
@@ -176,10 +182,9 @@ export function formatChange(before: number, after: number, { better = 'lower', 
 
   const change = (after - before) / before
   const text = `${formatDelta(change * 100)}%`
-  const colors = paint(stream, env)
 
   if (change === 0)
-    return colors.dim(text)
+    return role('label', stream, env)(text)
 
-  return (change < 0) === (better === 'lower') ? colors.green(text) : colors.red(text)
+  return role((change < 0) === (better === 'lower') ? 'ok' : 'problem', stream, env)(text)
 }

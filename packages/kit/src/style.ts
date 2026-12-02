@@ -25,18 +25,18 @@ export function paint(stream: { isTTY?: boolean }, env: Record<string, string | 
   return createColors({ stream: { isTTY: takesControlCodes(stream, env) }, env: effective })
 }
 
-// `✓ text` on a terminal, `ok: text` elsewhere; `detail` follows dimmed.
+// `✓ text` on a terminal, `ok: text` elsewhere; `detail` follows in the theme's muted label colour.
 export function marked(mark: Mark, text: string, stream: { isTTY?: boolean }, detail?: string, env: Record<string, string | undefined> = process.env): string {
   const colors = paint(stream, env)
-  let head = MARK_WORDS[mark]
 
-  if (takesControlCodes(stream, env)) {
-    const { theme } = activeTheme()
+  if (!takesControlCodes(stream, env))
+    return `${MARK_WORDS[mark]} ${text}${detail === undefined ? '' : ` ${detail}`}`
 
-    head = tinted(colors.bold, theme.colors[mark], env)(theme.glyphs[mark])
-  }
+  const { theme } = activeTheme()
+  const head = tinted(colors.bold, theme.colors[mark], env)(theme.glyphs[mark])
+  const tail = detail === undefined ? '' : ` ${tinted(colors, theme.colors.label, env)(detail)}`
 
-  return `${head} ${text}${detail === undefined ? '' : ` ${colors.dim(detail)}`}`
+  return `${head} ${text}${tail}`
 }
 
 // Writes a line to stderr without Bun's `console.error` red tint on a TTY.
@@ -106,23 +106,23 @@ export function gradientText(text: string, stream: { isTTY?: boolean }, env: Rec
   return chars.map((char, index) => char.trim() === '' ? char : tinted(colors, gradientAt(theme, chars.length <= 1 ? 0 : index / (chars.length - 1)) ?? theme.colors.accent, env)(char)).join('')
 }
 
-// `check › cli · 4 steps` with the bin bold and the context dimmed: the bin in the colour the theme gives it, else on the theme's gradient, else in one of its accents picked by the bin's name so each keeps one colour everywhere; empty off a terminal, where a log has no use for it.
+// `▸ check · cli · 4 steps` with the bin bold (or in the colour the theme pins to it) and the context in the muted label colour; empty off a terminal, where a log has no use for it.
 export function header(bin: string, context: string | undefined, stream: { isTTY?: boolean }, env: Record<string, string | undefined> = process.env): string {
   if (!takesControlCodes(stream, env))
     return ''
 
   const colors = paint(stream, env)
   const { theme } = activeTheme()
-  const rest = context === undefined ? '' : colors.dim(` › ${context}`)
+  const lead = `${theme.glyphs.head} ${bin}`
+  const rest = context === undefined ? '' : tinted(colors, theme.colors.label, env)(` · ${context}`)
+  const pinned = theme.bins[bin]
 
-  if (theme.bins[bin] === undefined && theme.gradient !== undefined)
-    return `${colors.bold(gradientText(bin, stream, env))}${rest}`
+  if (pinned === undefined)
+    return `${colors.bold(lead)}${rest}`
 
-  const hash = [...bin].reduce((sum, char) => sum + char.charCodeAt(0), 0)
-  const spec = theme.bins[bin] ?? theme.accents[hash % theme.accents.length]!
-  const accent = tinted(typeof spec === 'string' && spec.split(' ').includes('bold') ? colors : colors.bold, spec, env)
+  const accent = tinted(typeof pinned === 'string' && pinned.split(' ').includes('bold') ? colors : colors.bold, pinned, env)
 
-  return `${accent(bin)}${rest}`
+  return `${accent(lead)}${rest}`
 }
 
 // A clickable OSC 8 link on a terminal; elsewhere `text (url)`, or the text alone when it is the url.
@@ -141,20 +141,23 @@ export function printHeader(bin: string, context?: string, stream: { isTTY?: boo
     console.log(line)
 }
 
-// `╭─ title (3) ───────` in dim or the colour of a role, mark or status, under the width of the terminal or `width`; the title alone, with its count, elsewhere.
+// `title  3  ───────` as an inline ledger rule on a terminal (tinted in `tone` when given, else bold title, muted count and hairline rule); `title (3)` or `title` elsewhere.
 export function section(title: string, count: number | undefined, stream: { isTTY?: boolean, columns?: number } = process.stdout, env: Record<string, string | undefined> = process.env, tone?: Role | Mark | Status): string {
-  const label = count === undefined ? title : `${title} (${count})`
-
   if (!takesControlCodes(stream, env))
-    return label
+    return count === undefined ? title : `${title} (${count})`
 
-  const { glyphs } = activeTheme().theme
-  const head = `${glyphs.corner}${glyphs.rule} ${label} `
+  const colors = paint(stream, env)
+  const { theme } = activeTheme()
   const width = Math.min(stream.columns ?? 60, 100)
+  const visible = count === undefined ? `${title}  ` : `${title}  ${count}  `
+  const ruleText = theme.glyphs.rule.repeat(Math.max(3, width - Bun.stringWidth(visible)))
+  const head = tone === undefined ? colors.bold(title) : tinted(colors.bold, theme.colors[tone], env)(title)
+  const rule = tinted(colors, tone === undefined ? theme.colors.hairline : theme.colors[tone], env)(ruleText)
 
-  const rule = head + glyphs.rule.repeat(Math.max(3, width - Bun.stringWidth(head)))
+  if (count === undefined)
+    return `${head}  ${rule}`
 
-  return tone === undefined ? paint(stream, env).dim(rule) : tinted(paint(stream, env), activeTheme().theme.colors[tone], env)(rule)
+  return `${head}  ${tinted(colors, theme.colors.label, env)(String(count))}  ${rule}`
 }
 
 // The text as a clickable link on a terminal, underlined so it reads as one, and as it is anywhere else, for a cell whose url a log has no use for.

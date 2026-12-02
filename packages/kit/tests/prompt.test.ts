@@ -137,7 +137,7 @@ describe('select', () => {
 
     const [, row] = written[1]!.split('\n')
 
-    expect(row).toBe('❯ one  a hint far …')
+    expect(row).toBe('› one  a hint far …')
   })
 
   it('scrolls a long list in a window following the cursor, counting what it hides', async () => {
@@ -149,10 +149,10 @@ describe('select', () => {
     const [first] = written[1]!.split('\n').slice(1)
     const frame = lastFrame(written)
 
-    expect(first).toBe('❯ item 0   ')
+    expect(first).toBe('› item 0   ')
     expect(frame).toHaveLength(7)
     expect(frame[1]).toBe('  … 25 more')
-    expect(frame.at(-1)).toBe('❯ item 29  ')
+    expect(frame.at(-1)).toBe('› item 29  ')
   })
 
   it('takes a terminal saying its size is 0 as 80 by 24', async () => {
@@ -207,7 +207,7 @@ describe('checklist', () => {
     await checklist('pick', CHOICES, { hint: 'pass --flag', initial: new Set(['c']), terminal: some.fake })
     await checklist('pick', CHOICES, { hint: 'pass --flag', terminal: none.fake })
 
-    expect(lastFrame(some.written).slice(1)).toEqual(['  ◯ alpha  the first', '❯ ◉ beta   the second', '  ◉ gamma  the third'])
+    expect(lastFrame(some.written).slice(1)).toEqual(['  ◯ alpha  the first', '› ◉ beta   the second', '  ◉ gamma  the third'])
     expect(some.written.at(-2)).toEndWith('✓ pick beta, gamma')
     expect(none.written.at(-2)).toEndWith('✓ pick none')
   })

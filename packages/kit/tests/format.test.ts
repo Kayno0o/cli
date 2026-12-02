@@ -56,7 +56,7 @@ describe('table layout', () => {
     process.env.KIT_THEME = 'ascii'
 
     try {
-      expect(table(rows, { header: true, stream: { isTTY: true }, env: {} })).toBe('\x1B[1mbin    runs\x1B[22m\n\x1B[2m-----------\x1B[22m\ncheck  12')
+      expect(table(rows, { header: true, stream: { isTTY: true }, env: {} })).toBe('\x1B[38;5;248mbin    runs\x1B[39m\n\x1B[38;5;103m-----  ----\x1B[39m\ncheck  12')
     }
     finally {
       if (before === undefined)
@@ -78,8 +78,8 @@ describe('changes', () => {
   test('paints a change by whether it improved', () => {
     expect(formatChange(10, 6, { stream: {}, env: {} })).toBe('-40%')
     expect(formatChange(0, 6, { stream: {} })).toBe('-')
-    expect(formatChange(10, 6, { stream: { isTTY: true }, env: {} })).toBe('\x1B[32m-40%\x1B[39m')
-    expect(formatChange(10, 6, { better: 'higher', stream: { isTTY: true }, env: {} })).toBe('\x1B[31m-40%\x1B[39m')
+    expect(formatChange(10, 6, { stream: { isTTY: true }, env: {} })).toBe('\x1B[38;5;114m-40%\x1B[39m')
+    expect(formatChange(10, 6, { better: 'higher', stream: { isTTY: true }, env: {} })).toBe('\x1B[38;5;210m-40%\x1B[39m')
   })
 })
 

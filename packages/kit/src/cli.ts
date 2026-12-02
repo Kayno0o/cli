@@ -12,6 +12,7 @@ import { outputMode } from './mode'
 import { notifyEnd } from './notify'
 import { paint, takesControlCodes, writeErr } from './style'
 import { closest } from './text'
+import { activeTheme, tinted } from './theme'
 import { noteUsageError, recordUsage, usageEntry } from './usage'
 
 export { COMPLETE, COMPLETIONS, FILES }
@@ -134,14 +135,36 @@ async function help({ path, header, summary: lazySummary, commands, defaultComma
   ].join('\n')
 }
 
-// `error <prefix>: <message>` on stderr, the cause and the hint each on a line of their own under it; plain words off a terminal.
-export function printError(prefix: string, message: string, hint?: string, cause?: string): void {
-  const colors = paint(process.stderr)
-  const styled = takesControlCodes(process.stderr)
-  const head = styled ? `${colors.red.bold('error')} ${colors.dim(`${prefix}:`)}` : `error: ${prefix}:`
-  const under = (label: string, text: string | undefined, tint: (text: string) => string) => text === undefined ? '' : `\n  ${styled ? tint(label) : `${label}:`} ${text}`
+const HINT_CODE = /`[^`\n]+`/g
 
-  writeErr(`${head} ${message}${under('cause', cause, colors.dim)}${under('hint', hint, colors.yellow)}`)
+// Tints inline backticked commands inside a hint on a terminal.
+function styleHint(text: string, accent: (part: string) => string): string {
+  return text.replaceAll(HINT_CODE, match => accent(match))
+}
+
+// `✗ <prefix>: <message>` on a terminal with aligned `cause` and `hint` lines; plain `error:` words off a terminal.
+export function printError(prefix: string, message: string, hint?: string, cause?: string): void {
+  const styled = takesControlCodes(process.stderr)
+
+  if (!styled) {
+    const causeLine = cause === undefined ? '' : `\n  cause: ${cause}`
+    const hintLine = hint === undefined ? '' : `\n  hint: ${hint}`
+
+    writeErr(`error: ${prefix}: ${message}${causeLine}${hintLine}`)
+
+    return
+  }
+
+  const colors = paint(process.stderr)
+  const { theme } = activeTheme()
+  const mark = tinted(colors.bold, theme.colors.problem)(theme.glyphs.problem)
+  const muted = tinted(colors, theme.colors.label)
+  const warn = tinted(colors, theme.colors.warn)
+  const accent = tinted(colors, theme.colors.accent)
+  const causeLine = cause === undefined ? '' : `\n  ${muted('cause')}  ${cause}`
+  const hintLine = hint === undefined ? '' : `\n  ${warn('hint')}   ${styleHint(hint, accent)}`
+
+  writeErr(`${mark} ${colors.bold(prefix)}${muted(':')} ${message}${causeLine}${hintLine}`)
 }
 
 // The hint of a refusal a command resolves with another command, worded alike everywhere: ``run `ft take 12 --take-stale` ``, then what it does when that is not obvious.
@@ -151,9 +174,16 @@ export function runHint(command: string, effect?: string): string {
 
 // A hint under a refusal a command prints itself, laid out as printError lays it.
 export function printHint(hint: string): void {
-  const colors = paint(process.stderr)
+  if (!takesControlCodes(process.stderr)) {
+    writeErr(`  hint: ${hint}`)
 
-  writeErr(`  ${takesControlCodes(process.stderr) ? colors.yellow('hint') : 'hint:'} ${hint}`)
+    return
+  }
+
+  const colors = paint(process.stderr)
+  const { theme } = activeTheme()
+
+  writeErr(`  ${tinted(colors, theme.colors.warn)('hint')}   ${styleHint(hint, tinted(colors, theme.colors.accent))}`)
 }
 
 // An error as `{"error", "code"?, "command"?, "hint"?, "cause"?}` on stderr, for a command run with `--json`, so a caller parses its failures as it parses its output.

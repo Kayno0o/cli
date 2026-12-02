@@ -6,7 +6,7 @@ import process from 'node:process'
 import { findUp } from './config'
 import { mainConfigPath, readMainConfig, userConfigPath } from './user-config'
 
-export type Role = 'accent' | 'id' | 'path' | 'label' | 'value'
+export type Role = 'accent' | 'id' | 'path' | 'label' | 'value' | 'hairline'
 export type Mark = 'ok' | 'warn' | 'problem' | 'note' | 'plan'
 export type Status = 'passed' | 'failed' | 'running' | 'queued' | 'skipped'
 
@@ -18,8 +18,8 @@ type Env = Record<string, string | undefined>
 export interface Theme {
   // The tint of each kind of data, of each mark and of each status.
   colors: Record<Role | Mark | Status, ColorSpec>
-  // The symbol each mark and status draws on a terminal, what a bar is drawn with, the rule and rounded corner of a section, and the dots of a folder and a file and the guide of a level in a tree, the filled part in colour and the rest dimmed.
-  glyphs: Record<Mark | Status | 'bar' | 'rule' | 'corner' | 'open' | 'leaf' | 'guide', string>
+  // The symbol each mark and status draws on a terminal, the bar, half-bar and track glyphs, the header mark, section rule and tree connectors.
+  glyphs: Record<Mark | Status | 'bar' | 'halfBar' | 'track' | 'rule' | 'corner' | 'head' | 'branch' | 'last' | 'open' | 'leaf' | 'guide', string>
   // The tints a bin's header can take, picked by its name, and the bins that choose their own.
   accents: ColorSpec[]
   bins: Record<string, ColorSpec>
@@ -81,17 +81,17 @@ export function gradientAt(theme: Theme, ratio: number): string | undefined {
 }
 
 const DEFAULT: Theme = {
-  colors: { accent: 'cyan', id: 'yellow', path: 'blue', label: 'dim', value: 'bold', ok: 'green', warn: 'yellow', problem: 'red', note: 'dim', plan: 'magenta', passed: 'green', failed: 'red', running: 'cyan', queued: 'yellow', skipped: 'dim' },
-  glyphs: { ok: '✓', warn: '▲', problem: '✗', note: '›', plan: '◇', passed: '✓', failed: '✗', running: '●', queued: '○', skipped: '-', bar: '━', rule: '─', corner: '╭', open: '•', leaf: '·', guide: '│' },
-  accents: ['cyan', 'magenta', 'green', 'blue', 'yellow', 'redBright'],
+  colors: { accent: '#7dd3fc', id: '#ecd8a6', path: '#93c5fd', label: '#9aa5b4', value: 'bold', hairline: '#7e8a9c', ok: '#7ee787', warn: '#f2cc60', problem: '#ff8b8b', note: '#9aa5b4', plan: '#c4b5fd', passed: '#7ee787', failed: '#ff8b8b', running: '#7dd3fc', queued: '#f2cc60', skipped: '#9aa5b4' },
+  glyphs: { ok: '✓', warn: '▲', problem: '✗', note: '›', plan: '◇', passed: '✓', failed: '✗', running: '●', queued: '○', skipped: '-', bar: '━', halfBar: '╸', track: '─', rule: '─', corner: '╭', head: '▸', branch: '├', last: '└', open: '•', leaf: '·', guide: '│' },
+  accents: ['#7dd3fc', '#c4b5fd', '#7ee787', '#93c5fd', '#f2cc60', '#ff8b8b'],
   bins: {},
-  gradient: ['#c084fc', '#67e8f9'],
+  gradient: ['#a5b4fc', '#7dd3fc'],
 }
 
-const BRIGHT: Partial<Theme['colors']> = { accent: 'cyanBright', id: 'yellowBright', path: 'blueBright', label: 'white', value: 'bold whiteBright', ok: 'greenBright', warn: 'yellowBright', problem: 'redBright', note: 'white', plan: 'magentaBright', passed: 'greenBright', failed: 'redBright', running: 'cyanBright', queued: 'yellowBright', skipped: 'white' }
-const LIGHT: Partial<Theme['colors']> = { accent: '#0369a1', id: '#b45309', path: '#1d4ed8', label: '#52525b', value: 'bold', ok: '#15803d', warn: '#b45309', problem: '#b91c1c', note: '#52525b', plan: '#7e22ce', passed: '#15803d', failed: '#b91c1c', running: '#0369a1', queued: '#b45309', skipped: '#52525b' }
-const MONO: Partial<Theme['colors']> = { accent: 'bold', id: 'bold', path: 'underline', label: 'dim', value: 'bold', ok: 'bold', warn: 'bold', problem: 'bold', note: 'dim', plan: 'dim', passed: 'bold', failed: 'bold', running: 'bold', queued: 'dim', skipped: 'dim' }
-const ASCII: Partial<Theme['glyphs']> = { ok: '+', warn: '!', problem: 'x', note: '>', plan: '?', passed: '+', failed: 'x', running: '*', queued: 'o', skipped: '-', bar: '#', rule: '-', corner: '+', open: '*', leaf: '-', guide: '|' }
+const BRIGHT: Partial<Theme['colors']> = { accent: 'cyanBright', id: 'yellowBright', path: 'blueBright', label: 'white', value: 'bold whiteBright', hairline: 'white', ok: 'greenBright', warn: 'yellowBright', problem: 'redBright', note: 'white', plan: 'magentaBright', passed: 'greenBright', failed: 'redBright', running: 'cyanBright', queued: 'yellowBright', skipped: 'white' }
+const LIGHT: Partial<Theme['colors']> = { accent: '#0369a1', id: '#b45309', path: '#1d4ed8', label: '#52525b', value: 'bold', hairline: '#a1a1aa', ok: '#15803d', warn: '#b45309', problem: '#b91c1c', note: '#52525b', plan: '#7e22ce', passed: '#15803d', failed: '#b91c1c', running: '#0369a1', queued: '#b45309', skipped: '#52525b' }
+const MONO: Partial<Theme['colors']> = { accent: 'bold', id: 'bold', path: 'underline', label: 'dim', value: 'bold', hairline: 'dim', ok: 'bold', warn: 'bold', problem: 'bold', note: 'dim', plan: 'dim', passed: 'bold', failed: 'bold', running: 'bold', queued: 'dim', skipped: 'dim' }
+const ASCII: Partial<Theme['glyphs']> = { ok: '+', warn: '!', problem: 'x', note: '>', plan: '?', passed: '+', failed: 'x', running: '*', queued: 'o', skipped: '-', bar: '#', halfBar: '#', track: '-', rule: '-', corner: '+', head: '>', branch: '+', last: '+', open: '*', leaf: '-', guide: '|' }
 
 // Named themes, each a patch over the default one.
 export const PRESETS: Record<string, { colors?: Partial<Theme['colors']>, glyphs?: Partial<Theme['glyphs']>, accents?: ColorSpec[], gradient?: Theme['gradient'] }> = {
@@ -161,14 +161,35 @@ export interface BarStyle {
   glyph?: string | undefined
 }
 
-// `cells` glyphs drawn from the start of a bar `width` cells long, each on the gradient at its own place, so the colour shifts along the bar and a full one shows the whole blend; the accent when the theme has no gradient. `tint` replaces the theme's colours for this bar.
-export function shaded(theme: Theme, colors: Parameters<typeof tinted>[0], glyph: string, cells: number, width: number, env: Env = process.env, { color, gradient }: BarStyle = {}): string {
-  return Array.from({ length: cells }, (_, index) => {
-    const at = width <= 1 ? 0 : index / (width - 1)
-    const spec = gradient === undefined ? color ?? gradientAt(theme, at) ?? theme.colors.accent : blend(gradient, at)
+// The colour spec for cell `index` of a `width`-cell bar on the gradient or custom style.
+export function barColorAt(theme: Theme, index: number, width: number, { color, gradient }: BarStyle = {}): ColorSpec {
+  const at = width <= 1 ? 0 : index / (width - 1)
 
-    return tinted(colors, spec, env)(glyph)
-  }).join('')
+  return gradient === undefined ? color ?? gradientAt(theme, at) ?? theme.colors.accent : blend(gradient, at)
+}
+
+// `cells` glyphs drawn from the start of a bar `width` cells long, each on the gradient at its own place, so the colour shifts along the bar and a full one shows the whole blend; the accent when the theme has no gradient. `tint` replaces the theme's colours for this bar.
+export function shaded(theme: Theme, colors: Parameters<typeof tinted>[0], glyph: string, cells: number, width: number, env: Env = process.env, style: BarStyle = {}): string {
+  return Array.from({ length: cells }, (_, index) => tinted(colors, barColorAt(theme, index, width, style), env)(glyph)).join('')
+}
+
+// Draws a filled/half/track bar of `width` columns on a terminal: `━` + `╸` over thin `─` track by default, or whole custom `glyph` cells when overridden.
+export function renderBar(theme: Theme, colors: Parameters<typeof tinted>[0], ratio: number, width: number, env: Env = process.env, style: BarStyle = {}): string {
+  const clamped = Math.min(1, Math.max(0, ratio))
+  const cell = style.glyph ?? theme.glyphs.bar
+  const useHalf = style.glyph === undefined && theme.glyphs.halfBar !== theme.glyphs.bar
+  const units = useHalf ? Math.round(clamped * width * 2) : Math.round(clamped * width) * 2
+  const full = Math.floor(units / 2)
+  const half = units % 2
+  const empty = Math.max(0, width - full - half)
+  const filled = shaded(theme, colors, cell, full, width, env, style)
+  const cap = half === 1 ? tinted(colors, barColorAt(theme, full, width, style), env)(theme.glyphs.halfBar) : ''
+  let track = ''
+
+  if (empty > 0)
+    track = style.glyph === undefined ? tinted(colors, theme.colors.hairline, env)(theme.glyphs.track.repeat(empty)) : colors.dim(cell.repeat(empty))
+
+  return `${filled}${cap}${track}`
 }
 
 export interface ThemeSettings {

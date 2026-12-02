@@ -33,8 +33,12 @@ describe('loadTheme', () => {
   it('is the default theme with no file', () => {
     const { theme, sources, preset } = loadTheme(world())
 
-    expect(theme.colors.accent).toBe('cyan')
+    expect(theme.colors.accent).toBe('#7dd3fc')
+    expect(theme.colors.hairline).toBe('#7e8a9c')
     expect(theme.glyphs.bar).toBe('━')
+    expect(theme.glyphs.halfBar).toBe('╸')
+    expect(theme.glyphs.track).toBe('─')
+    expect(theme.glyphs.head).toBe('▸')
     expect(sources).toEqual([])
     expect(preset).toBe('default')
   })
@@ -74,7 +78,7 @@ describe('loadTheme', () => {
     const where = world({ preset: 'neon', colors: { accent: 'chartreuse', nope: 'red', id: 'red' }, glyphs: { ok: '✓✓', bar: '=', warn: '\x1B]0;pwned\x07x', note: '\x1B[2J' } })
     const { theme } = loadTheme(where)
 
-    expect(theme.colors.accent).toBe('cyan')
+    expect(theme.colors.accent).toBe('#7dd3fc')
     expect(theme.colors.id).toBe('red')
     expect(theme.glyphs.ok).toBe('✓')
     expect(theme.glyphs.bar).toBe('=')
@@ -86,7 +90,7 @@ describe('loadTheme', () => {
   it('falls back to the default on a file that does not parse', () => {
     const where = world('{ nope', undefined)
 
-    expect(loadTheme(where).theme.colors.accent).toBe('cyan')
+    expect(loadTheme(where).theme.colors.accent).toBe('#7dd3fc')
     expect(where.warnings[0]).toContain('does not parse')
   })
 
@@ -98,7 +102,7 @@ describe('loadTheme', () => {
     mkdirSync(join(repo, '.git'), { recursive: true })
     writeFileSync(join(outer, '.kaynooo', 'theme.json'), JSON.stringify({ colors: { accent: 'red' } }))
 
-    expect(loadTheme({ ...world(), from: repo }).theme.colors.accent).toBe('cyan')
+    expect(loadTheme({ ...world(), from: repo }).theme.colors.accent).toBe('#7dd3fc')
   })
 })
 
@@ -106,9 +110,9 @@ describe('gradient', () => {
   it('blends from the first end to the second, and none for a theme without one', () => {
     const { theme } = loadTheme(world())
 
-    expect(gradientAt(theme, 0)).toBe('#c084fc')
-    expect(gradientAt(theme, 1)).toBe('#67e8f9')
-    expect(gradientAt(theme, 2)).toBe('#67e8f9')
+    expect(gradientAt(theme, 0)).toBe('#a5b4fc')
+    expect(gradientAt(theme, 1)).toBe('#7dd3fc')
+    expect(gradientAt(theme, 2)).toBe('#7dd3fc')
     expect(gradientAt(loadTheme(world({ preset: 'mono' })).theme, 0.5)).toBeUndefined()
   })
 
@@ -125,7 +129,7 @@ describe('gradient', () => {
 
     const bad = world({ gradient: ['red', '#ffffff'] })
 
-    expect(loadTheme(bad).theme.gradient).toEqual(['#c084fc', '#67e8f9'])
+    expect(loadTheme(bad).theme.gradient).toEqual(['#a5b4fc', '#7dd3fc'])
     expect(bad.warnings[0]).toContain('gradient')
   })
 })
@@ -176,7 +180,7 @@ describe('loadTheme, hostile input', () => {
   it('ignores a theme too large to be one', () => {
     const where = world(undefined, { colors: { accent: 'red' }, padding: 'x'.repeat(70 * 1024) })
 
-    expect(loadTheme(where).theme.colors.accent).toBe('cyan')
+    expect(loadTheme(where).theme.colors.accent).toBe('#7dd3fc')
     expect(where.warnings[0]).toContain('not a regular file')
   })
 

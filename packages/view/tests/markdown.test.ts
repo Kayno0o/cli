@@ -45,8 +45,8 @@ describe('renderMarkdown', () => {
   test('colours on a terminal with the roles of the other CLIs', () => {
     const out = renderMarkdown('# Title\n\nsome `code` and **bold**', { theme: colour, width: 40 })
 
-    expect(out).toContain('\u001B[36m')
-    expect(out).toContain('\u001B[36mcode\u001B[39m')
+    expect(out).toContain('\u001B[38;5;117m')
+    expect(out).toContain('\u001B[38;5;117mcode\u001B[39m')
     expect(out).toContain('\u001B[1mbold\u001B[22m')
     expect(Bun.stripANSI(out)).toBe('# Title\n\nsome `code` and bold\n')
   })

@@ -3,8 +3,9 @@ import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { describe, expect, spyOn, test } from 'bun:test'
-import { applyOutput, badUsage, description, fail, mainArgs, packageVersion, parse, printHint, runCli, runHint, runMain } from '../src'
+import { applyOutput, badUsage, description, fail, mainArgs, packageVersion, parse, printError, printHint, runCli, runHint, runMain } from '../src'
 import { capture, tempDirs } from '../src/test'
+import { stripAnsi } from '../src/text'
 
 const cli = {
   name: 'demo',
@@ -541,6 +542,36 @@ describe('runHint', () => {
 
   test('prints a hint under a refusal a command prints itself', async () => {
     expect((await capture(async () => printHint(runHint('demo free')))).err).toBe('  hint: run `demo free`\n')
+  })
+
+  test('draws ✗ with aligned cause and hint lines and highlights backticked commands on a terminal', async () => {
+    const beforeTty = process.stderr.isTTY
+    const beforeMode = process.env.KIT_MODE
+    const beforeColor = process.env.COLORTERM
+
+    Object.defineProperty(process.stderr, 'isTTY', { value: true, configurable: true })
+    process.env.KIT_MODE = 'terminal'
+    process.env.COLORTERM = 'truecolor'
+
+    try {
+      const { err } = await capture(() => printError('ft release', 'tag already exists', runHint('ft release --bump patch'), 'remote rejected ref'))
+
+      expect(stripAnsi(err)).toBe('✗ ft release: tag already exists\n  cause  remote rejected ref\n  hint   run `ft release --bump patch`\n')
+      expect(err).toContain('\x1B[38;2;125;211;252m`ft release --bump patch`\x1B[39m')
+    }
+    finally {
+      Object.defineProperty(process.stderr, 'isTTY', { value: beforeTty, configurable: true })
+
+      if (beforeMode === undefined)
+        delete process.env.KIT_MODE
+      else
+        process.env.KIT_MODE = beforeMode
+
+      if (beforeColor === undefined)
+        delete process.env.COLORTERM
+      else
+        process.env.COLORTERM = beforeColor
+    }
   })
 })
 

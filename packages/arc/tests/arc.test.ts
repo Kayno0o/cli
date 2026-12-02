@@ -288,7 +288,7 @@ sys.exit(p.returncode)`
 
     expect(ext.code).toBe(0)
     expect(ext.out).not.toContain('\x1B[31m')
-    expect(ext.out).toContain('━')
+    expect(ext.out).toMatch(/[━─]/)
     expect(ext.out).toContain('✓')
   })
 })

@@ -40,11 +40,13 @@ describe('the progress line', () => {
     }
   })
 
-  it('shows a bar and a count where the total is known, and the time alone where it is not', () => {
-    expect(progressText({ step: 'prerendering', done: 5, total: 10, unit: 'routes' }, '⠋', 1520)).toBe('⠋ prerendering ━━━━━━━━━━━━━━━━━━━━ 5/10 routes 1s')
-    expect(progressText({ step: 'encoding images', done: 12, total: 10 }, '⠙', 0)).toBe('⠙ encoding images ━━━━━━━━━━━━━━━━━━━━ 10/10 0s')
-    expect(progressText({ step: 'bundling' }, '⠹', 240)).toBe('⠹ bundling 0s')
-    expect(progressText({ step: 'bundling', done: 0, total: 0 }, '⠹', 61_900)).toBe('⠹ bundling 1m 1s')
+  it('shows a half-cell bar, percentage and count where the total is known, and the time alone where it is not', () => {
+    expect(progressText({ step: 'prerendering', done: 5, total: 10, unit: 'routes' }, '▸', 1520)).toBe('▸ prerendering ━━━━━━━━━━──────────  50% 5/10 routes 1s')
+    expect(progressText({ step: 'encoding images', done: 12, total: 10 }, '▸', 0)).toBe('▸ encoding images ━━━━━━━━━━━━━━━━━━━━ 100% 10/10 0s')
+    expect(progressText({ step: 'unpacking', done: 1, total: 2, unit: 'MiB (50%)' }, '▸', 0)).toBe('▸ unpacking ━━━━━━━━━━────────── 1/2 MiB (50%) 0s')
+    expect(progressText({ step: 'bundling' }, '▸', 240)).toBe('▸ bundling 0s')
+    expect(progressText({ step: 'bundling', done: 0, total: 0 }, '▸', 61_900)).toBe('▸ bundling 1m 1s')
+    expect(progressText({ step: 'build', waiting: true }, '▸', 0)).toBe('○ build waiting')
   })
 
   it('draws the bar in the colour a step gives it, and the same text whatever the colour', () => {
@@ -59,7 +61,24 @@ describe('the progress line', () => {
     }
 
     expect(written.join('')).toContain(`\x1B[31m━\x1B[39m`.repeat(10))
-    expect(progressText({ step: 'uploading', done: 1, total: 2, gradient: ['#ff0000', '#0000ff'] }, '⠋', 0)).toBe('⠋ uploading ━━━━━━━━━━━━━━━━━━━━ 1/2 0s')
+    expect(progressText({ step: 'uploading', done: 1, total: 2, gradient: ['#ff0000', '#0000ff'] }, '▸', 0)).toBe('▸ uploading ━━━━━━━━━━──────────  50% 1/2 0s')
+  })
+
+  it('sweeps a highlight across the active step label, glides an indeterminate bar, and renders a detail sub-line', () => {
+    const { written, stream } = terminal(100)
+    const line = progressLine(stream, {})
+
+    try {
+      line.update({ step: 'bundle', detail: 'packages/kit/src/theme.ts' })
+    }
+    finally {
+      line.stop()
+    }
+
+    const first = written[0]!
+
+    expect(first).toContain('\x1B[1mb\x1B[22m\x1B[38;5;117mu\x1B[39m')
+    expect(stripAnsi(first)).toContain('▸ bundle ━━━━──────────────── 0s\n         ↳ packages/kit/src/theme.ts')
   })
 
   it('draws the bar with the glyph a step gives it, the empty part included', () => {
@@ -140,7 +159,7 @@ describe('the progress line', () => {
     line.stop()
 
     // eslint-disable-next-line no-control-regex
-    expect(written[0]!.slice(CLEAR_LINE.length, -1).replaceAll(/\x1B\[[\d;]+m/g, '')).toBe(`⠋ ${step}`.slice(0, 79))
+    expect(written[0]!.slice(CLEAR_LINE.length, -1).replaceAll(/\x1B\[[\d;]+m/g, '')).toBe(`▸ ${step}`.slice(0, 79))
   })
 
   it('clears itself before anything else is printed, and gives the console and the streams back once stopped', () => {
@@ -343,9 +362,25 @@ describe('the task list', () => {
 
     const shown = written.map(stripAnsi)
 
-    expect(shown[1]).toMatch(/^\r⠙ lint 0s\n⠙ test 0s\r$/)
+    expect(shown[1]).toMatch(/^\r▸ lint [━─]{20} 0s\n▸ test [━─]{20} 0s\r$/)
     expect(shown.find(text => text.startsWith('✓ lint'))).toMatch(/^✓ lint \d\.\ds\n$/)
     expect(shown.at(-1)).toBe('✗ test: 2 failed\n')
+  })
+
+  it('aligns step names across parallel tasks and shows waiting tasks without a bar', () => {
+    const { written, stream } = terminal(100)
+    const list = taskList(stream, {})
+    const check = list.add('typecheck')
+    const build = list.add('build')
+
+    build.update({ waiting: true })
+    check.done()
+    build.done()
+
+    const frame = stripAnsi(written[2]!)
+
+    expect(frame).toContain('▸ typecheck ')
+    expect(frame).toContain('○ build     waiting')
   })
 
   it('prints the ends alone off a terminal', () => {

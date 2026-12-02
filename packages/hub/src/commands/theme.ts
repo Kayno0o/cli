@@ -1,6 +1,6 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import process from 'node:process'
-import { activeTheme, badge, badUsage, bar, header, keyValue, marked, parse, PRESETS, role, section, sparkline, tree } from '@kaynooo/cli-kit'
+import { activeTheme, badge, badUsage, bar, header, keyValue, marked, parse, PRESETS, role, section, sparkline, table, tree } from '@kaynooo/cli-kit'
 
 const THEME_USAGE = `cli theme [preset]: preview the active theme, or a named preset
 
@@ -32,10 +32,12 @@ export function theme(args: string[]): number {
     console.log(`\n${section('marks & badges', undefined, out)}`)
     console.log((['ok', 'warn', 'problem', 'note', 'plan'] as const).map(mark => marked(mark, mark, out)).join('  '))
     console.log(['success', 'failure', 'running', 'waiting', 'skipped'].map(word => badge(word, out)).join('  '))
-    console.log((['accent', 'id', 'path', 'label', 'value'] as const).map(name => role(name, out)(name)).join('  '))
+    console.log((['accent', 'id', 'path', 'label', 'value', 'hairline'] as const).map(name => role(name, out)(name)).join('  '))
+    console.log(`\n${section('table', 2, out)}`)
+    console.log(table([['Package', 'Status', 'Time'], ['kit', badge('passed', out), '0.8s'], ['hub', badge('running', out), '1.2s']], { header: true, align: ['left', 'left', 'right'], stream: out }))
     console.log(`\n${section('charts & tree', undefined, out)}`)
     console.log(`${bar(0.65, { stream: out })}  ${sparkline([1, 3, 2, 5, 8, 4, 9, 6], { stream: out })}`)
-    console.log(tree([{ label: 'packages', children: [{ label: 'kit', children: [{ label: 'src' }] }, { label: 'git' }] }], { stream: out }))
+    console.log(tree([{ label: 'packages', detail: '2 dirs', children: [{ label: 'kit', children: [{ label: 'src', detail: '46.6 kB' }] }, { label: 'git', detail: '18.2 kB' }] }], { stream: out }))
   }
   finally {
     if (preset !== undefined) {

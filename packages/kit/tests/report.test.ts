@@ -11,8 +11,11 @@ describe('changeLines', () => {
     expect(lines).toEqual(['+ users.email', '- users.old', '~ users.name  text → varchar'])
   })
 
-  it('colours the sign on a terminal', () => {
-    expect(changeLines([{ kind: 'add', label: 'a' }], terminal, { KIT_MODE: 'terminal' })[0]).toContain('\x1B[')
+  it('colours the sign on a terminal and bolds the new side of an arrow delta', () => {
+    const [added, changed] = changeLines([{ kind: 'add', label: 'a' }, { kind: 'change', label: 'pkg', detail: '1.8.0 → 1.9.0' }], terminal, { KIT_MODE: 'terminal' })
+
+    expect(added).toContain('\x1B[')
+    expect(changed).toContain('\x1B[1m1.9.0\x1B[22m')
   })
 })
 

@@ -1,7 +1,7 @@
 import type { Mark } from './theme'
 import process from 'node:process'
 import { printError } from './cli'
-import { marked, paint, role, section } from './style'
+import { marked, role, section, takesControlCodes } from './style'
 import { closest } from './text'
 
 interface Stream { isTTY?: boolean, columns?: number }
@@ -21,14 +21,22 @@ const CHANGE_MARKS: Record<ChangeKind, { sign: string, tone: Mark }> = {
   change: { sign: '~', tone: 'warn' },
 }
 
-// `+ users.email` in green, `- users.legacy` in red, `~ users.name  text → varchar` in yellow, the detail dimmed; the same signs uncoloured elsewhere.
+// `+ users.email` in ok, `- users.legacy` in problem, `~ users.name  text → varchar` in warn, the detail muted with the new side of `old → new` bold on a terminal; the same signs uncoloured elsewhere.
 export function changeLines(changes: Change[], stream: Stream = process.stdout, env: Env = process.env): string[] {
-  const dim = paint(stream, env).dim
+  const styled = takesControlCodes(stream, env)
+  const muted = role('label', stream, env)
+  const strong = role('value', stream, env)
 
   return changes.map(({ kind, label, detail }) => {
     const { sign, tone } = CHANGE_MARKS[kind]
 
-    return `${role(tone, stream, env)(sign)} ${label}${detail === undefined ? '' : `  ${dim(detail)}`}`
+    if (detail === undefined)
+      return `${role(tone, stream, env)(sign)} ${label}`
+
+    const arrow = styled ? detail.indexOf(' → ') : -1
+    const tail = arrow === -1 ? muted(detail) : `${muted(detail.slice(0, arrow + 2))} ${strong(detail.slice(arrow + 3))}`
+
+    return `${role(tone, stream, env)(sign)} ${label}  ${tail}`
   })
 }
 
