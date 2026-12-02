@@ -84,17 +84,32 @@ const READS_CONFIG = new Set(['--get', '--get-all', '--get-regexp', '--list', '-
 
 const STAGE_BY_PATH = `Stage by path: the tree carries unrelated work and peer sessions edit it live. ${USE_GC}`
 
-export const STASH = 'Never `git stash`: a pop with nothing saved applies someone else\'s old stash. To prove a test fails without your change, `base proof --keep <test> -- <cmd>` runs it at HEAD in a temporary worktree and again here; `base -- <cmd>` runs any command at HEAD (`--ref <rev>` another commit), its changes left out of the run. To set edits aside before a cherry-pick, a rebase or a checkout, commit them with `gc` first, or do the other work in `git worktree add`.'
+export const STASH = 'Never `git stash`: a pop with nothing saved applies someone else\'s old stash. To prove a test fails without your change, `g proof --keep <test> -- <cmd>` runs it at HEAD in a temporary worktree and again here; `g base -- <cmd>` runs any command at HEAD (`--ref <rev>` another commit), its changes left out of the run. To set edits aside before a cherry-pick, a rebase or a checkout, commit them with `g c` first, or do the other work in `git worktree add`.'
 export const ADD_ALL = `\`git add\` over the whole tree is refused. ${STAGE_BY_PATH}`
 export const COMMIT_ALL = `\`git commit -a\` stages the whole tree and is refused. ${STAGE_BY_PATH}`
-export const PUSH = '`git push` and `gp` run only when the user asked for a push in their latest prompt: say the commit is ready and let them ask.'
+export const PUSH = '`git push`, `g p` and `gp` run only when the user asked for a push in their latest prompt: say the commit is ready and let them ask.'
 export const CONFIG_OVERRIDE = 'Never set git config that runs a program or defines a command (`-c alias.*`, `--config-env`, `core.sshCommand`, `core.hooksPath`, `core.pager`, credential helpers, `git config alias.*`): it sidesteps every rule here. Run the git command itself.'
 export const TAGS_APART = 'A tag goes out with its branch in one `git push --atomic origin <branch> <tag>`, never a separate `git push --tags`.'
 
-/** The git subcommand a command runs: git's own, or `push` for `gp` (@kaynooo/cli-git), what follows its `--` being the push's flags. */
+/** The git subcommand a command runs: git's own, `g <subcommand>`, or `gp` alias (@kaynooo/cli-git), what follows `--` on push being the push's flags. */
 export function gitCommandOf(program: string, args: readonly string[]): { name: string, rest: string[] } | undefined {
   if (program === 'gp')
     return { name: 'push', rest: fullLongOptions('push', args.includes('--') ? args.slice(args.indexOf('--') + 1) : []) }
+
+  if (program === 'g') {
+    const [sub = '', ...rest] = args
+
+    if (sub === 'p' || sub === 'push')
+      return { name: 'push', rest: fullLongOptions('push', rest.includes('--') ? rest.slice(rest.indexOf('--') + 1) : []) }
+
+    if (sub === 'b' || sub === 'branch')
+      return { name: 'branch', rest: fullLongOptions('branch', rest) }
+
+    if ((sub === 'm' || sub === 'merge') && (rest.includes('--rebase') || rest.includes('-r')))
+      return { name: 'rebase', rest }
+
+    return undefined
+  }
 
   return program === 'git' ? subcommandOf(args) : undefined
 }

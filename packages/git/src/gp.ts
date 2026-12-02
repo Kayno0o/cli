@@ -1,26 +1,23 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
-
 import type { ExitRow } from '@kaynooo/cli-kit'
 import type { Repo } from './repos'
 import process from 'node:process'
-import { jsonOption, marked, paint, parse, printJson, role, runMain, table } from '@kaynooo/cli-kit'
+import { jsonOption, marked, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
 import { askpass } from '@kaynooo/cli-kit/askpass'
 import { progressLine } from '@kaynooo/cli-kit/progress'
 import { branchCandidates } from './branch'
 import { git } from './git'
 import { dirsOf, repoState } from './repos'
 
-const USAGE = `gp [dir]...: pushes the current branch of the repository, or of each dir, when it is ahead of its upstream or has none yet
+const USAGE = `g p [dir]...: pushes the current branch of the repository, or of each dir, when it is ahead of its upstream or has none yet
 
 --branch pushes that local branch instead, to its upstream or with -u to origin, whichever branch is checked out; given several times, each is pushed, and a repository without it is skipped.
---repos pushes every repository at and below the current one's toplevel, or below each dir given, the way gst --repos lists them. A detached HEAD, a branch with nothing to push and a repository with no remote are skipped, saying so; the pushes run one after another.
-What follows -- goes to every git push as is (gp -- --tags, gp -- --force-with-lease), and a branch with nothing ahead is then pushed too.`
+For multiple repositories across a workspace, use \`ws push\`. A detached HEAD, a branch with nothing to push and a repository with no remote are skipped, saying so; the pushes run one after another.
+What follows -- goes to every git push as is (g p -- --tags, g p -- --force-with-lease), and a branch with nothing ahead is then pushed too.`
 
 const EXITS: ExitRow[] = [[0, 'every push went through, or there was nothing to push'], [1, 'a push was refused or a repository could not be read'], [2, 'outside a git repository or a usage error']]
 
 const OPTIONS = {
   'branch': { type: 'string', short: 'b', multiple: true, description: 'push this local branch instead of the current one', candidates: () => branchCandidates(false) },
-  'repos': { type: 'boolean', short: 'r', description: 'every repository nested below too' },
   'dry-run': { type: 'boolean', description: 'say what would be pushed, pushing nothing' },
   'json': jsonOption('one {path, branch, remote, commits, outcome, reason?} per repository, outcome being pushed, would-push, skipped or refused'),
 } as const
@@ -166,9 +163,9 @@ function line(result: Result): string[] {
   return [role('path', process.stdout)(result.path), said()]
 }
 
-async function main(argv: string[]): Promise<number> {
-  const { values, positionals, rest = [] } = parse(argv, USAGE, OPTIONS, { positionals: ['[dir]...'], rest: true, exits: EXITS, replaces: 'git push, git push -u origin <branch> and a git -C <repo> push per nested repository', examples: ['gp', ['gp --repos', 'every repository nested in this one'], ['gp --repos --dry-run', 'what would go out'], ['gp . ../other', 'this repository and a sibling'], ['gp -b feature', 'a branch other than the current one'], ['gp -- --force-with-lease', 'flags for git push']] })
-  const dirs = await dirsOf(positionals, values.repos === true)
+export async function gp(argv: string[]): Promise<number> {
+  const { values, positionals, rest = [] } = parse(argv, USAGE, OPTIONS, { positionals: ['[dir]...'], rest: true, exits: EXITS, replaces: 'git push and git push -u origin <branch>', examples: ['g p', ['g p --dry-run', 'what would go out'], ['g p . ../other', 'this repository and a sibling'], ['g p -b feature', 'a branch other than the current one'], ['g p -- --force-with-lease', 'flags for git push']] })
+  const dirs = await dirsOf(positionals, false)
   const repos = await Promise.all(dirs.map(repoState))
   const branches = values.branch ?? [undefined]
   const pushes = repos.flatMap(repo => branches.map(branch => ({ repo, branch })))
@@ -198,5 +195,3 @@ async function main(argv: string[]): Promise<number> {
 
   return results.some(result => result.outcome === 'refused') ? 1 : 0
 }
-
-process.exitCode = await runMain({ name: 'gp', run: main })

@@ -477,4 +477,5 @@ process.exitCode = await runCli({
       },
     },
   },
+  aliases: { list: 'ls' },
 })

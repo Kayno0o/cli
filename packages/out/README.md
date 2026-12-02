@@ -6,8 +6,10 @@ Shortens noisy command output for Claude Code: installs, builds, test runners an
 bun install -g @kaynooo/cli-out
 out -- bun install
 bun run build 2>&1 | out
-out --stats --since 7d
-out --grep 'error TS'
+out errs -- bun run check
+out logs                  # or out ls / out list
+out stats --since 7d
+out grep 'error TS'
 ```
 
 ## Behaviour
@@ -24,9 +26,21 @@ out --grep 'error TS'
 - The output is streamed to a full log as it arrives once it outgrows the 4 MiB held in memory (the first and last 2 MiB), otherwise the log is written when folding. Logs go to `$XDG_RUNTIME_DIR/kaynooo-cli/out` (`~/.cache/kaynooo-cli/out` without it), a folder only the user can enter, files at mode 0600, and logs older than a day are removed on the next run.
 - SIGINT, SIGTERM and SIGHUP go to the command's whole process group, and `out` exits with its code. A watch command (`--watch`, `tsc -w`, `just dev`) is never wrapped by `guard`, as its output would sit buffered.
 
+## `out errs`
+
+```sh
+out errs build.log                    # a log file, or - for stdin
+tsgo -p . 2>&1 | out errs
+out errs -- bun test                  # run a command, parse its output
+out errs --json -- keslint src        # {errors, unrecognised, log?, code?}
+out errs --in app -- vendor/bin/phpunit
+```
+
+Extracts one `file:line:col: message (rule)` line per diagnostic from tsc, tsgo, vue-tsc, bun check, eslint, keslint, bun test, vitest, playwright, phpunit, paratest, phpstan, php-cs-fixer, go, cargo, ruff, pytest and generic `file:line[:col]: error|warning: message` output. Full command output is saved to the shared log store (`out logs`).
+
 ## Saved logs
 
-- `out --last` prints the path of the most recent full log, `out --list` lists them (path, size, age, newest first) and `out --grep <regex>` prints the matching lines of the last log, or of the one `--log <name|path>` names, each as `N: line` with N the line number the folded output's `(same as line N)` refers to.
+- `out last` (`--last`) prints the path of the most recent full log, `out logs` / `out ls` / `out list` (`--list`) lists them across `out`, `check` and `errs`, `out show <from-to>` (`--show`) prints a line range, and `out grep <regex>` (`--grep`) prints matching lines of the last log (or `--log <name|path>`).
 - Exit 0 when found, 1 when `--grep` matches nothing or `--list` finds no log, 2 when there is no saved log to read or the regex is invalid. A run saves a log only when its output was folded, and logs older than a day are removed.
 
 ## Stats

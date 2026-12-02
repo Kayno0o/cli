@@ -210,5 +210,5 @@ export function gcLine(command: string): string | null {
 
   const options = rest.map(line => TICKET_LINE.test(line) ? `--ticket ${shellQuote(line)}` : `-m ${shellQuote(line)}`)
 
-  return ['gc', shellQuote(title), ...options, '--', ...paths.map(path => shellQuote(path))].join(' ')
+  return ['g', 'c', shellQuote(title), ...options, '--', ...paths.map(path => shellQuote(path))].join(' ')
 }

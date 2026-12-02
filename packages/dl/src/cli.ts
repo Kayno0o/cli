@@ -9,7 +9,7 @@ process.exitCode = await runCli({
   replaces: 'curl -fsSL <url> | sh, curl -LO then sha256sum -c by hand, and unpacking a release to copy its binary into ~/.local/bin',
   examples: [['dl https://bun.sh/install', 'download a script to read it'], ['dl https://bun.sh/install --inspect', 'download, inspect script findings and clean up'], ['dl https://bun.sh/install --exec --sha256 <sha>', 'run the script that was read'], ['dl https://example.com/tool.tar.gz --sums https://example.com/SHA256SUMS --bin tool', 'a checked binary, installed'], ['dl ls', 'what dl installed or ran'], ['dl rm tool', 'uninstall a tracked binary'], ['dl outdated', 'what changed at its source'], ['dl update --dry-run', 'preview updates']],
   defaultCommand: 'get',
-  aliases: { uninstall: 'rm' },
+  aliases: { uninstall: 'rm', list: 'ls' },
   commands: {
     get: { summary: 'download a file, check it, then extract, install or run it as asked', run: async args => (await import('./get')).get(args) },
     ls: { summary: 'list the commands dl installed and the scripts it ran', run: async args => (await import('./ls')).ls(args) },

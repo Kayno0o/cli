@@ -17,4 +17,5 @@ process.exitCode = await runCli({
     grep: { summary: 'search text inside an archive without extracting it', run: async args => (await import('./browse')).grep(args) },
     extract: { summary: 'extract any common archive safely into a subfolder when flat, with optional --verify', run: async args => (await import('./extract')).extract(args) },
   },
+  aliases: { list: 'ls' },
 })

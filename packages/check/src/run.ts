@@ -70,19 +70,6 @@ export async function lastFailed(cwd: string): Promise<string[] | undefined> {
   return (await lastResults(cwd))?.filter(result => !result.ok).map(result => result.name)
 }
 
-// Saves a command's output in a log of the user's own, returning its path.
-export async function saveLog(output: Uint8Array): Promise<string> {
-  const root = await privateLogDirectory('errs')
-
-  await sweepLogs(root)
-
-  const path = join(root, `${new Date().toISOString().replaceAll(/[:.]/g, '-')}-${process.pid}-${crypto.randomUUID().slice(0, 8)}.log`)
-
-  await writeFile(path, output, { mode: 0o600, flag: 'wx' })
-
-  return path
-}
-
 export async function runStep(command: string, cwd: string, logFile: string, { env = {}, timeoutMs, held }: StepSettings = {}): Promise<Outcome> {
   const started = Date.now()
   const { code, text, timedOut } = await runCommand(['sh', '-c', `${command} 2>&1`], {

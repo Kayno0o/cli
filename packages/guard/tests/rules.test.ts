@@ -57,6 +57,8 @@ describe('gitViolation', () => {
     ['git push origin main', PUSH],
     ['git push --tags', PUSH],
     ['gp', PUSH],
+    ['g p', PUSH],
+    ['g push', PUSH],
     ['gp --repos --dry-run', PUSH],
     ['git -c alias.x=!sh status', CONFIG_OVERRIDE],
     ['git -c core.sshCommand=x fetch', CONFIG_OVERRIDE],
@@ -122,8 +124,8 @@ describe('commit messages', () => {
     expect(heredocBody(text, HEREDOC_OPENER)?.body).toBe('line')
   })
 
-  test('gcLine turns a plain commit into the gc call', () => {
-    expect(gcLine('git add a.ts && git commit -m "feat: x"')).toBe('gc \'feat: x\' -- a.ts')
+  test('gcLine turns a plain commit into the g c call', () => {
+    expect(gcLine('git add a.ts && git commit -m "feat: x"')).toBe('g c \'feat: x\' -- a.ts')
     expect(gcLine('git status')).toBeNull()
   })
 })

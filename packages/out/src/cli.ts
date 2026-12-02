@@ -3,6 +3,7 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import process from 'node:process'
 import { badUsage, copyOption, duration, fail, isStdinPiped, jsonOption, parse, printJson, runMain, wholeNumber } from '@kaynooo/cli-kit'
+import { errs } from './errs'
 import { FOLD_LINES } from './fold'
 import { readPiped, run } from './run'
 import { grepLog, printLast, printList, showLog } from './saved'
@@ -10,7 +11,8 @@ import { readEntries, renderSummary, statsPath, summarize } from './stats'
 
 const USAGE = `out [-n <lines>] [--fold] -- <command> [args...]: runs the command and shortens its output when it is long, exiting with its code
 <command> | out [-n <lines>]: shortens the output piped in
-out logs [--json] / out --list: the saved logs across out, check and errs, newest first
+out errs [options] [log | -- <command>...]: extracts \`file:line:col: message (rule)\` errors from build/test logs or commands
+out logs|ls|list [--json] / out --list: the saved logs across out, check and errs, newest first
 out last [--copy] / out --last: the path of the most recent saved log
 out grep [-i] [-C <n>] [--log <name>] [--json] <regex> / out --grep <regex>: matching lines with line numbers
 out show [--log <name>] [--json] <from-to> / out --show <from-to>: a line range from a saved log
@@ -37,11 +39,11 @@ const OPTIONS = {
   'json': jsonOption('JSON output for --list, --grep, --show or --stats'),
 } as const
 
-// Normalizes subcommand forms (`out logs`, `out last`, `out grep <re>`, `out show 10-30`, `out stats`) into flag forms when not preceded by `--`.
+// Normalizes subcommand forms (`out logs`, `out ls`, `out list`, `out last`, `out grep <re>`, `out show 10-30`, `out stats`) into flag forms when not preceded by `--`.
 function normalizeSubcommand(argv: string[]): string[] {
   const [first, ...rest] = argv
 
-  if (first === 'logs')
+  if (first === 'logs' || first === 'ls' || first === 'list')
     return ['--list', ...rest]
 
   if (first === 'last')
@@ -84,10 +86,13 @@ async function stats(since: string | undefined, json: boolean): Promise<number> 
 }
 
 async function main(rawArgv: string[]): Promise<number> {
+  if (rawArgv[0] === 'errs')
+    return errs(rawArgv.slice(1))
+
   const argv = normalizeSubcommand(rawArgv)
   // A first word that is no option starts the command, a `--` before it or not.
   const bare = argv[0] !== undefined && !argv[0].startsWith('-')
-  const parsed = parse(bare ? [] : argv, USAGE, OPTIONS, { rest: true, exits: EXITS, replaces: 'piping a noisy command through tail or head', examples: ['out -- bun install', ['out -n 300 -- bun run build', 'up to 300 lines left untouched'], ['bun run build 2>&1 | out', 'what is piped in'], ['out logs', 'list saved logs from out, check and errs'], ['out show 1-40', 'inspect lines 1-40 of the latest log']] })
+  const parsed = parse(bare ? [] : argv, USAGE, OPTIONS, { rest: true, exits: EXITS, replaces: 'piping a noisy command through tail or head, or reading raw compiler and test logs', examples: ['out -- bun install', ['out -n 300 -- bun run build', 'up to 300 lines left untouched'], ['bun run build 2>&1 | out', 'what is piped in'], ['out errs -- bun run check', 'extract file:line:col errors from a command or log'], ['out logs', 'list saved logs from out, check and errs'], ['out show 1-40', 'inspect lines 1-40 of the latest log']] })
   const { values } = parsed
 
   const reads = [values.last === true, values.list === true, values.grep !== undefined, values.show !== undefined, values.stats === true].filter(Boolean).length

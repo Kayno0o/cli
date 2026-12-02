@@ -19,31 +19,6 @@ arc extract release.tar.gz  # bomb-proof extract into subfolder when needed
 arc extract --verify /mnt/backup/old-project.tar.zst ~/restored  # extract and verify against archive
 ```
 
-## base
-
-runs a command at HEAD or another ref in a temporary worktree, sharing node_modules and env files with the working tree unless --no-link. Package `base`.
-
-Instead of: git stash, a test run, git bisect, then git stash pop
-
-```sh
-base <command> [options]
-base -- bun test tests/api.test.ts  # the test at HEAD, the working tree changes left out
-base proof -- bun test tests/new.test.ts  # auto-keeps the new test, proves it fails before and passes now
-base bisect --good v1.0.0 -- bun test tests/api.test.ts  # find the first commit that broke a test
-```
-
-## changelog
-
-generate the release notes and publish them. Package `changelog`.
-
-Instead of: writing the release notes by hand and posting them through the Forgejo or GitHub UI
-
-```sh
-changelog <command> [options]
-changelog --dry-run  # the notes since the last tag, nothing published
-changelog undo v1.2.0 --dry-run  # what undoing that release would remove
-```
-
 ## check
 
 runs the repo's typecheck, lint, fmt and test steps (`check --fix` to auto-fix and format) across package.json, composer.json, deno.json, Justfile, Makefile, Taskfile, mise, pyproject.toml, Go, Rust, Python, PHP or .checkrc.json; a folder with no steps runs its subfolders and workspaces. Package `check`.
@@ -61,7 +36,7 @@ check --fix --changed  # fixers on changed files only
 
 ## cli
 
-the hub for @kaynooo/cli-* packages: discover, install, update, configure and check them. Package `doctor`.
+the hub for @kaynooo/cli-* packages: discover, install, update, configure and check them. Package `hub`.
 
 Instead of: running each bin's --help to find the one that fits
 
@@ -110,9 +85,9 @@ dc up -d  # pass through to docker compose on the nearest stack
 
 ## dev
 
-small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, URLs, file hashes, HMACs, X.509 certs, CIDRs, regexes, cron schedules and JSON/YAML/TOML conversion. Package `dev`.
+small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, URLs, file hashes, HMACs, X.509 certs, CIDRs, regexes, cron schedules, JSON/YAML/TOML conversion and shell command explanations. Package `dev`.
 
-Instead of: openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, openssl x509, ipcalc, regex101, crontab.guru, yq and one-off scripts for each
+Instead of: openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, openssl x509, ipcalc, regex101, crontab.guru, yq, explainshell and one-off scripts for each
 
 ```sh
 dev <command> [options]
@@ -127,6 +102,7 @@ dev cidr 192.168.1.42/24  # subnet details
 dev regex "/\d+/g" "a1 b22"  # test a regex
 dev cron "*/5 * * * *"  # explain a cron schedule
 dev convert yaml json config.yml  # convert YAML to JSON
+dev explain tar -xzvf a.tgz -C /tmp  # explain a shell command line
 ```
 
 ## dl
@@ -145,19 +121,6 @@ dl ls  # what dl installed or ran
 dl rm tool  # uninstall a tracked binary
 dl outdated  # what changed at its source
 dl update --dry-run  # preview updates
-```
-
-## errs
-
-prints one `file:line:col: message (rule)` line per error found in a tsc, eslint, bun test, vitest, playwright, phpunit, phpstan, php-cs-fixer, go, cargo, ruff or pytest log, or any `file:line[:col]: error|warning: message` line, read from a file, from stdin or from the output of the command run after --. Package `check`.
-
-Instead of: reading raw tsc, eslint, phpunit, phpstan or playwright logs, or grepping a test summary out of them
-
-```sh
-errs [options] [log]
-errs -- bun run check  # the type errors of a run
-bun test 2>&1 | errs  # the failed tests from stdin
-errs -- vendor/bin/phpunit  # each failed PHP test with its file and line
 ```
 
 ## ev
@@ -186,153 +149,22 @@ ft pr list  # open pull/merge requests
 ft issue 12 -c  # an issue with its boxes numbered and its comments
 ```
 
-## gb
+## g
 
-picks a git branch and switches to it. Package `git`.
+unified git CLI: status, commit, branch, diff, fetch, push, merge/rebase, clone, undo, worktree base/proof/bisect and shell aliases. Package `git`.
 
-Instead of: git switch, git branch -d/-D/-m and git checkout typed per branch
-
-```sh
-gb [branch]
-gb
-gb feature  # switch to feature, or create it from origin/feature
-gb -  # back to the previous branch
-gb -c fix/login  # create a branch and switch to it
-gb -d old  # delete a merged local branch
-gb -D old  # force-delete a local branch
-gb -m new-name  # rename the current branch
-```
-
-## gc
-
-commits exactly the paths given, its message checked before anything is staged. Package `git`.
-
-Instead of: git add, git status and git commit chained
+Instead of: git status, add, commit, switch, diff, fetch, pull, push, merge, rebase, clone, restore, stash and bisect
 
 ```sh
-gc <title> [-m <line>]... [--ticket <line>]... -- <path>...
-gc "fix(api): retry a timed-out fetch" -- src/api.ts
-gc "feat(ui): a dark theme" --staged  # commit already-staged changes
-gc "fix(api): tighten message" --amend  # amend unpushed HEAD
-gc "feat(ui): a dark theme" -m "The toggle sits in the header." --ticket "#12 - Dark theme" -- src/theme.ts src/header.ts  # a body line and a ticket
-```
-
-## gcl
-
-clones a repository into the current folder and prints where it landed. Package `git`.
-
-Instead of: git clone with the url typed out, then a cd
-
-```sh
-gcl [--depth <n>] [-b <branch>] <repo> [dir]
-gcl kaynooo/cli
-gcl gh:oven-sh/bun --depth 1  # shallow clone from GitHub
-gcl gl:group/proj -b dev  # clone a GitLab branch
-gcl git@git.example.org:22022:kaynooo/cli  # an scp address with a port
-gcl kaynooo/cli ~/tmp/cli  # a folder of your own
-```
-
-## gd
-
-what changed in the tracked files, per file with its added and removed lines, then the patch of the paths given. Package `git`.
-
-Instead of: git diff --stat, git diff --cached --stat, git show and git diff <path>
-
-```sh
-gd [path]...
-gd
-gd src/a.ts  # the patch of one file
-gd --commit HEAD -p  # inspect a commit with its patch
-gd --staged -p  # the patch of everything staged
-gd --ref main  # the working tree against main
-```
-
-## gf
-
-fetches with prune and fast-forwards the current (or named) branch onto its upstream, saying what came in. Package `git`.
-
-Instead of: git fetch --prune, git pull --ff-only and a git -C <repo> pull per nested repository
-
-```sh
-gf [-b <branch>] [dir]...
-gf
-gf -b main  # fast-forward main without checking it out
-gf --repos  # every repository nested in this one
-gf --no-pull  # fetch and say how far behind the branch is
-```
-
-## gloss
-
-explains a shell command line, each option matched to what its man page says. Package `gloss`.
-
-Instead of: explainshell in a browser, reading man pages for each flag
-
-```sh
-gloss [options] <command line>
-gloss tar -xzvf a.tgz -C /tmp
-gloss 'tar -xzvf a.tgz | head'
-gloss git -C /repo commit -am fix
-```
-
-## gm
-
-merges the branch into the current one with git merge --no-edit, saying what came in. Package `git`.
-
-Instead of: git merge, git rebase and reading each conflicted file for markers
-
-```sh
-gm [branch]
-gm feature
-gm --rebase main  # rebase onto main with conflict UI
-gm --dry-run feature  # whether it would conflict, and where
-gm --continue  # finish once conflicts are resolved
-gm --abort  # give up the merge, rebase, or conflicted squash
-```
-
-## gp
-
-pushes the current branch of the repository, or of each dir, when it is ahead of its upstream or has none yet. Package `git`.
-
-Instead of: git push, git push -u origin <branch> and a git -C <repo> push per nested repository
-
-```sh
-gp [dir]...
-gp
-gp --repos  # every repository nested in this one
-gp --repos --dry-run  # what would go out
-gp . ../other  # this repository and a sibling
-gp -b feature  # a branch other than the current one
-gp -- --force-with-lease  # flags for git push
-```
-
-## gst
-
-the repository's branch, upstream, changed files and HEAD in one line, then the changed paths by staged, unstaged and untracked. Package `git`.
-
-Instead of: git status --short, git log --oneline and a git -C <repo> status per nested repository
-
-```sh
-gst [-n N] [--author <who>] [--path <path>] [--since <date>] [--range <a..b>] [dir]
-gst
-gst -n 5  # with the last five commits
-gst --path src/api.ts --author alice  # filtered commit history
-gst --repos  # the repositories nested in this one
-```
-
-## gu
-
-undoes changes to the paths given, keeping what it takes away. Package `git`.
-
-Instead of: git restore, git restore --staged, git stash, git revert and git reset --soft HEAD~1 typed blind
-
-```sh
-gu <path>...
-gu src/a.ts  # discard its unstaged changes, saved as a patch
-gu ls  # list saved discard patches
-gu pop  # restore the newest saved patch
-gu --staged src/a.ts  # unstage it
-gu --commit  # undo the last commit, changes staged
-gu revert abc1234  # revert a commit cleanly
+g <command> [options]
+g  # status of the repository (same as g st)
+g c "fix(api): retry fetch" -- src/api.ts  # commit exact paths with message check
+g b  # pick or switch branches
+g d src/api.ts  # show diff stats or file patch
+g f  # fetch with prune and fast-forward
+g p  # push when ahead of upstream
+g base -- bun test  # run a command at HEAD in a temporary worktree
+g proof -- bun test tests/new.test.ts  # prove a test fails before and passes now
 ```
 
 ## guard
@@ -380,13 +212,14 @@ j -  # the last one again
 
 runs the command and shortens its output when it is long, exiting with its code. Package `out`.
 
-Instead of: piping a noisy command through tail or head
+Instead of: piping a noisy command through tail or head, or reading raw compiler and test logs
 
 ```sh
 out [-n <lines>] [--fold] -- <command> [args...]
 out -- bun install
 out -n 300 -- bun run build  # up to 300 lines left untouched
 bun run build 2>&1 | out  # what is piped in
+out errs -- bun run check  # extract file:line:col errors from a command or log
 out logs  # list saved logs from out, check and errs
 out show 1-40  # inspect lines 1-40 of the latest log
 ```
@@ -463,20 +296,6 @@ proc ls vite
 proc tree
 proc top
 proc cleanup  # leftover or heavy dev processes, dry-run first
-```
-
-## sf
-
-picks a Symfony console command on a terminal and runs it, asking for each required argument; without a terminal (a script, a pipe, an agent) it lists the commands, the form to use there. Package `sf`.
-
-Instead of: bin/console typed in the php container, with the command names and arguments looked up by hand
-
-```sh
-sf [--service <name>] [command] [args...]
-sf
-sf cache:clear  # run it without the picker
-sf -s app cache:clear  # target a custom PHP service
-sf -  # the last command again, with its arguments
 ```
 
 ## slot

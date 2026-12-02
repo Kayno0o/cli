@@ -136,13 +136,13 @@ describe('in a clone', () => {
     expect(found['origin/work']).toMatchObject({ remote: true, merged: false })
   })
 
-  const GB = new URL('../src/gb.ts', import.meta.url).pathname
-  const gb = (...args: string[]) => Bun.spawnSync([process.execPath, GB, ...args], { cwd: clonePath, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+  const G = new URL('../src/g.ts', import.meta.url).pathname
+  const gb = (...args: string[]) => Bun.spawnSync([process.execPath, G, 'b', ...args], { cwd: clonePath, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
   const out = (...args: string[]) => gb(...args).stdout.toString()
 
-  test('gb prints its version and its usage', () => {
-    expect(out('--version').trim()).toBe(version)
-    expect(out('--help')).toContain('gb [branch]')
+  test('g b prints its version and its usage', () => {
+    expect(Bun.spawnSync([process.execPath, G, '--version'], { cwd: clonePath, stdout: 'pipe' }).stdout.toString().trim()).toBe(version)
+    expect(out('--help')).toContain('g b [branch]')
   })
 
   test('gb --emit gives the words of the command for the wrapper reading them', () => {

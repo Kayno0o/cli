@@ -2,7 +2,7 @@
   "name": "@kaynooo/cli-git",
   "type": "module",
   "version": "0.21.0",
-  "description": "gst, gc, gb, gp, gf, gm, gcl, gd and gu: a repository's state in one call, a commit of exactly the paths given, its message checked before anything is staged, a branch picked, nested repositories pushed or fetched, a branch merged with its conflicts listed, a clone over ssh first, the changes per file and an undo that keeps what it takes away.",
+  "description": "g: unified git CLI (st, c, b, p, f, m, cl, d, u, base, proof, bisect, aliases) with message checks, safe undo patches and temporary worktree runs.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
   "homepage": "https://github.com/Kayno0o/cli/tree/main/packages/git#readme",
@@ -17,21 +17,14 @@
     "cli",
     "git",
     "status",
-    "commit"
+    "commit",
+    "worktree"
   ],
   "exports": {
     "./message": "./src/message.ts"
   },
   "bin": {
-    "gst": "./dist/gst.js",
-    "gc": "./dist/gc.js",
-    "gb": "./dist/gb.js",
-    "gp": "./dist/gp.js",
-    "gf": "./dist/gf.js",
-    "gm": "./dist/gm.js",
-    "gcl": "./dist/gcl.js",
-    "gd": "./dist/gd.js",
-    "gu": "./dist/gu.js"
+    "g": "./dist/g.js"
   },
   "files": [
     "dist",
@@ -41,16 +34,8 @@
     "bun": ">=1.4.3"
   },
   "scripts": {
-    "build": "$npm_execpath ../../scripts/build.ts src/gst.ts src/gc.ts src/gb.ts src/gp.ts src/gf.ts src/gm.ts src/gcl.ts src/gd.ts src/gu.ts --root src",
-    "gst": "$npm_execpath src/gst.ts",
-    "gc": "$npm_execpath src/gc.ts",
-    "gb": "$npm_execpath src/gb.ts",
-    "gp": "$npm_execpath src/gp.ts",
-    "gf": "$npm_execpath src/gf.ts",
-    "gm": "$npm_execpath src/gm.ts",
-    "gcl": "$npm_execpath src/gcl.ts",
-    "gd": "$npm_execpath src/gd.ts",
-    "gu": "$npm_execpath src/gu.ts"
+    "build": "$npm_execpath ../../scripts/build.ts src/g.ts --splitting",
+    "g": "$npm_execpath src/g.ts"
   },
   "devDependencies": {
     "@kaynooo/cli-kit": "workspace:*"

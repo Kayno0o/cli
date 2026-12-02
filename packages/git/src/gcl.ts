@@ -1,21 +1,19 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
-
 import type { ExitRow } from '@kaynooo/cli-kit'
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import process from 'node:process'
-import { configuredForge, fail, jsonOption, parse, printJson, readUserConfig, runMain, userConfigPath, wholeNumber, writeErr } from '@kaynooo/cli-kit'
+import { configuredForge, fail, jsonOption, parse, printJson, readUserConfig, userConfigPath, wholeNumber, writeErr } from '@kaynooo/cli-kit'
 import { askpass, NO_PROMPTS } from '@kaynooo/cli-kit/askpass'
 import { git } from './git'
 import { repoState, toplevelOf } from './repos'
 import { sync } from './sync'
 
-const USAGE = `gcl [--depth <n>] [-b <branch>] <repo> [dir]: clones a repository into the current folder and prints where it landed
+const USAGE = `g cl [--depth <n>] [-b <branch>] <repo> [dir]: clones a repository into the current folder and prints where it landed
 
 <repo> is a URL, an scp-style address (\`git@host:port:owner/name\` read as \`ssh://git@host:port/owner/name\`), a local path, \`owner/name\`, or a prefixed shorthand (\`gh:owner/name\`, \`gl:owner/name\`, \`fj:owner/name\`). Without <dir> the clone goes to ./<name>, as git clone does.
 \`owner/name\` (or \`fj:owner/name\`) is cloned over ssh from the \`forgeSsh\` config key (\`git@host\` or \`ssh://git@host:port\`), anonymously over https from the \`forge\` config key (a host or a URL, forgeSsh's host when unset) when ssh fails or forgeSsh is unset; with neither key it is refused. Off a terminal git never asks for a password, through the terminal or a desktop window: it fails instead.
-A folder that already holds the repository is fetched and fast-forwarded as gf does, not cloned again; one holding anything else is refused.`
+A folder that already holds the repository is fetched and fast-forwarded as g f does, not cloned again; one holding anything else is refused.`
 
 const EXITS: ExitRow[] = [[0, 'it cloned the repository, or found it and brought it up to date'], [1, 'git could not clone it, or the folder is taken'], [2, 'a usage error']]
 
@@ -166,12 +164,12 @@ async function clone({ repo, url, sshUrl, forgeSsh, path, cloneFlags }: Target, 
   return fail(`git clone failed:\n${cloned.stderr.trim()}\n${repo} may be private, which https refuses without a login: clone it over ssh, as gcl ${sshUrl}, or set forgeSsh in ~/.config/kaynooo-cli/config.json to the forge's ssh address so that owner/name does`, 1)
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function gcl(argv: string[]): Promise<number> {
   const { values, positionals } = parse(argv, USAGE, OPTIONS, {
     positionals: ['<repo>', '[dir]'],
     exits: EXITS,
     replaces: 'git clone with the url typed out, then a cd',
-    examples: ['gcl kaynooo/cli', ['gcl gh:oven-sh/bun --depth 1', 'shallow clone from GitHub'], ['gcl gl:group/proj -b dev', 'clone a GitLab branch'], ['gcl git@git.example.org:22022:kaynooo/cli', 'an scp address with a port'], ['gcl kaynooo/cli ~/tmp/cli', 'a folder of your own']],
+    examples: ['g cl kaynooo/cli', ['g cl gh:oven-sh/bun --depth 1', 'shallow clone from GitHub'], ['g cl gl:group/proj -b dev', 'clone a GitLab branch'], ['g cl git@git.example.org:22022:kaynooo/cli', 'an scp address with a port'], ['g cl kaynooo/cli ~/tmp/cli', 'a folder of your own']],
   })
   const [repo, given] = positionals
 
@@ -231,6 +229,3 @@ async function main(argv: string[]): Promise<number> {
 
   return 0
 }
-
-if (import.meta.main)
-  process.exitCode = await runMain({ name: 'gcl', run: main })

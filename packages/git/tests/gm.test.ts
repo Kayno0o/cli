@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { conflictHunks } from '../src/conflicts'
 
-const GM = new URL('../src/gm.ts', import.meta.url).pathname
+const G = new URL('../src/g.ts', import.meta.url).pathname
 // The user's global hooks and settings stay out of the test repositories.
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', NO_COLOR: '1' }
 
@@ -18,7 +18,7 @@ function run(argv: string[]) {
 }
 
 const git = (...args: string[]) => run(['git', ...args]).out.trim()
-const gm = (...args: string[]) => run([process.execPath, GM, ...args])
+const gm = (...args: string[]) => run([process.execPath, G, 'm', ...args])
 
 function commit(name: string, text: string, message = `edit ${name}`): void {
   writeFileSync(join(dir, name), text)
@@ -75,7 +75,7 @@ describe('gm', () => {
     commit('g', 'main\n')
     commit('sub/f', 'main\n')
 
-    const fromSub = (...args: string[]) => Bun.spawnSync([process.execPath, GM, ...args], { cwd: join(dir, 'sub'), env: ENV, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+    const fromSub = (...args: string[]) => Bun.spawnSync([process.execPath, G, 'm', ...args], { cwd: join(dir, 'sub'), env: ENV, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
     const merged = fromSub('feat').stdout.toString()
 
     expect(merged).toContain('left 2 conflicted files')
@@ -299,7 +299,7 @@ describe('gm', () => {
 
   test('refuses outside a repository', () => {
     const outside = realpathSync(mkdtempSync(join(tmpdir(), 'cli-gm-outside-')))
-    const result = Bun.spawnSync([process.execPath, GM, 'feature'], { cwd: outside, env: { ...ENV, GIT_CEILING_DIRECTORIES: tmpdir() }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+    const result = Bun.spawnSync([process.execPath, G, 'm', 'feature'], { cwd: outside, env: { ...ENV, GIT_CEILING_DIRECTORIES: tmpdir() }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
 
     rmSync(outside, { recursive: true, force: true })
     expect(result.exitCode).toBe(2)

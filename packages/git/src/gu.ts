@@ -1,20 +1,18 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
-
 import type { ExitRow } from '@kaynooo/cli-kit'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
-import { badUsage, fail, formatAge, formatSize, isHumanTerminal, jsonOption, paint, parse, printJson, role, runMain, table } from '@kaynooo/cli-kit'
+import { badUsage, fail, formatAge, formatSize, isHumanTerminal, jsonOption, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
 import { git } from './git'
 
-const USAGE = `gu <path>...: undoes changes to the paths given, keeping what it takes away
-gu ls [--json]: lists saved discard patches in .git/gu/
-gu show [id] [--json]: shows a saved patch (newest by default)
-gu pop [id] [--json]: applies and removes a saved patch (newest by default)
-gu drop [id | --all] [--json]: removes a saved patch (or all of them)
-gu revert <sha> [--json]: reverts a commit with git revert --no-edit
+const USAGE = `g u <path>...: undoes changes to the paths given, keeping what it takes away
+g u ls|list [--json]: lists saved discard patches in .git/gu/
+g u show [id] [--json]: shows a saved patch (newest by default)
+g u pop [id] [--json]: applies and removes a saved patch (newest by default)
+g u drop [id | --all] [--json]: removes a saved patch (or all of them)
+g u revert <sha> [--json]: reverts a commit with git revert --no-edit
 
-By default it discards the unstaged changes of the tracked paths, after saving them as a patch in the git folder (\`gu/<time>.patch\`) that \`gu pop\` or \`git apply\` puts back; a file added with git add -N leaves the index and the disk. --staged unstages the paths. --commit undoes the last commit, its changes left staged, refusing one already on the upstream or a merge.
+By default it discards the unstaged changes of the tracked paths, after saving them as a patch in the git folder (\`gu/<time>.patch\`) that \`g u pop\` or \`git apply\` puts back; a file added with git add -N leaves the index and the disk. --staged unstages the paths. --commit undoes the last commit, its changes left staged, refusing one already on the upstream or a merge.
 Without a path it is a usage error, never "everything"; a path with no change is refused with nothing done.`
 
 const EXITS: ExitRow[] = [[0, 'it undid what was asked'], [1, 'a path has no change, the commit is pushed, a patch cannot apply or git refused'], [2, 'a usage error or outside a git repository']]
@@ -26,7 +24,7 @@ const OPTIONS = {
   json: jsonOption('{action, paths?, saved?, commit?} of what was undone, saved being the patch of a discard'),
 } as const
 
-const SUBCOMMANDS = new Set(['ls', 'show', 'pop', 'drop', 'revert'])
+const SUBCOMMANDS = new Set(['ls', 'list', 'show', 'pop', 'drop', 'revert'])
 const LITERAL = { ...process.env, GIT_LITERAL_PATHSPECS: '1' }
 // A patch `git apply` takes whatever the config says: no external diff tool or textconv view, no colour, the a/ and b/ prefixes, paths from the top.
 const PLAIN_PATCH = ['--binary', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--submodule=short', '--src-prefix=a/', '--dst-prefix=b/']
@@ -148,9 +146,9 @@ function pickPatch(patches: SavedPatch[], selector: string | undefined): SavedPa
 }
 
 async function runSubcommand(sub: string, args: string[], json: boolean, dropAll: boolean): Promise<number> {
-  if (sub === 'ls') {
+  if (sub === 'ls' || sub === 'list') {
     if (args.length > 0)
-      badUsage('gu ls takes no arguments')
+      badUsage('g u ls takes no arguments')
 
     const patches = await listPatches()
 
@@ -309,18 +307,18 @@ async function undoCommit(): Promise<{ sha: string, title: string }> {
   return { sha, title }
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function gu(argv: string[]): Promise<number> {
   const { values, positionals } = parse(argv, USAGE, OPTIONS, {
     positionals: ['[path]...'],
     exits: EXITS,
     replaces: 'git restore, git restore --staged, git stash, git revert and git reset --soft HEAD~1 typed blind',
     examples: [
-      ['gu src/a.ts', 'discard its unstaged changes, saved as a patch'],
-      ['gu ls', 'list saved discard patches'],
-      ['gu pop', 'restore the newest saved patch'],
-      ['gu --staged src/a.ts', 'unstage it'],
-      ['gu --commit', 'undo the last commit, changes staged'],
-      ['gu revert abc1234', 'revert a commit cleanly'],
+      ['g u src/a.ts', 'discard its unstaged changes, saved as a patch'],
+      ['g u ls', 'list saved discard patches'],
+      ['g u pop', 'restore the newest saved patch'],
+      ['g u --staged src/a.ts', 'unstage it'],
+      ['g u --commit', 'undo the last commit, changes staged'],
+      ['g u revert abc1234', 'revert a commit cleanly'],
     ],
   })
 
@@ -412,5 +410,3 @@ async function main(argv: string[]): Promise<number> {
 
   return 0
 }
-
-process.exitCode = await runMain({ name: 'gu', run: main })

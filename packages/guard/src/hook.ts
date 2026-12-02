@@ -53,9 +53,9 @@ const CLAUSE_BREAKS = /[.!?;,\n]+/
 const SESSION_ID = /^[\w-]+$/
 // The tools reading or writing the file their input names, by that input's field.
 const FILE_TOOLS = new Map([['Read', 'file_path'], ['Edit', 'file_path'], ['MultiEdit', 'file_path'], ['Write', 'file_path'], ['NotebookEdit', 'notebook_path'], ['Grep', 'path'], ['Glob', 'path']])
-// A git command (or our own `gd`) that prints what a tracked file holds.
-const GIT_WORD = /\b(?:git|gd)\b/
-const GIT_PRINT_WORD = /\b(?:diff|log|show|whatchanged|format-patch|grep|gd)\b/
+// A git command (or our own `g d` / `gd`) that prints what a tracked file holds.
+const GIT_WORD = /\b(?:git|gd|g)\b/
+const GIT_PRINT_WORD = /\b(?:diff|log|show|whatchanged|format-patch|grep|gd|d)\b/
 const TRACKED_ENV = [':(glob)**/.env', ':(glob)**/.env.*', ':(glob)**/.envrc']
 
 // Whether a prompt asks for a push: a clause naming it that neither refuses it nor asks about the past.
@@ -88,7 +88,7 @@ async function bashCall(command: string, input: HookInput, machine: Machine): Pr
 
   const line = gcLine(command)
 
-  return line === null ? null : { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `This commit went through, but \`gc\` does the same in one call, checks the message first and is never held by the read-first gate: \`${line}\`` } }
+  return line === null ? null : { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `This commit went through, but \`g c\` does the same in one call, checks the message first and is never held by the read-first gate: \`${line}\`` } }
 }
 
 // A Claude Code hook cannot swap the command without also approving or asking for it, so a rule that would rewrite refuses with the command to run instead, and nothing goes through out.

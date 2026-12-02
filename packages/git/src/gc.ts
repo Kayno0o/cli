@@ -1,15 +1,13 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
-
 import { copyFileSync, existsSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import process from 'node:process'
-import { badUsage, exitCodeOf, fail, holdSignals, jsonOption, parse, printError, printJson, runHint, runMain } from '@kaynooo/cli-kit'
+import { badUsage, exitCodeOf, fail, holdSignals, jsonOption, parse, printError, printJson, runHint } from '@kaynooo/cli-kit'
 import { git } from './git'
 import { commitMessageViolation, RULE, TICKET } from './message'
 
-const USAGE = `gc <title> [-m <line>]... [--ticket <line>]... -- <path>...: commits exactly the paths given, its message checked before anything is staged
-gc <title> [-m <line>]... [--ticket <line>]... --staged: commits what is already staged in the index (e.g. after gu --commit or gm --squash)
-gc [title] [-m <line>]... [--ticket <line>]... --amend [--staged | -- <path>...]: amends HEAD when not yet pushed to upstream
+const USAGE = `g c <title> [-m <line>]... [--ticket <line>]... -- <path>...: commits exactly the paths given, its message checked before anything is staged
+g c <title> [-m <line>]... [--ticket <line>]... --staged: commits what is already staged in the index (e.g. after g u --commit or g m --squash)
+g c [title] [-m <line>]... [--ticket <line>]... --amend [--staged | -- <path>...]: amends HEAD when not yet pushed to upstream
 
 A merge, cherry-pick or revert in progress is refused, as git commits it only whole.
 Exits 0 when it committed, 1 when the message is refused, HEAD is already pushed, a merge/cherry-pick/revert is in progress, or git fails (nothing is committed, the index is put back as it was), 2 on a usage error or outside a git repository, 128 plus the signal when interrupted.`
@@ -149,7 +147,7 @@ async function reportCommit(values: { json?: boolean | undefined, quiet?: boolea
   }
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function gc(argv: string[]): Promise<number> {
   const parsed = parse(argv, USAGE, OPTIONS, {
     rest: true,
     replaces: 'git add, git status and git commit chained',
@@ -303,5 +301,3 @@ async function main(argv: string[]): Promise<number> {
     signals.release()
   }
 }
-
-process.exitCode = await runMain({ name: 'gc', run: main })

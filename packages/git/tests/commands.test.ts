@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { urlOf } from '../src/gcl'
 
 const WHITESPACE = /\s+/
-const BINS = Object.fromEntries(['gc', 'gf', 'gcl', 'gd', 'gst', 'gu'].map(name => [name, new URL(`../src/${name}.ts`, import.meta.url).pathname]))
+const G = new URL('../src/g.ts', import.meta.url).pathname
+const SUBS: Record<string, string> = { gc: 'c', gf: 'f', gcl: 'cl', gd: 'd', gst: 'st', gu: 'u' }
 // The user's global hooks and settings stay out of the test repositories.
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', NO_COLOR: '1' }
 
@@ -31,7 +32,7 @@ async function runAsync(argv: string[], cwd: string, env: Record<string, string>
 const json = <T>(text: string): T => JSON.parse(text) as T
 const squeezed = (text: string) => text.trim().split(WHITESPACE).join(' ')
 const git = (cwd: string, ...args: string[]) => run(['git', ...args], cwd).out.trim()
-const bin = (name: string, cwd: string, ...args: string[]) => run([process.execPath, BINS[name]!, ...args], cwd)
+const bin = (name: string, cwd: string, ...args: string[]) => run([process.execPath, G, SUBS[name]!, ...args], cwd)
 
 function commit(cwd: string, name: string, text: string): void {
   writeFileSync(join(cwd, name), text)
@@ -138,7 +139,7 @@ describe('gcl', () => {
     const here = join(root, 'here')
 
     mkdirSync(here)
-    const done = run([process.execPath, BINS.gcl!, origin, '--json'], here, { KAYNOOO_WORKSPACE: join(root, 'space') })
+    const done = run([process.execPath, G, 'cl', origin, '--json'], here, { KAYNOOO_WORKSPACE: join(root, 'space') })
 
     expect(done.code).toBe(0)
     expect(JSON.parse(done.out)).toMatchObject({ path: join(here, 'origin'), outcome: 'cloned' })
@@ -192,7 +193,7 @@ describe('gcl', () => {
     const forge = privateForge({})
 
     try {
-      const done = await runAsync([process.execPath, BINS.gcl!, 'kaynooo/secret', join(root, 'secret')], root, forge.env)
+      const done = await runAsync([process.execPath, G, 'cl', 'kaynooo/secret', join(root, 'secret')], root, forge.env)
 
       expect(done.code).toBe(1)
       expect(done.err).toContain('kaynooo/secret may be private')
@@ -211,7 +212,7 @@ describe('gcl', () => {
     run(['git', 'clone', '-q', '--bare', origin, join(root, 'kaynooo', 'secret.git')], root)
 
     try {
-      const done = await runAsync([process.execPath, BINS.gcl!, 'kaynooo/secret', join(root, 'secret'), '--json'], root, forge.env)
+      const done = await runAsync([process.execPath, G, 'cl', 'kaynooo/secret', join(root, 'secret'), '--json'], root, forge.env)
 
       expect(done.code).toBe(0)
       expect(JSON.parse(done.out)).toMatchObject({ url: `${root}/kaynooo/secret.git`, outcome: 'cloned' })
@@ -219,7 +220,7 @@ describe('gcl', () => {
       expect(existsSync(forge.marker)).toBe(false)
 
       // run again, the ssh clone is the same repository as owner/name
-      expect(JSON.parse((await runAsync([process.execPath, BINS.gcl!, 'kaynooo/secret', join(root, 'secret'), '--json'], root, forge.env)).out)).toMatchObject({ outcome: 'existing' })
+      expect(JSON.parse((await runAsync([process.execPath, G, 'cl', 'kaynooo/secret', join(root, 'secret'), '--json'], root, forge.env)).out)).toMatchObject({ outcome: 'existing' })
     }
     finally {
       void forge.server.stop(true)
@@ -234,7 +235,7 @@ describe('gcl', () => {
     run(['git', 'clone', '-q', '--bare', origin, join(root, 'public', 'kaynooo', 'open.git')], root)
     writeFileSync(join(home, 'kaynooo-cli', 'config.json'), JSON.stringify({ forge: `file://${root}/public`, forgeSsh: `${root}/nowhere/` }))
 
-    const done = run([process.execPath, BINS.gcl!, 'kaynooo/open', join(root, 'open'), '--json'], root, { XDG_CONFIG_HOME: home })
+    const done = run([process.execPath, G, 'cl', 'kaynooo/open', join(root, 'open'), '--json'], root, { XDG_CONFIG_HOME: home })
 
     expect(done.code).toBe(0)
     expect(JSON.parse(done.out)).toMatchObject({ url: `file://${root}/public/kaynooo/open.git`, outcome: 'cloned' })
@@ -246,7 +247,7 @@ describe('gcl', () => {
 
     mkdirSync(home)
 
-    const done = run([process.execPath, BINS.gcl!, 'kaynooo/open', join(root, 'open')], root, { XDG_CONFIG_HOME: home })
+    const done = run([process.execPath, G, 'cl', 'kaynooo/open', join(root, 'open')], root, { XDG_CONFIG_HOME: home })
 
     expect(done.code).toBe(2)
     expect(done.err).toContain(`set forge (a host such as git.example.org) in ${home}/kaynooo-cli/config.json`)
@@ -373,7 +374,7 @@ describe('gu', () => {
     writeFileSync(join(stubs, 'git'), `#!/bin/sh\nfor arg; do [ "$arg" = apply ] && { echo 'error: corrupt patch' >&2; exit 1; }; done\nexec ${real} "$@"\n`, { mode: 0o755 })
     writeFileSync(join(work, 'a.txt'), 'one\nkept\n')
 
-    const done = run([process.execPath, BINS.gu!, 'a.txt'], work, { PATH: `${stubs}:${process.env.PATH}` })
+    const done = run([process.execPath, G, 'u', 'a.txt'], work, { PATH: `${stubs}:${process.env.PATH}` })
 
     expect(done.code).toBe(1)
     expect(done.err).toContain('would not put the change back')

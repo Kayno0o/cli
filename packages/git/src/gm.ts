@@ -1,20 +1,18 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
-
 import type { ExitRow } from '@kaynooo/cli-kit'
 import type { Hunk } from './conflicts'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import process from 'node:process'
-import { badUsage, fail, formatAge, isInteractive, jsonOption, marked, paint, parse, printJson, role, runMain, table } from '@kaynooo/cli-kit'
+import { badUsage, fail, formatAge, isInteractive, jsonOption, marked, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
 import { pick } from '@kaynooo/cli-kit/picker'
 import { branchCandidates, load } from './branch'
 import { conflictHunks } from './conflicts'
 import { git } from './git'
 
-const USAGE = `gm [branch]: merges the branch into the current one with git merge --no-edit, saying what came in
-gm --rebase <branch>: rebases the current branch onto <branch>, using the same conflict reporting and --continue / --abort
+const USAGE = `g m [branch]: merges the branch into the current one with git merge --no-edit, saying what came in
+g m --rebase <branch>: rebases the current branch onto <branch>, using the same conflict reporting and --continue / --abort
 
-Without a branch, on a terminal, picks one with a preview of what merging it would do (enter merges, ctrl-s squashes); without a terminal it lists the branches with that verdict. A merge or rebase in progress is refused here: \`gm --continue\` or \`gm --abort\`.
+Without a branch, on a terminal, picks one with a preview of what merging it would do (enter merges, ctrl-s squashes); without a terminal it lists the branches with that verdict. A merge or rebase in progress is refused here: \`g m --continue\` or \`g m --abort\`.
 Staged changes are refused, and so are unstaged ones in files the merge changes; other unstaged edits stay as they are.
 On a conflict every conflicted file is listed with its conflict regions and the exit is 1.`
 const EXITS: ExitRow[] = [[0, 'it merged or rebased, the branch was already up to date, or --dry-run found no conflict'], [1, 'a conflict, a dirty tree, an unknown branch, a refused step or git failed'], [2, 'outside a git repository or a usage error']]
@@ -372,13 +370,13 @@ function checkUnresolved(conflicts: Conflict[], into: string, json: boolean): nu
   return 1
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function gm(argv: string[]): Promise<number> {
   const { values, positionals } = parse(argv, USAGE, OPTIONS, {
     positionals: ['[branch]'],
     candidates: { '[branch]': () => branchCandidates(true) },
     exits: EXITS,
     replaces: 'git merge, git rebase and reading each conflicted file for markers',
-    examples: ['gm feature', ['gm --rebase main', 'rebase onto main with conflict UI'], ['gm --dry-run feature', 'whether it would conflict, and where'], ['gm --continue', 'finish once conflicts are resolved'], ['gm --abort', 'give up the merge, rebase, or conflicted squash']],
+    examples: ['g m feature', ['g m --rebase main', 'rebase onto main with conflict UI'], ['g m --dry-run feature', 'whether it would conflict, and where'], ['g m --continue', 'finish once conflicts are resolved'], ['g m --abort', 'give up the merge, rebase, or conflicted squash']],
   })
   const json = values.json === true
   const into = await currentBranch()
@@ -540,5 +538,3 @@ async function main(argv: string[]): Promise<number> {
 
   return fail(`git merge failed:\n${(merged.stderr || merged.stdout).trim()}`, NOT_A_REPOSITORY.test(merged.stderr) ? 2 : 1)
 }
-
-process.exitCode = await runMain({ name: 'gm', run: main })

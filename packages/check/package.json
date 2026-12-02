@@ -2,7 +2,7 @@
   "name": "@kaynooo/cli-check",
   "type": "module",
   "version": "0.24.1",
-  "description": "check and errs: run a repo's check, typecheck, lint, format check and test steps or, with --fix, its fixers, inside its docker compose service when one mounts the folder, showing only what failed with each full output saved to a file, and turn tsc, eslint, bun test, vitest, playwright, phpunit, phpstan and php-cs-fixer logs into file:line:col errors.",
+  "description": "check and j: run a repo's check, typecheck, lint, format check and test steps or, with --fix, its fixers, and pick/run recipes, scripts, tasks and Symfony console commands.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
   "homepage": "https://github.com/Kayno0o/cli/tree/main/packages/check#readme",
@@ -23,7 +23,6 @@
   ],
   "bin": {
     "check": "./dist/cli.js",
-    "errs": "./dist/errs-cli.js",
     "j": "./dist/j-cli.js"
   },
   "files": [
@@ -33,9 +32,8 @@
     "bun": ">=1.4.3"
   },
   "scripts": {
-    "build": "$npm_execpath ../../scripts/build.ts src/cli.ts src/errs-cli.ts src/j-cli.ts",
+    "build": "$npm_execpath ../../scripts/build.ts src/cli.ts src/j-cli.ts",
     "check": "$npm_execpath src/cli.ts",
-    "errs": "$npm_execpath src/errs-cli.ts",
     "j": "$npm_execpath src/j-cli.ts"
   },
   "devDependencies": {

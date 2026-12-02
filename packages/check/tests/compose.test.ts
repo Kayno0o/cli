@@ -5,7 +5,6 @@ import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 import { check } from '../src/check'
 import { place } from '../src/compose'
-import { errs } from '../src/errs'
 import { discover, discoverProjects } from '../src/steps'
 
 const temp = tempDirs()
@@ -262,7 +261,6 @@ describe('place without docker, with COMPOSE_FILE, with a broken file', () => {
     expect(message).toContain(join(root, 'compose.yml'))
     expect(message).toMatch(/cannot read/)
     expect((await capture(async () => check(['--host', '--only', 'check'], root))).result).toBe(0)
-    expect(await failure(errs(['--', 'true'], root))).toContain(join(root, 'compose.yml'))
   })
 })
 
@@ -462,41 +460,5 @@ describe('check --fix in a compose service', () => {
       expect(result).toBe(1)
       expect(out).toContain('the app service is not running')
     })
-  })
-})
-
-describe('errs -- in a compose service', () => {
-  test('runs the command in the service and reads its output', async () => {
-    const root = project({ 'compose.yml': COMPOSE })
-    const script = join(root, 'tsgo')
-
-    writeFileSync(script, '#!/bin/sh\necho \'a.ts(1,7): error TS2322: bad\'\nexit 2\n', { mode: 0o755 })
-
-    await withDocker(['app'], { '/app': root }, async (docker) => {
-      const { result, out } = await capture(async () => errs(['--json', '--', script], root))
-
-      expect(result).toBe(1)
-      const parsed: { errors: unknown[] } = JSON.parse(out)
-
-      expect(parsed.errors).toHaveLength(1)
-      expect(await docker.calls()).toEqual(['compose ps --services --status running', `compose exec -T -w /app -e NO_COLOR=1 -e FORCE_COLOR=0 app ${script}`])
-    })
-  })
-
-  test('a service that is down fails the call naming it, --host runs on the host', async () => {
-    const root = project({ 'compose.yml': COMPOSE })
-    const script = join(root, 'tool')
-
-    writeFileSync(script, '#!/bin/sh\necho ok\n', { mode: 0o755 })
-
-    await withDocker([], { '/app': root }, async (docker) => {
-      expect(await failure(errs(['--', script], root))).toContain('the app service is not running')
-      expect((await capture(async () => errs(['--host', '--', script], root))).result).toBe(0)
-      expect(await docker.calls()).toEqual(['compose ps --services --status running'])
-    })
-  })
-
-  test('--in and --host only apply to a command', async () => {
-    expect(await failure(errs(['--host', join(import.meta.dir, 'fixtures/errs/tsgo.txt')]))).toContain('apply to a command run after --')
   })
 })

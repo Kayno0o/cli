@@ -3,6 +3,10 @@ import type { Manifest } from './release-version'
 import type { Followed } from './watch'
 import { basename, join } from 'node:path'
 import process from 'node:process'
+import { duration, exitCodeOf, fail, holdSignals, jsonOption, parse, printJson, runHint, warn, writeErr } from '@kaynooo/cli-kit'
+import { confirm } from '@kaynooo/cli-kit/prompt'
+import { sendDiscordWebhook } from '@kaynooo/utils/discord'
+import { $ } from 'bun'
 import {
   deleteLocalTag,
   deleteRelease,
@@ -24,11 +28,7 @@ import {
   sendRelease,
   softResetLastCommit,
   uploadAssets,
-} from '@kaynooo/cli-changelog'
-import { duration, exitCodeOf, fail, holdSignals, jsonOption, parse, printJson, runHint, warn, writeErr } from '@kaynooo/cli-kit'
-import { confirm } from '@kaynooo/cli-kit/prompt'
-import { sendDiscordWebhook } from '@kaynooo/utils/discord'
-import { $ } from 'bun'
+} from '../changelog'
 import { defaultBranch, fetchBranch, git, tagsAt } from '../git'
 import { ciJson, recentRuns } from '../runs'
 import { NO_RUN, pushToOrigin, testsPass } from './release-checks'
@@ -77,7 +77,7 @@ interface Bumped {
   head: string
 }
 
-async function publishReleaseNotes(tag: string, options: { dry?: boolean | undefined, discordWebhook?: string | undefined, assets?: string[] | undefined, from?: string | undefined, output?: string | undefined, json?: boolean | undefined, say: (line: string) => void }): Promise<string | null> {
+async function publishReleaseNotes(tag: string, options: { dry?: boolean | undefined, discordWebhook?: string | undefined, assets?: string[] | undefined, from?: string | undefined, output?: string | undefined, emoji?: boolean | undefined, contributors?: boolean | undefined, capitalize?: boolean | undefined, group?: boolean | undefined, firstParent?: boolean | undefined, prerelease?: boolean | undefined, draft?: boolean | undefined, name?: string | undefined, token?: string | undefined, repo?: string | undefined, releaseRepo?: string | undefined, json?: boolean | undefined, say: (line: string) => void }): Promise<string | null> {
   const { config, md, discord, commits } = await generate({
     to: tag,
     ...options.from === undefined ? {} : { from: options.from },
@@ -85,6 +85,17 @@ async function publishReleaseNotes(tag: string, options: { dry?: boolean | undef
     ...options.output === undefined ? {} : { output: options.output },
     ...options.discordWebhook === undefined ? {} : { discordWebhook: options.discordWebhook },
     ...options.assets === undefined ? {} : { assets: options.assets },
+    ...options.emoji === undefined ? {} : { emoji: options.emoji },
+    ...options.contributors === undefined ? {} : { contributors: options.contributors },
+    ...options.capitalize === undefined ? {} : { capitalize: options.capitalize },
+    ...options.group === undefined ? {} : { group: options.group },
+    ...options.firstParent === undefined ? {} : { firstParent: options.firstParent },
+    ...options.prerelease === undefined ? {} : { prerelease: options.prerelease },
+    ...options.draft === undefined ? {} : { draft: options.draft },
+    ...options.name === undefined ? {} : { name: options.name },
+    ...options.token === undefined ? {} : { token: options.token },
+    ...options.repo === undefined ? {} : { repo: options.repo },
+    ...options.releaseRepo === undefined ? {} : { releaseRepo: options.releaseRepo },
   })
 
   if (options.dry === true) {
@@ -136,11 +147,22 @@ async function releaseNotes(args: string[]): Promise<number> {
     'from': { type: 'string', description: 'start ref/tag' },
     'to': { type: 'string', description: 'end tag (defaults to tag at HEAD or current branch)' },
     'output': { type: 'string', short: 'o', description: 'write Markdown notes to a file instead of publishing' },
+    'token': { type: 'string', description: 'forge API token (defaults to GITHUB_TOKEN)' },
+    'repo': { type: 'string', short: 'r', description: 'repository (owner/name), defaults to origin' },
+    'release-repo': { type: 'string', description: 'release repository, defaults to --repo' },
+    'name': { type: 'string', description: 'release title' },
+    'emoji': { type: 'boolean', description: 'use emojis in section titles (--no-emoji to drop them)' },
+    'contributors': { type: 'boolean', description: 'include contributors section (--no-contributors to omit)' },
+    'capitalize': { type: 'boolean', description: 'capitalize each commit message' },
+    'group': { type: 'boolean', description: 'nest commit messages under their scopes' },
+    'first-parent': { type: 'boolean', description: 'walk only the first parent of each merge' },
+    'prerelease': { type: 'boolean', description: 'mark release as prerelease' },
+    'draft': { type: 'boolean', short: 'd', description: 'mark release as draft' },
     'discord-webhook': { type: 'string', description: 'Discord webhook URL (defaults to DISCORD_WEBHOOK)' },
     'assets': { type: 'string', multiple: true, description: 'files/globs to upload as release assets' },
     'dry-run': { type: 'boolean', description: 'print generated notes without publishing' },
     'json': jsonOption('{status, from, to, commits, notes, url}'),
-  }, { exits: EXITS })
+  }, { exits: EXITS, allowNegative: true })
 
   const json = values.json === true
   const say = json ? writeErr : console.log
@@ -149,6 +171,17 @@ async function releaseNotes(args: string[]): Promise<number> {
     dry: values['dry-run'] === true,
     from: values.from,
     output: values.output,
+    token: values.token ?? process.env.GITHUB_TOKEN,
+    repo: values.repo,
+    releaseRepo: values['release-repo'],
+    name: values.name,
+    emoji: values.emoji,
+    contributors: values.contributors,
+    capitalize: values.capitalize,
+    group: values.group,
+    firstParent: values['first-parent'],
+    prerelease: values.prerelease,
+    draft: values.draft,
     discordWebhook: values['discord-webhook'],
     assets: values.assets,
     json,

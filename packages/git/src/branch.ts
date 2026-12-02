@@ -25,14 +25,14 @@ export interface Branch {
   merged: boolean
 }
 
-const usage = `gb [branch]: picks a git branch and switches to it
-gb -
-gb -c <name>
-gb -d | -D <branch>
-gb -m [old] <new>
+const usage = `g b [branch]: picks a git branch and switches to it
+g b -
+g b -c <name>
+g b -d | -D <branch>
+g b -m [old] <new>
 
 Without a branch, on a terminal, picks one: the recently checked out first, then the other local ones, then the remote ones with no local branch yet (enter switches, ctrl-n creates, ctrl-d deletes a merged local branch with \`git branch -d\`, ctrl-r fetches and prunes); without a terminal it lists them.
-\`gb <branch>\` switches without the picker, \`gb -\` goes back to the previous branch, \`gb -c <name>\` creates one and switches to it, \`gb -d <branch>\` deletes a merged local one (\`-D\` forces), \`gb -m [old] <new>\` renames the current or named branch.
+\`g b <branch>\` switches without the picker, \`g b -\` goes back to the previous branch, \`g b -c <name>\` creates one and switches to it, \`g b -d <branch>\` deletes a merged local one (\`-D\` forces), \`g b -m [old] <new>\` renames the current or named branch.
 A branch checked out in another worktree cannot be switched to: gb prints that worktree's path, since a command cannot change its shell's folder.`
 
 const EXITS: ExitRow[] = [[0, 'it switched, created, renamed, deleted or listed'], ['git', 'the code of the git command it ran, when that failed'], [1, 'there is no branch by that name or nothing was picked'], [2, 'outside a git repository or a usage error']]
@@ -331,7 +331,7 @@ export async function gb(args: string[]): Promise<number> {
     candidates: { '[branch...]': () => branchCandidates(true) },
     exits: EXITS,
     replaces: 'git switch, git branch -d/-D/-m and git checkout typed per branch',
-    examples: ['gb', ['gb feature', 'switch to feature, or create it from origin/feature'], ['gb -', 'back to the previous branch'], ['gb -c fix/login', 'create a branch and switch to it'], ['gb -d old', 'delete a merged local branch'], ['gb -D old', 'force-delete a local branch'], ['gb -m new-name', 'rename the current branch']],
+    examples: ['g b', ['g b feature', 'switch to feature, or create it from origin/feature'], ['g b -', 'back to the previous branch'], ['g b -c fix/login', 'create a branch and switch to it'], ['g b -d old', 'delete a merged local branch'], ['g b -D old', 'force-delete a local branch'], ['g b -m new-name', 'rename the current branch']],
   })
   const [named] = parsed.positionals
 

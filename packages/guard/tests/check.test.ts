@@ -85,8 +85,8 @@ describe('commit messages', () => {
     const { violations } = await checkCommand('git commit -m "Fixed the band"', context())
 
     expect(violations[0]?.message).toContain('The rule: a `type(scope): title` line')
-    expect(violations[0]?.message).toContain('`gc \'fix(api): retry a timed-out fetch\'')
-    expect((await checkCommand('git commit -am "fix: wip"', context())).violations[0]?.message).toContain('Commit with `gc`')
+    expect(violations[0]?.message).toContain('`g c \'fix(api): retry a timed-out fetch\'')
+    expect((await checkCommand('git commit -am "fix: wip"', context())).violations[0]?.message).toContain('Commit with `g c`')
   })
 })
 
@@ -267,9 +267,9 @@ describe('the bin', () => {
 
 describe('refusals name the command that resolves them', () => {
   test.each([
-    ['git stash', 'base -- <cmd>'],
-    ['git add -A', 'gc \''],
-    ['git commit -am x', 'gc \''],
+    ['git stash', 'g base -- <cmd>'],
+    ['git add -A', 'g c \''],
+    ['git commit -am x', 'g c \''],
     ['git push --tags', 'git push --atomic origin <branch> <tag>'],
     ['sed -i s/a/b/ f.ts', 'sub --from'],
     ['cat .env', 'ev list'],

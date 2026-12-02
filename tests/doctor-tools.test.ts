@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'bun:test'
-import { TOOLS } from '../packages/doctor/src/checks'
+import { TOOLS } from '../packages/hub/src/checks'
 
 const PACKAGES = new URL('../packages', import.meta.url).pathname
 

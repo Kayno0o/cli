@@ -10,13 +10,16 @@ import { input } from '@kaynooo/cli-kit/prompt'
 import { emit, list } from '@kaynooo/cli-kit/term-pick'
 import { labelled, pickJob } from './job-picker'
 import { everything, id, justFlags, key, readKind, resolve, shortest, signature } from './jobs'
+import { hasConsole, sf } from './sf'
 
 const usage = `j [name] [args...] [--in <service> | --host]
+j sf [--service <name>] [command] [args...]
 j -
 
 Without a name, picks a recipe, script or task of this folder, its parents and its child folders and runs it, the ones run last first; without a terminal it lists them instead.
 \`j -\` runs the last one again with the same arguments, \`j <name> [args...]\` runs without the picker, the words after the name filling the parameters in order.
-The sources are a Justfile, a Makefile, package.json and composer.json scripts, deno tasks, a Taskfile, mise tasks and a pyproject; a name several share offers them, unless qualified by its runner (\`just:check\`).
+\`j sf [command] [args...]\` (or \`j sf:<command>\`) picks or runs a Symfony \`bin/console\` command in the PHP compose service or local php.
+The sources are a Justfile, a Makefile, package.json and composer.json scripts, deno tasks, a Taskfile, mise tasks, a pyproject and Symfony \`bin/console\`; a name several share offers them, unless qualified by its runner (\`just:check\`, \`sf:cache:clear\`).
 A script runs in the compose service that bind-mounts its folder, a Justfile, Makefile, Taskfile or mise task on the host, as its recipes drive the stack; \`--in\` and \`--host\` override either.`
 
 const EXITS: ExitRow[] = [['its own', 'the code of the command it ran'], [1, 'there is nothing to run here or nothing by that name']]
@@ -59,7 +62,7 @@ function names(found: Entry[]): [name: string, description: string][] {
 // What Tab offers for the name: this folder's jobs and `-`, nothing where there are none to run.
 function completions(): [string, string][] {
   try {
-    return [...names(everything()), ['-', 'the last one again, with its arguments']]
+    return [...names(everything()), ...hasConsole() ? [['sf', 'pick or run a Symfony bin/console command'] as [string, string]] : [], ['-', 'the last one again, with its arguments']]
   }
   catch {
     return []
@@ -99,6 +102,9 @@ function commandOf<T extends Arg>(entry: Entry, args: T[]): (string | T)[] {
 
 export async function j(argv: string[]): Promise<number> {
   const [flag = ''] = argv
+
+  if (flag === 'sf')
+    return sf(argv.slice(1))
 
   if (flag === '--show') {
     const [kind = 'just', dir = '.', name = ''] = argv.slice(1)
@@ -146,10 +152,24 @@ export async function j(argv: string[]): Promise<number> {
   const settings = placeSettings(parsed.values)
   const [named] = parsed.positionals
   const given = parsed.rest ?? []
+
+  if (named !== undefined && named.startsWith('sf:')) {
+    const sfArgs = [...(settings.service === undefined ? [] : ['--service', settings.service]), named.slice(3), ...given]
+
+    return sf(emitting ? ['--emit', ...sfArgs] : sfArgs)
+  }
+
   const found = everything()
 
-  if (found.length === 0)
+  if (found.length === 0) {
+    if (hasConsole()) {
+      const sfArgs = [...(settings.service === undefined ? [] : ['--service', settings.service]), ...(parsed.values.json === true ? ['--json'] : []), ...(named === undefined ? [] : [named]), ...given]
+
+      return sf(emitting ? ['--emit', ...sfArgs] : sfArgs)
+    }
+
     fail('nothing to run here: no recipe, target, script or task', 1)
+  }
 
   const previous = runs('j')
   const interactive = isInteractive() && parsed.values.json !== true

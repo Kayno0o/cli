@@ -19,33 +19,11 @@
         "@kaynooo/cli-kit": "workspace:*",
       },
     },
-    "packages/base": {
-      "name": "@kaynooo/cli-base",
-      "version": "0.14.0",
-      "bin": {
-        "base": "./dist/cli.js",
-      },
-      "devDependencies": {
-        "@kaynooo/cli-kit": "workspace:*",
-      },
-    },
-    "packages/changelog": {
-      "name": "@kaynooo/cli-changelog",
-      "version": "2.5.2",
-      "bin": {
-        "changelog": "./dist/cli.js",
-      },
-      "dependencies": {
-        "@kaynooo/cli-kit": "workspace:*",
-        "@kaynooo/utils": "3.1.0",
-      },
-    },
     "packages/check": {
       "name": "@kaynooo/cli-check",
       "version": "0.24.1",
       "bin": {
         "check": "./dist/cli.js",
-        "errs": "./dist/errs-cli.js",
         "j": "./dist/j-cli.js",
       },
       "devDependencies": {
@@ -106,16 +84,6 @@
         "@kaynooo/utils": "3.1.0",
       },
     },
-    "packages/doctor": {
-      "name": "@kaynooo/cli-doctor",
-      "version": "0.23.3",
-      "bin": {
-        "cli": "./dist/cli-bin.js",
-      },
-      "devDependencies": {
-        "@kaynooo/cli-kit": "workspace:*",
-      },
-    },
     "packages/edit": {
       "name": "@kaynooo/cli-edit",
       "version": "0.12.1",
@@ -150,8 +118,7 @@
       "bin": {
         "ft": "./dist/ft.js",
       },
-      "devDependencies": {
-        "@kaynooo/cli-changelog": "workspace:*",
+      "dependencies": {
         "@kaynooo/cli-kit": "workspace:*",
         "@kaynooo/utils": "3.1.0",
       },
@@ -160,25 +127,7 @@
       "name": "@kaynooo/cli-git",
       "version": "0.21.0",
       "bin": {
-        "gst": "./dist/gst.js",
-        "gc": "./dist/gc.js",
-        "gb": "./dist/gb.js",
-        "gp": "./dist/gp.js",
-        "gf": "./dist/gf.js",
-        "gm": "./dist/gm.js",
-        "gcl": "./dist/gcl.js",
-        "gd": "./dist/gd.js",
-        "gu": "./dist/gu.js",
-      },
-      "devDependencies": {
-        "@kaynooo/cli-kit": "workspace:*",
-      },
-    },
-    "packages/gloss": {
-      "name": "@kaynooo/cli-gloss",
-      "version": "0.1.1",
-      "bin": {
-        "gloss": "./dist/gloss.js",
+        "g": "./dist/g.js",
       },
       "devDependencies": {
         "@kaynooo/cli-kit": "workspace:*",
@@ -198,6 +147,16 @@
         "@kaynooo/cli-kit": "workspace:*",
         "@kaynooo/cli-out": "workspace:*",
         "@kaynooo/cli-pkg": "workspace:*",
+      },
+    },
+    "packages/hub": {
+      "name": "@kaynooo/cli-hub",
+      "version": "0.23.3",
+      "bin": {
+        "cli": "./dist/cli-bin.js",
+      },
+      "devDependencies": {
+        "@kaynooo/cli-kit": "workspace:*",
       },
     },
     "packages/icons": {
@@ -292,16 +251,6 @@
         "proc": "./dist/proc-cli.js",
       },
       "devDependencies": {
-        "@kaynooo/cli-kit": "workspace:*",
-      },
-    },
-    "packages/sf": {
-      "name": "@kaynooo/cli-sf",
-      "version": "0.2.0",
-      "bin": {
-        "sf": "./dist/sf-cli.js",
-      },
-      "dependencies": {
         "@kaynooo/cli-kit": "workspace:*",
       },
     },
@@ -410,10 +359,6 @@
 
     "@kaynooo/cli-arc": ["@kaynooo/cli-arc@workspace:packages/arc"],
 
-    "@kaynooo/cli-base": ["@kaynooo/cli-base@workspace:packages/base"],
-
-    "@kaynooo/cli-changelog": ["@kaynooo/cli-changelog@workspace:packages/changelog"],
-
     "@kaynooo/cli-check": ["@kaynooo/cli-check@workspace:packages/check"],
 
     "@kaynooo/cli-code": ["@kaynooo/cli-code@workspace:packages/code"],
@@ -426,8 +371,6 @@
 
     "@kaynooo/cli-docker": ["@kaynooo/cli-docker@workspace:packages/docker"],
 
-    "@kaynooo/cli-doctor": ["@kaynooo/cli-doctor@workspace:packages/doctor"],
-
     "@kaynooo/cli-edit": ["@kaynooo/cli-edit@workspace:packages/edit"],
 
     "@kaynooo/cli-env": ["@kaynooo/cli-env@workspace:packages/env"],
@@ -436,9 +379,9 @@
 
     "@kaynooo/cli-git": ["@kaynooo/cli-git@workspace:packages/git"],
 
-    "@kaynooo/cli-gloss": ["@kaynooo/cli-gloss@workspace:packages/gloss"],
-
     "@kaynooo/cli-guard": ["@kaynooo/cli-guard@workspace:packages/guard"],
+
+    "@kaynooo/cli-hub": ["@kaynooo/cli-hub@workspace:packages/hub"],
 
     "@kaynooo/cli-icons": ["@kaynooo/cli-icons@workspace:packages/icons"],
 
@@ -455,8 +398,6 @@
     "@kaynooo/cli-probe": ["@kaynooo/cli-probe@workspace:packages/probe"],
 
     "@kaynooo/cli-proc": ["@kaynooo/cli-proc@workspace:packages/proc"],
-
-    "@kaynooo/cli-sf": ["@kaynooo/cli-sf@workspace:packages/sf"],
 
     "@kaynooo/cli-view": ["@kaynooo/cli-view@workspace:packages/view"],
 

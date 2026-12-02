@@ -37,7 +37,7 @@ A folder with no step of its own but subfolders that have some (a root with `api
 
 ## In the compose service
 
-In a repo that runs its tools in a container, `check`, `check --fix` and `errs -- <command>` run a step inside the docker compose service that bind-mounts its folder, instead of on the host. The project is the nearest `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml` from the step's folder up to the repository root (the folder holding `.git`), with its `compose.override.*` merged in. A service qualifies when one of its bind mounts (`.:/app`, `./api:/var/www/html`, the long `type: bind` syntax, `${VAR:-default}` interpolated with the environment and the project's `.env`) holds the folder, a mount of a parent folder included; named volumes are ignored. The step runs `docker compose exec -T -w <path of the folder in the container> <service> sh -c '<command>'` from the project's folder, with `NO_COLOR=1 FORCE_COLOR=0` set, and the container path is the mount's target plus the folder's path under its source.
+In a repo that runs its tools in a container, `check` and `check --fix` run a step inside the docker compose service that bind-mounts its folder, instead of on the host. The project is the nearest `compose.yaml`, `compose.yml`, `docker-compose.yaml` or `docker-compose.yml` from the step's folder up to the repository root (the folder holding `.git`), with its `compose.override.*` merged in. A service qualifies when one of its bind mounts (`.:/app`, `./api:/var/www/html`, the long `type: bind` syntax, `${VAR:-default}` interpolated with the environment and the project's `.env`) holds the folder, a mount of a parent folder included; named volumes are ignored. The step runs `docker compose exec -T -w <path of the folder in the container> <service> sh -c '<command>'` from the project's folder, with `NO_COLOR=1 FORCE_COLOR=0` set, and the container path is the mount's target plus the folder's path under its source.
 
 - The stack is only read: `docker compose ps --services --status running` is asked once per project, and a service that is down is never started. The step fails, naming the service and where its project lives, and the other steps go on; start the stack yourself, or pass `--host`.
 - `make`, `just`, `task` and `mise` run on the host, mount or not: their recipes start the stack and exec into it themselves (`make up`, `make patch`), so only `--in <service>` sends one into a container.
@@ -90,48 +90,21 @@ It looks at the folder itself only, so each package of a monorepo gets its own r
 
 Exit code 0 when every fixer ran, 1 when one failed, 2 on bad usage or when nothing applies.
 
-## errs
-
-```sh
-errs build.log                  # a log file, or - for stdin
-tsgo -p . 2>&1 | errs
-errs -- bun test                # run a command, parse its output
-errs --json -- keslint src      # {errors, unrecognised, log?, code?}
-errs --in app -- vendor/bin/phpunit   # in this compose service; --host forces the host
-```
-
-Turns tsc, tsgo and vue-tsc (plain and pretty), bun check, kay check, eslint and keslint (stylish), bun test, vitest, playwright, phpunit, paratest, phpstan, php-cs-fixer, go (build and vet), cargo (rustc), ruff (concise and full) and pytest logs, and any `file:line[:col]: error|warning: message` line (mypy, gcc, clang, `shellcheck -f gcc`, golangci-lint), into one `file:line:col: message (rule)` line per error, so a session reads the failures without the log. A failed bun test reads `file:line:col: <test name>: <assertion> (expected X, received Y)`, located at the first stack frame of its error, and an eslint warning is prefixed `warning:`. Absolute paths under the current folder are printed relative.
-
-| Tool | Read from | One error per |
-| --- | --- | --- |
-| `phpunit`, `paratest` (9 to 12, colours or not) | the "There was 1 error" and "There were 3 failures" listings | failed or errored test: `file:line: Class::test: message`, at the first file under its trace, an assertion diff cut to its changed lines. Risky tests, warnings, deprecations and notices are never counted |
-| `phpstan` | the default table, `--error-format=raw` and `json` | message: `file:line: message (identifier)`, a wrapped table message joined, problems with no file at line 0 |
-| `php-cs-fixer` | `fix --dry-run` (`-v` names the fixers, `--diff` is skipped) | file: `file:0:0: style issues to fix (fixer, fixer)` |
-| `playwright` | the list and line reporters | failed test: the spec file and line of the first stack frame, the first error line and `expected X, received Y`. A test that passed on retry is flaky and not reported |
-| `go` | `go build`, `go vet` and `go test` compile errors | compiler message: `file:line:col: message`, paths as Go prints them (`./main.go`) |
-| `cargo` | rustc's human format | diagnostic: `file:line:col: message (E0308)`, the code frame skipped, warnings prefixed `warning:` |
-| `ruff` | `check` in the concise format and the full one (header plus `-->` line) | diagnostic: `file:line:col: message (F401)` |
-| `pytest` | the failures and errors sections | failure: the location `file:line` of the assertion or exception with its `E` line; with `--tb=short` or a collection error the last frame carries the `E` line. Ruff and pytest are not installed here, so their fixtures are written from the documented output |
-| `vitest` | the default and verbose reporters | failed test, or suite that failed to load, at its first `file:line:col` frame |
-
-`--json` prints `{errors: [{tool, file, line, column, rule?, severity, message, test?}], unrecognised, log?, code?}`, `tool` one of `tsc`, `eslint`, `bun check`, `kay check`, `bun test`, `vitest`, `playwright`, `phpunit`, `phpstan`, `php-cs-fixer`, `go`, `cargo`, `ruff`, `pytest` or `generic`. An error repeated with the same file, position and message is printed once. Lines no format recognised are never dropped silently: their count goes to stderr, with the path of the full log. A command run after `--` has its whole output saved with the same log writer as `out`, and `log` is that file (the file given when a log is read, nothing for stdin). A first argument that is neither an option nor an existing file starts the command, so the `--` is optional. A command runs in the compose service mounting the current folder like a `check` step does (see above), `--in` and `--host` applying only to a command; a service that is down exits 1 with the service named.
-
-Exit code 0 when no error was found and the command, if any, passed, 1 when errors were found or the command failed, 2 on bad usage.
-
 ## j
 
-`j` picks a recipe, script or task of the repo and runs it.
+`j` picks a recipe, script, task or Symfony `bin/console` command of the repo and runs it.
 
 ```sh
 j                  # pick one; the ones run last come first, per folder
 j test             # run it without the picker
+j sf               # pick or run a Symfony bin/console command (or `j sf:cache:clear`)
 j api/test --watch # a child folder's, the words after the name are its arguments
 j just:check       # the one of a runner, when several share the name
 j -                # the last one again, with the same arguments
 j --json           # list what can run: [{id, key, runner, dir, name, doc, parameters}]
 ```
 
-It reads a `justfile`, a `Makefile` (a `## doc` comment above a target or after it documents it), the scripts of a `package.json` (run through the package manager its `packageManager` field or lockfile names), `composer.json` scripts, `deno.json` tasks, a `Taskfile`, mise tasks and a `pyproject.toml` (poe tasks and `[project.scripts]`). The folder's own manifests are looked up the parents as far as the repository root; child folders and workspace packages only count the files they hold, their entries being named `api/test` and run with `env -C api`.
+It reads a `justfile`, a `Makefile` (a `## doc` comment above a target or after it documents it), the scripts of a `package.json` (run through the package manager its `packageManager` field or lockfile names), `composer.json` scripts, `deno.json` tasks, a `Taskfile`, mise tasks, a `pyproject.toml` (poe tasks and `[project.scripts]`) and Symfony `bin/console` (`j sf [command]` / `j sf:<command>`). The folder's own manifests are looked up the parents as far as the repository root; child folders and workspace packages only count the files they hold, their entries being named `api/test` and run with `env -C api`.
 
 A name several entries share opens the picker on those alone, unless it comes qualified by its runner (`just:check`, `bun:api/test`). A required parameter of a recipe not given after the name is asked for. Without a terminal, `j` lists what can run instead.
 

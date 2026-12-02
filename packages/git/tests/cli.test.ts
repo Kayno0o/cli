@@ -4,9 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { version } from '../package.json'
 
-const GST = new URL('../src/gst.ts', import.meta.url).pathname
-const GC = new URL('../src/gc.ts', import.meta.url).pathname
-const GB = new URL('../src/gb.ts', import.meta.url).pathname
+const G = new URL('../src/g.ts', import.meta.url).pathname
 // The user's global hooks and settings stay out of the test repositories.
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
 
@@ -19,9 +17,9 @@ function run(argv: string[], env: Record<string, string> = {}) {
 }
 
 const git = (...args: string[]) => run(['git', ...args]).out.trim()
-const gst = (...args: string[]) => run([process.execPath, GST, ...args])
-const gc = (...args: string[]) => run([process.execPath, GC, ...args])
-const gb = (...args: string[]) => run([process.execPath, GB, ...args])
+const gst = (...args: string[]) => run([process.execPath, G, 'st', ...args])
+const gc = (...args: string[]) => run([process.execPath, G, 'c', ...args])
+const gb = (...args: string[]) => run([process.execPath, G, 'b', ...args])
 
 function file(name: string, text = `${name}\n`): void {
   writeFileSync(join(dir, name), text)
@@ -38,10 +36,22 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-describe('gst', () => {
+describe('g st', () => {
   test('prints its version and its help', () => {
-    expect(gst('--version').out.trim()).toBe(version)
-    expect(gst('--help').out).toContain('gst [-n N]')
+    expect(run([process.execPath, G, '--version']).out.trim()).toBe(version)
+    expect(gst('--help').out).toContain('g st [-n N]')
+  })
+
+  test('prints optional shell aliases for fish, bash and zsh', () => {
+    const fish = run([process.execPath, G, 'aliases', 'fish'])
+    const bash = run([process.execPath, G, 'aliases', 'bash'])
+
+    expect(fish.code).toBe(0)
+    expect(fish.out).toContain('alias gst \'g st\'')
+    expect(fish.out).toContain('alias base \'g base\'')
+    expect(bash.code).toBe(0)
+    expect(bash.out).toContain('alias gst=\'g st\'')
+    expect(bash.out).toContain('alias gc=\'g c\'')
   })
 
   test('a repository without commits', () => {
@@ -134,7 +144,7 @@ describe('gst', () => {
 
   test('outside a repository it says so', () => {
     rmSync(join(dir, '.git'), { recursive: true })
-    const result = run([process.execPath, GST], { GIT_CEILING_DIRECTORIES: dirname(realpathSync(dir)) })
+    const result = run([process.execPath, G, 'st'], { GIT_CEILING_DIRECTORIES: dirname(realpathSync(dir)) })
 
     expect(result.code).toBe(2)
     expect(result.err).toContain('not a git repository')
@@ -328,7 +338,7 @@ describe('gc', () => {
     git('add', 'sub/old.ts')
     git('commit', '-q', '-m', 'chore: old')
     git('mv', 'sub/old.ts', 'sub/new.ts')
-    const fromSub = Bun.spawnSync([process.execPath, GC, 'refactor: rename', '--', 'new.ts'], { cwd: join(dir, 'sub'), env: ENV, stdout: 'pipe', stderr: 'pipe' })
+    const fromSub = Bun.spawnSync([process.execPath, G, 'c', 'refactor: rename', '--', 'new.ts'], { cwd: join(dir, 'sub'), env: ENV, stdout: 'pipe', stderr: 'pipe' })
 
     expect(fromSub.exitCode).toBe(0)
     expect(fromSub.stdout.toString()).toContain('also committed old.ts')
@@ -367,7 +377,7 @@ describe('gc', () => {
     file('a.ts')
 
     // a ceiling at the temp folder's parent keeps any repository above it from answering, wherever the runner keeps one
-    const result = run([process.execPath, GC, 'fix: a', '--', 'a.ts'], { GIT_CEILING_DIRECTORIES: dirname(realpathSync(dir)) })
+    const result = run([process.execPath, G, 'c', 'fix: a', '--', 'a.ts'], { GIT_CEILING_DIRECTORIES: dirname(realpathSync(dir)) })
 
     expect({ code: result.code, err: result.err }).toMatchObject({ code: 2 })
   })

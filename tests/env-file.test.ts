@@ -6,8 +6,8 @@ import { shellShebang } from '../scripts/shell-shebang'
 
 const ROOT = new URL('..', import.meta.url).pathname
 const SHEBANG = /^#!\/usr\/bin\/env -S bun(?: --no-env-file)? --config=\/dev\/null$/
-// These two read their own settings from the cwd's .env, so Bun keeps loading it for them.
-const READS_DOT_ENV = new Set(['db', 'changelog'])
+// db reads its own settings from the cwd's .env, so Bun keeps loading it for it.
+const READS_DOT_ENV = new Set(['db'])
 
 const entries = readdirSync(`${ROOT}packages`).flatMap(dir =>
   readdirSync(`${ROOT}packages/${dir}/src`, { recursive: true, encoding: 'utf8' })

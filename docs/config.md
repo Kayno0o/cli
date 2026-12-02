@@ -6,16 +6,17 @@ Every file below is optional, nothing is assumed without it. User config lives i
 
 | Section / key | Read by | Keys |
 |---|---|---|
-| Top-level (`config.jsonc` / `config.json`) | `changelog`, `doctor`, `gcl`, `dl`, `pkg`, `ws`, `src` | `workspace`: folder holding repositories (`cli config init` / `doctor --install` writes it); `forge`: host (`git.example.org`) or URL; `forgeSsh`: forge SSH address (`git@host`, `ssh://git@host:port`); `ignore`: extra folder names skipped during repo scans |
+| Top-level (`config.jsonc` / `config.json`) | `ft`, `cli`, `g`, `dl`, `pkg`, `ws`, `src` | `workspace`: folder holding repositories (`cli config init` writes it); `forge`: host (`git.example.org`) or URL; `forgeSsh`: forge SSH address (`git@host`, `ssh://git@host:port`); `ignore`: extra folder names skipped during repo scans |
 | `theme` (or legacy `theme.json`) | every bin | `preset`, `colors`, `glyphs`, `accents`, `gradient`, `bins`: see [Theme](#theme) |
-| `ft` (or legacy `ft.json`, `~/.config/ft/config.json`) | `ft` | `remoteHost`: ssh host `ft remote` switches alias origins to; `concurrency`: max concurrent forge API calls |
+| `ft` (or legacy `ft.json`, `~/.config/ft/config.json`) | `ft` | `remoteHost`: ssh host; `concurrency`: max concurrent forge API calls |
 | `db` (or legacy `db.json`, `~/.config/db/config.json`) | `db` | `allowedHosts`: non-local hosts `db` may connect to |
-| `doctor` (or legacy `doctor.json`) | `doctor` | `forgeHosts`: extra hosts accepted for the tea login check; `concurrency`: registry check concurrency |
+| `cli` (or legacy `doctor` / `doctor.json`) | `cli` | `forgeHosts`: extra hosts accepted for the forge login check; `concurrency`: registry check concurrency |
 | `pkg` (or legacy `pkg.json`, `.pkgrc.json`) | `pkg` | `licenses`, `blockSeverity`, `minAge`, `concurrency`, `trusted` |
 | `repos` (or legacy `repos.json`) | `ws repos` | `skip`: repository names left out; `concurrency`: repo scan concurrency |
 | `audit` (or legacy `audit.json`) | `ws audit` | `concurrency`: concurrent repo audits |
 | `out` (or legacy `out.json`) | `out` | `lines`, `head`, `tail`, `width`: output folding thresholds |
-| `dlog` (or legacy `dlog.json`) | `dlog` | `tail`, `width`: log tail window and line width |
+| `dlog` (or legacy `dlog.json`) | `dc health` | `tail`, `width`: log tail window and line width |
+| `sf` (or legacy `sf.json`) | `j sf` | `service`: PHP compose service override for Symfony `bin/console` |
 | `wait` (or legacy `wait.json`) | `waitfor` | `tail`, `around`, `portTimeoutMs`: waitfor output and probe tuning |
 | `hotspots` (or legacy `hotspots.json`) | `src hotspots` | `bulk`, `limit`, `months`: churn and complexity tuning |
 | `guard` (or `.kaynooo/guard.json`) | `guard` | rule toggles, extra protected paths, and allowlists |
@@ -30,7 +31,7 @@ Every file below is optional, nothing is assumed without it. User config lives i
 | `.pkgrc.json` | `pkg` | project `licenses`, `blockSeverity`, `minAge`, `concurrency`, `trusted` |
 | `~/.local/state/kaynooo-cli/pkg-excluded.json` | `pkg bump` | folders unchecked in the bump checklist (mutable UI state; falls back to legacy `~/.config/kaynooo-cli/pkg-excluded.json`) |
 | `.npmrc`, `bunfig.toml` | `pkg` | registry and token per scope, read as `bun` reads them |
-| `changelog.config.{ts,mts,js,mjs,json}`, `package.json#changelog` | `changelog` | release notes groups, Discord webhook, `baseUrl`, `provider` |
+| `changelog.config.{ts,mts,js,mjs,json}`, `package.json#changelog` | `ft release` | release notes groups, Discord webhook, `baseUrl`, `provider` |
 
 ## Theme
 
@@ -65,20 +66,20 @@ A colour is an ANSI name or style (`cyan`, `redBright`, `bold blue`), a 256-colo
 | `KIT_MODE` | every bin | `terminal`, `ci`, `agent` or `pipe`, forcing how the output is shaped; `CLAUDECODE`, `AI_AGENT`, `CODEX_SANDBOX`, `CODEX_CI`, `CURSOR_AGENT`, `OPENCODE`, `GEMINI_CLI` and `ANTIGRAVITY_AGENT` select `agent` |
 | `KIT_THEME` | every bin | a preset name, or the theme file to use instead of the others |
 | `KIT_HELP` | every bin | `json` makes `--help` print a machine-readable description |
-| `KAYNOOO_WORKSPACE` | `doctor`, `pkg`, `ws repos`, `ws sweep` | the folder holding the repositories, over `config.json` |
+| `KAYNOOO_WORKSPACE` | `cli`, `pkg`, `ws repos`, `ws sweep` | the folder holding the repositories, over `config.json` |
 | `KAYNOOO_CLI_NO_USAGE` | every bin | anything but `0` or empty stops the run being recorded in `usage.jsonl` |
 | `BROWSER` | `--open` | the command opening a URL, else the platform's opener |
 | `EDITOR`, `VISUAL` | prompts | the editor a prompt that asks for a text opens |
 | `CI` | every bin | selects the `ci` output mode, like a pipeline's log |
 | `XDG_CONFIG_HOME` | every bin | where `kaynooo-cli/` config files are read from |
-| `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` | `doctor`, `out`, `check`, the usage log | where completions, saved logs, state and run logs live |
-| `BUN_INSTALL` | `doctor` | where Bun's global packages are looked for |
+| `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` | `cli`, `out`, `check`, the usage log | where completions, saved logs, state and run logs live |
+| `BUN_INSTALL` | `cli` | where Bun's global packages are looked for |
 | `SLOT_DIR` | `slot` | where the slot locks are kept |
 | `PAGE_CHROMIUM`, `PLAYWRIGHT_BROWSERS_PATH` | `page` | the Chrome or Chromium binary to drive, else the folder of Playwright's downloaded builds (`~/.cache/ms-playwright`) |
-| `COMPOSE_FILE`, `COMPOSE_PATH_SEPARATOR` | `check`, `docker`, `env`, `stack` | the compose files, as `docker compose` reads them |
+| `COMPOSE_FILE`, `COMPOSE_PATH_SEPARATOR` | `check`, `dc`, `ev` | the compose files, as `docker compose` reads them |
 | `POSTGRES_*`, `MYSQL_*`, `MARIADB_*` | `db` | the credentials of a database service, read from its compose environment, `*_FILE` variants included |
-| `GITHUB_TOKEN` | `changelog` | the forge's token when `--token` is not given; on GitHub, `gh auth token` comes after it |
-| `DISCORD_WEBHOOK` | `changelog` | the webhook the release is posted to when `--discord-webhook` is not given |
+| `GITHUB_TOKEN` | `ft` | the forge's token when `--token` is not given; on GitHub, `gh auth token` comes after it |
+| `DISCORD_WEBHOOK` | `ft` | the webhook the release is posted to when `--discord-webhook` is not given |
 | `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR` | `ft`, `waitfor` | where Claude Code keeps its sessions, and the temporary folder a background task writes to |
 
 `cli config` shows which of these files this host has, and the main variables set. `<bin> <command> --help` lists each bin's flags, `bun run docs` regenerates [bins.md](bins.md).

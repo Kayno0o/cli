@@ -1,16 +1,14 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
-
 import type { ExitRow } from '@kaynooo/cli-kit'
 import process from 'node:process'
-import { badUsage, fail, isHumanTerminal, jsonOption, paint, parse, printJson, role, runMain, table } from '@kaynooo/cli-kit'
+import { badUsage, fail, isHumanTerminal, jsonOption, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
 import { git } from './git'
 import { toplevelOf } from './repos'
 
-const USAGE = `gd [path]...: what changed in the tracked files, per file with its added and removed lines, then the patch of the paths given
-gd --commit <ref> [path]...: inspects one commit's metadata, file stats, or patch
+const USAGE = `g d [path]...: what changed in the tracked files, per file with its added and removed lines, then the patch of the paths given
+g d --commit <ref> [path]...: inspects one commit's metadata, file stats, or patch
 
-With no path it lists the files, staged apart from unstaged; with paths (or --patch) it prints the patch of those files instead, in the colours of view when it is installed and the output is a terminal. Untracked files are gst's.
---ref compares the working tree to a commit, branch or tag instead (gd --ref main), and --ref a..b compares two commits.`
+With no path it lists the files, staged apart from unstaged; with paths (or --patch) it prints the patch of those files instead, in the colours of view when it is installed and the output is a terminal. Untracked files are g st's.
+--ref compares the working tree to a commit, branch or tag instead (g d --ref main), and --ref a..b compares two commits.`
 
 const EXITS: ExitRow[] = [[0, 'it printed the changes, or there were none'], [1, 'git refused, a ref it does not know for one'], [2, 'outside a git repository or a usage error']]
 
@@ -135,12 +133,12 @@ function sections(values: { staged?: boolean | undefined, ref?: string | undefin
   return [{ title: 'staged', args: ['--cached'] }, { title: 'unstaged', args: [] }]
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function gd(argv: string[]): Promise<number> {
   const { values, positionals } = parse(argv, USAGE, OPTIONS, {
     positionals: ['[path]...'],
     exits: EXITS,
     replaces: 'git diff --stat, git diff --cached --stat, git show and git diff <path>',
-    examples: ['gd', ['gd src/a.ts', 'the patch of one file'], ['gd --commit HEAD -p', 'inspect a commit with its patch'], ['gd --staged -p', 'the patch of everything staged'], ['gd --ref main', 'the working tree against main']],
+    examples: ['g d', ['g d src/a.ts', 'the patch of one file'], ['g d --commit HEAD -p', 'inspect a commit with its patch'], ['g d --staged -p', 'the patch of everything staged'], ['g d --ref main', 'the working tree against main']],
   })
 
   if (values.ref?.startsWith('-') === true)
@@ -203,5 +201,3 @@ async function main(argv: string[]): Promise<number> {
 
   return 0
 }
-
-process.exitCode = await runMain({ name: 'gd', run: main })

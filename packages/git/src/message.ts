@@ -24,8 +24,8 @@ export const BULLETS = `The body names what changed in a line or two, never a bu
 export const TOO_LONG = `The body holds at most two lines besides the ticket lines; what goes beyond belongs in the reply. ${RULE}`
 export const WRAPPED = `A body sentence stays on one line however long it runs: never hard-wrap it. ${RULE}`
 
-// Where a refused `git commit` is pointed, gc building the message from its parts.
-export const USE_GC = 'Commit with `gc`, which stages exactly the paths given once the message keeps the rule: `gc \'fix(api): retry a timed-out fetch\' -m \'A 502 is retried once before failing.\' --ticket \'#12 - [UC3] Retry failed fetches\' -- src/api.ts`.'
+// Where a refused `git commit` is pointed, `g c` building the message from its parts.
+export const USE_GC = 'Commit with `g c`, which stages exactly the paths given once the message keeps the rule: `g c \'fix(api): retry a timed-out fetch\' -m \'A 502 is retried once before failing.\' --ticket \'#12 - [UC3] Retry failed fetches\' -- src/api.ts`.'
 
 function isDescription(line: string | undefined): boolean {
   return line !== undefined && line !== '' && !TICKET.test(line)

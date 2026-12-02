@@ -3,8 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-const GST = new URL('../src/gst.ts', import.meta.url).pathname
-const GP = new URL('../src/gp.ts', import.meta.url).pathname
+const G = new URL('../src/g.ts', import.meta.url).pathname
 // The user's global hooks and settings stay out of the test repositories; commits get a fixed author.
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com', NO_COLOR: '1' }
 
@@ -21,8 +20,8 @@ function run(argv: string[], cwd = root) {
 }
 
 const git = (cwd: string, ...args: string[]) => run(['git', ...args], cwd).out.trim()
-const gst = (...args: string[]) => run([process.execPath, GST, ...args])
-const gp = (...args: string[]) => run([process.execPath, GP, ...args])
+const gst = (...args: string[]) => run([process.execPath, G, 'st', ...args])
+const gp = (...args: string[]) => run([process.execPath, G, 'p', ...args])
 
 // A repository with one commit, at `dir` under the root.
 function repo(dir: string): string {
@@ -54,14 +53,6 @@ function remote(path: string, name: string, track = true): string {
   return bare
 }
 
-interface Listed {
-  path: string
-  branch: string
-  ahead: number | null
-  upstream: string | null
-  untracked: string[]
-}
-
 beforeEach(() => {
   top = realpathSync(mkdtempSync(join(tmpdir(), 'cli-git-repos-')))
   root = join(top, 'project')
@@ -80,72 +71,37 @@ afterEach(() => {
   rmSync(top, { recursive: true, force: true })
 })
 
-describe('gst --repos', () => {
-  test('lists the repository and the ones nested in it, past dependencies and hidden folders', () => {
-    remote(root, 'project')
-    commit(root, 'second')
+describe('g st dir handling', () => {
+  test('a single dir shows that repository as if run from there, and several dirs are refused', () => {
     writeFileSync(join(root, 'app', 'new.txt'), 'x')
 
-    const { code, out } = gst('--repos')
-
-    expect(code).toBe(0)
-    expect(out.trimEnd().split('\n').map(line => line.split(COLUMNS))).toEqual([
-      ['.', 'main', '1 ahead', 'clean'],
-      ['app', 'main', 'no upstream', '1 untracked'],
-      ['tools/lib', 'main', 'no upstream', 'clean'],
-    ])
-  })
-
-  test('--json gives each repository its path and the status gst prints for one', () => {
-    const listed = JSON.parse(gst('--repos', '--json').out) as Listed[]
-
-    expect(listed.map(one => one.path)).toEqual(['.', 'app', 'tools/lib'])
-    expect(listed[0]).toMatchObject({ branch: 'main', upstream: null, ahead: null, untracked: [] })
-    expect(listed[0]).not.toHaveProperty('commits')
-  })
-
-  test('walks below the dirs given, paths staying relative to the current directory', () => {
-    expect(JSON.parse(gst('--repos', 'tools', '--json').out)).toMatchObject([{ path: 'tools/lib' }])
-    expect(gst('--repos', 'nowhere').code).toBe(2)
-  })
-
-  test('a single dir without --repos shows that repository as if run from there, several need --repos, and no -n goes with --repos', () => {
-    writeFileSync(join(root, 'app', 'new.txt'), 'x')
-
-    expect(gst('app').out).toBe(run([process.execPath, GST], join(root, 'app')).out)
+    expect(gst('app').out).toBe(run([process.execPath, G, 'st'], join(root, 'app')).out)
     expect(gst('app').out).toContain('untracked:\n  new.txt')
     expect(gst('nowhere').code).toBe(2)
     expect(gst('app', 'tools/lib').code).toBe(2)
-    expect(gst('--repos', '-n', '2').err).toContain('--repos cannot be used with --limit')
   })
 })
 
-describe('gp', () => {
-  test('pushes a branch ahead, and one with no upstream with -u to origin', () => {
+describe('g p', () => {
+  test('pushes the current repository alone, skipping it when nothing is ahead, or explicit dirs', () => {
     const bare = remote(root, 'project')
     const app = remote(join(root, 'app'), 'app', false)
 
+    expect(gp().out.trim().split(COLUMNS)).toEqual(['.', 'nothing to push'])
+    expect(JSON.parse(gp('app', '--json').out)).toEqual([{ path: 'app', branch: 'main', remote: 'origin/main', commits: 1, outcome: 'pushed' }])
+
     commit(root, 'second')
 
-    const { code, out } = gp('--repos')
+    const { code, out } = gp('.', 'tools/lib')
 
     expect(code).toBe(0)
     expect(out.trimEnd().split('\n').map(line => line.split(COLUMNS))).toEqual([
       ['.', 'ok: pushed main -> origin/main, 1 commit'],
-      ['app', 'ok: pushed main -> origin/main, 1 commit'],
       ['tools/lib', 'no upstream, and no origin remote to push to'],
     ])
     expect(git(top, '--git-dir', bare, 'log', '-1', '--format=%s', 'main')).toBe('second')
     expect(git(top, '--git-dir', app, 'log', '-1', '--format=%s', 'main')).toBe('first')
     expect(git(join(root, 'app'), 'rev-parse', '--abbrev-ref', 'main@{upstream}')).toBe('origin/main')
-  })
-
-  test('without --repos pushes the current repository alone, skipping it when nothing is ahead', () => {
-    remote(root, 'project')
-    remote(join(root, 'app'), 'app', false)
-
-    expect(gp().out.trim().split(COLUMNS)).toEqual(['.', 'nothing to push'])
-    expect(JSON.parse(gp('app', '--json').out)).toEqual([{ path: 'app', branch: 'main', remote: 'origin/main', commits: 1, outcome: 'pushed' }])
   })
 
   test('--dry-run says what would go out and pushes nothing', () => {
@@ -231,6 +187,6 @@ describe('gp', () => {
   })
 
   test('outside a repository it is a usage error', () => {
-    expect(run([process.execPath, GP], top).code).toBe(2)
+    expect(run([process.execPath, G, 'p'], top).code).toBe(2)
   })
 })

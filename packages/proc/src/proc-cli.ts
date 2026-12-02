@@ -12,7 +12,7 @@ process.exitCode = await runCli({
   about: 'inspect, search, tree, rank and safely clean processes and listening ports from /proc',
   replaces: 'cat /proc/<pid>/..., ps aux | grep, pstree, ss -ltnp, lsof -i and pkill -f one-liners',
   examples: ['proc pid 1234', 'proc ports', 'proc ls vite', 'proc tree', 'proc top', ['proc cleanup', 'leftover or heavy dev processes, dry-run first']],
-  aliases: { find: 'ls', procs: 'cleanup' },
+  aliases: { find: 'ls', list: 'ls', procs: 'cleanup' },
   commands: {
     pid: { summary: 'inspect one process: executable, parents, children, container, memory, limits and ports', run: pid },
     ports: { summary: 'listening ports with owner/container and safe --kill (--docker for containers)', run: ports },

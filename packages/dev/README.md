@@ -22,6 +22,7 @@ bun add -g @kaynooo/cli-dev
 | `dev regex <pattern> [text] [-f\|--flags <flags>]` | tests a JavaScript regex (or `/pattern/flags` literal) against an argument or stdin, printing match ranges and numbered/named capture groups |
 | `dev cron <expression> [-n <count>] [--zone <iana>]` | explains a 5-field cron schedule (or `@macro`) and lists its upcoming run times |
 | `dev convert <from> <to> [file] [--compact]` | converts structured data between `json` (with JSONC comments), `yaml`/`yml` and `toml` |
+| `dev explain [--run-help] <command line>` | explains a shell command line (alias: `dev gloss`), matching each flag against its man page (or `--help` with `--run-help`) |
 
 `--json` prints the structured result of every command. `jwt`, `ts` and `cron` take `--zone <IANA zone>` for the local dates instead of the host's.
 

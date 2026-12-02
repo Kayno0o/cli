@@ -14,6 +14,7 @@ import { cidrContains, parseCidr, parseIp } from './cidr'
 import { CONVERT_FORMATS, formatStructured, normalizeFormat, parseStructured } from './convert'
 import { evaluateCron } from './cron'
 import { decodeValue, encodeValue, ENCODINGS } from './encode'
+import { explain } from './explain/command'
 import { ALGORITHMS, hashHex, hashStream } from './hash'
 import { computeHmac, HMAC_ALGORITHMS, HMAC_ENCODINGS, verifyHmac } from './hmac'
 import { hexId, monotonic, nextUlid, nextUuidV7, ulid, uuidV4, uuidV7 } from './ids'
@@ -815,9 +816,9 @@ export async function regex(args: string[]): Promise<number> {
 if (import.meta.main) {
   process.exitCode = await runCli({
     name: 'dev',
-    about: 'small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, URLs, file hashes, HMACs, X.509 certs, CIDRs, regexes, cron schedules and JSON/YAML/TOML conversion',
-    replaces: 'openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, openssl x509, ipcalc, regex101, crontab.guru, yq and one-off scripts for each',
-    examples: ['dev password', ['dev jwt <token>', 'header, payload and expiry'], ['dev ts 1700000000', 'an epoch as dates'], ['dev id v7', 'time-ordered UUID'], ['dev enc b64url hello', 'URL-safe base64'], ['dev hmac sha256 secret "hello"', 'HMAC-SHA256 digest'], ['dev cert fullchain.pem', 'inspect a PEM certificate'], ['dev cidr 192.168.1.42/24', 'subnet details'], ['dev regex "/\\d+/g" "a1 b22"', 'test a regex'], ['dev cron "*/5 * * * *"', 'explain a cron schedule'], ['dev convert yaml json config.yml', 'convert YAML to JSON']],
+    about: 'small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, URLs, file hashes, HMACs, X.509 certs, CIDRs, regexes, cron schedules, JSON/YAML/TOML conversion and shell command explanations',
+    replaces: 'openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, openssl x509, ipcalc, regex101, crontab.guru, yq, explainshell and one-off scripts for each',
+    examples: ['dev password', ['dev jwt <token>', 'header, payload and expiry'], ['dev ts 1700000000', 'an epoch as dates'], ['dev id v7', 'time-ordered UUID'], ['dev enc b64url hello', 'URL-safe base64'], ['dev hmac sha256 secret "hello"', 'HMAC-SHA256 digest'], ['dev cert fullchain.pem', 'inspect a PEM certificate'], ['dev cidr 192.168.1.42/24', 'subnet details'], ['dev regex "/\\d+/g" "a1 b22"', 'test a regex'], ['dev cron "*/5 * * * *"', 'explain a cron schedule'], ['dev convert yaml json config.yml', 'convert YAML to JSON'], ['dev explain tar -xzvf a.tgz -C /tmp', 'explain a shell command line']],
     commands: {
       password: { summary: 'a random password, or its bcrypt hash', run: password },
       jwt: { summary: 'decode a JWT without verifying it, expiry shown as dates', run: jwt },
@@ -833,6 +834,8 @@ if (import.meta.main) {
       regex: { summary: 'test a regex and show match ranges and capture groups', run: regex },
       cron: { summary: 'explain a cron expression and list its next run times', run: async args => Promise.resolve(cron(args)) },
       convert: { summary: 'convert between json, yaml and toml', run: convertCommand },
+      explain: { summary: 'explain a shell command line, each option matched to its man page', run: explain },
     },
+    aliases: { gloss: 'explain' },
   })
 }

@@ -11,7 +11,7 @@ interface PackageManifest {
 
 const ROOT = new URL('..', import.meta.url).pathname
 const PACKAGES = join(ROOT, 'packages')
-const DOCTOR_OUT = join(PACKAGES, 'doctor', 'src', 'generated-catalog.ts')
+const DOCTOR_OUT = join(PACKAGES, 'hub', 'src', 'generated-catalog.ts')
 const GUARD_OUT = join(PACKAGES, 'guard', 'src', 'bins.ts')
 
 const dirs = readdirSync(PACKAGES, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).toSorted()

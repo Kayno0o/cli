@@ -18,8 +18,8 @@ describe('every bin answers __complete', () => {
 describe('dynamic candidates', () => {
   const sourceOf = (name: string) => bins.find(each => each.bin === name)!.source
 
-  test('gb, gm and gp -b offer branches of the repository', () => {
-    for (const [bin, args] of [['gb', ['']], ['gm', ['']], ['gp', ['-b', '']]] as const) {
+  test('g b, g m and g p -b offer branches of the repository', () => {
+    for (const [bin, args] of [['g', ['b', '']], ['g', ['m', '']], ['g', ['p', '-b', '']]] as const) {
       const result = Bun.spawnSync([process.execPath, sourceOf(bin), '__complete', ...args], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
 
       expect(result.exitCode).toBe(0)
