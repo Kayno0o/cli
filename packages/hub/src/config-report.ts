@@ -20,22 +20,28 @@ export interface ConfigReport {
   sources: ConfigSource[]
 }
 
-// Legacy per-bin files still supported as fallbacks when not defined as sections in config.json(c).
+// Per-bin user config files supported as fallbacks when not defined as sections in config.json(c).
 const USER_FILES: [string, string[][]][] = [
   ['theme', []],
-  ['doctor', []],
+  ['cli', []],
   ['ft', [['ft', 'config.json']]],
   ['db', [['db', 'config.json']]],
-  ['pkg', []],
-  ['repos', []],
+  ['pkg', [['pkg', 'config.json']]],
+  ['ws', []],
   ['out', []],
-  ['dlog', []],
+  ['dc', []],
+  ['g', []],
+  ['check', []],
   ['sf', []],
-  ['wait', []],
-  ['hotspots', []],
-  ['audit', []],
-  ['guard', []],
+  ['waitfor', []],
   ['slot', []],
+  ['src', []],
+  ['guard', []],
+  ['wt', []],
+  ['proc', []],
+  ['probe', []],
+  ['arc', []],
+  ['dev', []],
 ]
 const PROJECT_FILES = [join('.kaynooo', 'theme.json'), join('.kaynooo', 'guard.json'), '.pkgrc.json']
 const ENV = [

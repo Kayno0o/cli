@@ -2,7 +2,7 @@
   "name": "@kaynooo/cli-pkg",
   "type": "module",
   "version": "0.21.0",
-  "description": "pkg: check an npm package before it is added, for a guessed name, a version under two weeks old and install scripts.",
+  "description": "pkg: checks, adds, audits, updates and bumps packages safely across bun, pnpm, yarn, npm, composer, cargo and uv.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
   "homepage": "https://github.com/Kayno0o/cli/tree/main/packages/pkg#readme",

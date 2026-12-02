@@ -1,6 +1,7 @@
 import type { Labels, Stack } from './stack'
 import process from 'node:process'
 import { isInteractive, paint, problem, writeErr } from '@kaynooo/cli-kit'
+import { heightFor, pick } from '@kaynooo/cli-kit/picker'
 import { nearestStack, recordedNearby, stackAt, stackOf } from './stack'
 
 // The words a compose command starts with, which never name a stack, so the containers are not listed to check.
@@ -35,17 +36,17 @@ export async function target(args: string[]): Promise<Target> {
   return { kind: 'stack', stack: stackAt('.'), args, announce: false }
 }
 
-// The project picked with `pick` when it is installed, which draws on stderr and prints the choice.
+// Prompts for one of the discovered stacks in-process when attached to an interactive terminal.
 async function choose(recorded: Labels[]): Promise<Labels | undefined> {
-  const picker = Bun.which('pick')
-
-  if (picker === null || !isInteractive())
+  if (!isInteractive())
     return undefined
 
-  const proc = Bun.spawn([picker, '--prompt', 'dc> '], { stdin: new Blob([recorded.map(stack => stack.project).join('\n')]), stdout: 'pipe', stderr: 'inherit' })
-  const picked = (await new Response(proc.stdout).text()).trim()
+  const picked = await pick(
+    recorded.map(stack => ({ hidden: [stack.project], cells: [stack.project] })),
+    { prompt: 'dc> ', height: heightFor(recorded.length) },
+  )
 
-  return recorded.find(stack => stack.project === picked)
+  return picked === undefined ? undefined : recorded.find(stack => stack.project === picked.hidden[0])
 }
 
 async function run(stack: Stack, args: string[], announce: boolean): Promise<number> {

@@ -74,7 +74,7 @@ export async function getGitDiff(from: string | undefined, to = 'HEAD', firstPar
   const range = `${from !== undefined && from !== '' ? `${from}..` : ''}${to}`
   const pretty = '%x1e%s%x00%h%x00%an%x00%ae%x00%b'
   const flags = firstParent ? ['--first-parent'] : []
-  const output = await $`git --no-pager log ${range} ${flags} --pretty=${pretty}`.quiet().text()
+  const output = await $`git --no-pager log ${flags} --pretty=${pretty} --end-of-options ${range} --`.quiet().text()
 
   return output
     .split('\x1E')

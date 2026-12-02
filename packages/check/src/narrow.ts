@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
+import { shellQuote } from '@kaynooo/cli-kit/shell'
 import { $ } from 'bun'
 import { read } from './steps'
 
@@ -183,7 +184,7 @@ export async function narrow(step: { name: string, command: string, source: stri
 
     // If the underlying script ended with `.`, invoke the unwrapped command directly on the changed files so `.` isn't also linted.
     const endsWithDot = TRAILING_DOT.test(script)
-    const narrowedCmd = endsWithDot ? `${stripTrailingDot(script)} ${files.map(quote).join(' ')}` : `${step.command} -- ${files.map(quote).join(' ')}`
+    const narrowedCmd = endsWithDot ? `${stripTrailingDot(script)} ${files.map(shellQuote).join(' ')}` : `${step.command} -- ${files.map(shellQuote).join(' ')}`
 
     return { command: narrowedCmd, note: `${files.length} changed file${files.length === 1 ? '' : 's'}` }
   }
@@ -197,7 +198,7 @@ export async function narrow(step: { name: string, command: string, source: stri
 
     const baseCmd = stripTrailingDot(effective)
 
-    return { command: `${baseCmd} ${files.map(quote).join(' ')}`, note: `${files.length} changed file${files.length === 1 ? '' : 's'}` }
+    return { command: `${baseCmd} ${files.map(shellQuote).join(' ')}`, note: `${files.length} changed file${files.length === 1 ? '' : 's'}` }
   }
 
   // Vitest supports `--related <files>` directly!
@@ -207,7 +208,7 @@ export async function narrow(step: { name: string, command: string, source: stri
     if (files.length === 0)
       return full('no JS/TS file changed')
 
-    return { command: `${step.command} -- --related ${files.map(quote).join(' ')}`, note: `${files.length} related file${files.length === 1 ? '' : 's'}` }
+    return { command: `${step.command} -- --related ${files.map(shellQuote).join(' ')}`, note: `${files.length} related file${files.length === 1 ? '' : 's'}` }
   }
 
   // Bun test with sibling + 1-hop reverse-import test selection.
@@ -217,7 +218,7 @@ export async function narrow(step: { name: string, command: string, source: stri
     if (tests.length === 0)
       return full('no test sits next to the changed files')
 
-    return { command: `${step.command} -- ${tests.map(test => quote(`./${test}`)).join(' ')}`, note: `${tests.length} test file${tests.length === 1 ? '' : 's'}` }
+    return { command: `${step.command} -- ${tests.map(test => shellQuote(`./${test}`)).join(' ')}`, note: `${tests.length} test file${tests.length === 1 ? '' : 's'}` }
   }
 
   // Pytest narrowing to changed or sibling Python test files.
@@ -237,7 +238,7 @@ export async function narrow(step: { name: string, command: string, source: stri
     if (tests.size === 0)
       return full('no test sits next to the changed files')
 
-    return { command: `${stripTrailingDot(effective)} ${[...tests].map(quote).join(' ')}`, note: `${tests.size} test file${tests.size === 1 ? '' : 's'}` }
+    return { command: `${stripTrailingDot(effective)} ${[...tests].map(shellQuote).join(' ')}`, note: `${tests.size} test file${tests.size === 1 ? '' : 's'}` }
   }
 
   // Go test narrowing from `go test ./...` to changed Go package directories.
@@ -251,14 +252,10 @@ export async function narrow(step: { name: string, command: string, source: stri
     if (pkgs.length === 0)
       return { command: 'true', note: 'no Go files changed' }
 
-    return { command: `go test ${pkgs.map(quote).join(' ')}`, note: `${pkgs.length} Go package${pkgs.length === 1 ? '' : 's'}` }
+    return { command: `go test ${pkgs.map(shellQuote).join(' ')}`, note: `${pkgs.length} Go package${pkgs.length === 1 ? '' : 's'}` }
   }
 
   return full(`${step.name} cannot be narrowed`)
-}
-
-function quote(path: string): string {
-  return `'${path.replaceAll('\'', '\'\\\'\'')}'`
 }
 
 async function scriptText(dir: string, name: string): Promise<string | undefined> {

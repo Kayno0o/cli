@@ -65,6 +65,12 @@ export function releaseUrl(options: ResolvedChangelogOptions) {
     : `https://${options.baseUrl}/${options.releaseRepo}/releases/tag/${encodeURIComponent(options.to)}`
 }
 
+export function newReleaseUrl(options: ResolvedChangelogOptions) {
+  return options.provider === 'gitlab'
+    ? `https://${options.baseUrl}/${options.releaseRepo}/-/releases/new?tag_name=${encodeURIComponent(options.to)}`
+    : `https://${options.baseUrl}/${options.releaseRepo}/releases/new?tag=${encodeURIComponent(options.to)}`
+}
+
 export function userUrl(login: string, options: ResolvedChangelogOptions) {
   return `https://${options.baseUrl}/${login}`
 }
@@ -84,7 +90,8 @@ function capitalized(description: string): string {
 // One commit as `description · hash · issues`; Discord has no hover card on issue links, so it asks for their titles inline.
 export function formatLine(commit: Commit, options: ResolvedChangelogOptions, prefix = '', issueTitles = false) {
   const description = options.capitalize ? capitalized(commit.description) : commit.description
-  const hash = `[\`${commit.shortHash.slice(0, 7)}\`](${repoUrl(options)}/commit/${commit.shortHash})`
+  const commitSegment = options.provider === 'gitlab' ? '/-/commit/' : '/commit/'
+  const hash = `[\`${commit.shortHash.slice(0, 7)}\`](${repoUrl(options)}${commitSegment}${commit.shortHash})`
   const issues = commit.references
     .filter(ref => ref.type !== 'hash')
     .map(ref => formatIssue(ref, options, issueTitles))

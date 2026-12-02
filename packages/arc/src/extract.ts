@@ -1,13 +1,15 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import type { ProgressLine } from '@kaynooo/cli-kit/progress'
-import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import type { SafeCheckEntry } from './entries'
+import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, statSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import process from 'node:process'
-import { fail, parse } from '@kaynooo/cli-kit'
+import { fail, jsonOption, parse, printJson } from '@kaynooo/cli-kit'
 import { progressLine } from '@kaynooo/cli-kit/progress'
-import { formatOf, readEntries, tarDecompressFlags } from './entries'
+import { assertSafeEntries, formatOf, readEntries, tarDecompressFlags } from './entries'
 import { byteProgress, feedFile, interactive, probe, ratioSummary, say } from './proc'
-import { unpack } from './unpack'
+import { inspectTarEntries } from './tar-stream'
+import { unpackArchive } from './unpack'
 
 const USAGE = `arc extract [options] <file> [dest dir]: extracts an archive of any common kind, bomb-proof by default, never replacing a file that is there unless --overwrite
 
@@ -43,22 +45,59 @@ const EXTRACTORS: [suffix: string, argv: (file: string, overwrite: boolean) => s
 const LONE = new Set(['.bz2', '.gz', '.xz', '.zst', '.z'])
 const TAR_SUFFIXES = new Set(['.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tbz', '.tar.xz', '.txz', '.tar.zst', '.tzst'])
 
-async function needsSubfolder(file: string, progress?: ProgressLine): Promise<boolean> {
-  if (formatOf(file) === undefined)
-    return false
+interface InspectedEntry extends SafeCheckEntry {
+  path: string
+  kind: 'file' | 'dir' | 'link'
+}
+
+async function inspectEntries(file: string, progress?: ProgressLine): Promise<InspectedEntry[]> {
+  const format = formatOf(file)
+
+  if (format === undefined)
+    return []
 
   const name = basename(file)
   const size = statSync(file).size
   const started = performance.now()
 
-  progress?.update({ step: `inspecting ${name}`, ...byteProgress(0, formatOf(file) === 'tar' ? size : undefined) })
+  progress?.update({ step: `inspecting ${name}`, ...byteProgress(0, format === 'tar' ? size : undefined) })
 
-  const entries = await readEntries(file, progress === undefined
+  const onBytes = progress === undefined
     ? undefined
-    : bytes => progress.update({ step: `inspecting ${name}`, ...byteProgress(bytes, size, performance.now() - started) }))
-  const tops = entries.filter(entry => !entry.path.includes('/'))
+    : (bytes: number) => progress.update({ step: `inspecting ${name}`, ...byteProgress(bytes, size, performance.now() - started) })
 
-  return tops.length !== 1 || tops[0]!.kind !== 'dir'
+  return format === 'tar' ? inspectTarEntries(file, onBytes) : readEntries(file, onBytes)
+}
+
+function needsWrapping(entries: readonly InspectedEntry[]): boolean {
+  const topDirs = new Set<string>()
+  const topNonDirs = new Set<string>()
+
+  for (const entry of entries) {
+    if (entry.path === '' || entry.path === '.')
+      continue
+
+    const slash = entry.path.indexOf('/')
+
+    if (slash !== -1)
+      topDirs.add(entry.path.slice(0, slash))
+    else if (entry.kind === 'dir')
+      topDirs.add(entry.path)
+    else
+      topNonDirs.add(entry.path)
+  }
+
+  return topNonDirs.size > 0 || topDirs.size !== 1
+}
+
+function removeIfEmpty(dir: string): void {
+  try {
+    if (readdirSync(dir).length === 0)
+      rmdirSync(dir)
+  }
+  catch {
+    // Already removed or not empty.
+  }
 }
 
 async function verifyBefore(file: string, progress: ProgressLine): Promise<void> {
@@ -124,6 +163,7 @@ export async function extract(args: string[]): Promise<number> {
     overwrite: { type: 'boolean', description: 'replace the files already there' },
     flat: { type: 'boolean', description: 'extract directly into the destination without creating a wrapping subfolder' },
     verify: { type: 'boolean', description: 'verify archive integrity and compare extracted tar files against the archive' },
+    json: jsonOption('{archive, destination, output?, wrapped, verified}'),
   }, {
     exits: EXITS,
     positionals: ['<file>', '[dest dir]'],
@@ -145,9 +185,11 @@ export async function extract(args: string[]): Promise<number> {
     return fail(`'${file}' cannot be extracted: unknown extension`, 1)
 
   const [suffix] = extractor
+  const resolved = resolve(file)
   const overwrite = values.overwrite === true
   const flat = values.flat === true
   const verify = values.verify === true
+  const json = values.json === true
 
   // Verified .tar.zst restore without --overwrite delegates to unpack's checksum + tar --compare + owner-preserving flow.
   if (verify && !overwrite && (suffix === '.tar.zst' || suffix === '.tzst')) {
@@ -155,35 +197,78 @@ export async function extract(args: string[]): Promise<number> {
     let wrap = false
 
     try {
-      wrap = !flat && await needsSubfolder(file, inspectProgress)
+      const entries = await inspectEntries(file, inspectProgress)
+
+      assertSafeEntries(entries)
+      wrap = !flat && needsWrapping(entries)
     }
     finally {
       inspectProgress.stop()
     }
 
-    const targetDir = wrap ? prepareSubfolder(file, suffix, destDir, false) : destDir
+    const { dir: targetDir, created } = wrap ? prepareSubfolder(file, suffix, destDir, false) : { dir: destDir, created: false }
 
-    return unpack([file, targetDir])
+    try {
+      const code = await unpackArchive(file, targetDir, { quiet: json })
+
+      if (code !== 0) {
+        if (created)
+          removeIfEmpty(targetDir)
+
+        return code
+      }
+    }
+    catch (error) {
+      if (created)
+        removeIfEmpty(targetDir)
+
+      throw error
+    }
+
+    if (json)
+      printJson({ archive: resolved, destination: targetDir, wrapped: wrap, verified: true })
+
+    return 0
   }
 
-  if (LONE.has(suffix))
-    return extractArchive(file, destDir, overwrite)
+  if (LONE.has(suffix)) {
+    const outName = basename(file).slice(0, -suffix.length)
+    const code = await runExtract(file, destDir, overwrite, undefined, json)
+
+    if (code !== 0)
+      return code
+
+    if (json)
+      printJson({ archive: resolved, destination: destDir, output: join(destDir, outName), wrapped: false, verified: verify })
+
+    return 0
+  }
 
   const progress = progressLine()
-  const resolved = resolve(file)
   const name = basename(file)
+  let created = false
+  let targetDir = destDir
+  let wrapped = false
 
   try {
     if (verify)
       await verifyBefore(resolved, progress)
 
-    let targetDir = destDir
+    const entries = await inspectEntries(file, progress)
 
-    if (!flat && await needsSubfolder(file, progress)) {
+    assertSafeEntries(entries)
+
+    if (!flat && needsWrapping(entries)) {
       const resume = progress.pause()
+      const prepared = prepareSubfolder(file, suffix, destDir, overwrite)
 
-      targetDir = prepareSubfolder(file, suffix, destDir, overwrite)
-      say(`extracting into ${basename(targetDir)}/`)
+      targetDir = prepared.dir
+      created = prepared.created
+      wrapped = true
+
+      if (!json)
+        say(`extracting into ${basename(targetDir)}/`)
+
       resume()
     }
 
@@ -192,10 +277,13 @@ export async function extract(args: string[]): Promise<number> {
     if (!isTar)
       progress.stop()
 
-    const code = await runExtract(file, targetDir, overwrite, isTar ? progress : undefined)
+    const code = await runExtract(file, targetDir, overwrite, isTar ? progress : undefined, json)
 
     if (code !== 0) {
       progress.stop()
+
+      if (created)
+        removeIfEmpty(targetDir)
 
       return code
     }
@@ -203,7 +291,11 @@ export async function extract(args: string[]): Promise<number> {
     if (verify && isTar)
       await verifyAfterTar(resolved, targetDir, progress)
 
-    if (isTar) {
+    if (json) {
+      progress.stop()
+      printJson({ archive: resolved, destination: targetDir, wrapped, verified: verify })
+    }
+    else if (isTar) {
       const targetNote = targetDir === destDir ? '' : ` into ${basename(targetDir)}/`
 
       progress.done(`${verify ? 'extracted and verified' : 'extracted'} ${name}${targetNote}`)
@@ -217,20 +309,24 @@ export async function extract(args: string[]): Promise<number> {
   catch (error) {
     progress.stop()
 
+    if (created)
+      removeIfEmpty(targetDir)
+
     throw error
   }
 }
 
-function prepareSubfolder(file: string, suffix: string, destDir: string, overwrite: boolean): string {
+function prepareSubfolder(file: string, suffix: string, destDir: string, overwrite: boolean): { dir: string, created: boolean } {
   const stem = basename(file).slice(0, -suffix.length) || 'extracted'
   const folder = join(destDir, stem)
+  const existed = existsSync(folder)
 
-  if (existsSync(folder) && !overwrite)
+  if (existed && !overwrite)
     return fail(`'${folder}' already exists, nothing extracted`, 1, 'pass --overwrite or --flat to extract directly')
 
   mkdirSync(folder, { recursive: true })
 
-  return folder
+  return { dir: folder, created: !existed }
 }
 
 // The archive extension `file` ends with, lower case; undefined for a file arc cannot extract.
@@ -242,7 +338,7 @@ function extractorOf(file: string) {
   return EXTRACTORS.find(([suffix]) => file.toLowerCase().endsWith(suffix))
 }
 
-async function runExtract(file: string, cwd: string, overwrite: boolean, sharedProgress?: ProgressLine): Promise<number> {
+async function runExtract(file: string, cwd: string, overwrite: boolean, sharedProgress?: ProgressLine, quiet = false): Promise<number> {
   const extractor = extractorOf(file)
 
   if (extractor === undefined)
@@ -267,7 +363,7 @@ async function runExtract(file: string, cwd: string, overwrite: boolean, sharedP
     const ran = await feedFile(
       resolved,
       ['tar', ...keepOld(overwrite), ...tarDecompressFlags(resolved), '-xf', '-', '-C', cwd],
-      { onBytes: bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, srcSize, performance.now() - started) }) },
+      { capture: quiet, onBytes: bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, srcSize, performance.now() - started) }) },
     )
 
     if (ran.code !== 0) {
@@ -279,18 +375,32 @@ async function runExtract(file: string, cwd: string, overwrite: boolean, sharedP
       return 1
     }
 
-    if (sharedProgress === undefined)
-      progress.done(`extracted ${name}`)
+    if (sharedProgress === undefined) {
+      if (quiet)
+        progress.stop()
+      else
+        progress.done(`extracted ${name}`)
+    }
 
     return 0
   }
 
-  if (!LONE.has(suffix))
-    return await interactive(argv, cwd) === 0 ? 0 : 1
+  if (!LONE.has(suffix)) {
+    if (!quiet)
+      return await interactive(argv, cwd) === 0 ? 0 : 1
+
+    const child = Bun.spawn(argv, { cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+    const [, err, code] = await Promise.all([child.stdout.text(), new Response(child.stderr).text(), child.exited])
+
+    if (code !== 0 && err.trim() !== '')
+      process.stderr.write(`${err.trim()}\n`)
+
+    return code === 0 ? 0 : 1
+  }
 
   const outName = name.slice(0, -suffix.length)
 
-  if (outName === '')
+  if (outName === '' || outName === '.' || outName === '..')
     return fail(`'${file}' has no name left once ${suffix} is taken off`, 1)
 
   const target = join(cwd, outName)
@@ -316,8 +426,12 @@ async function runExtract(file: string, cwd: string, overwrite: boolean, sharedP
 
       const outSize = statSync(target, { throwIfNoEntry: false })?.size ?? 0
 
-      if (sharedProgress === undefined)
-        progress.done(`extracted ${outName} (${ratioSummary(srcSize, outSize)})`)
+      if (sharedProgress === undefined) {
+        if (quiet)
+          progress.stop()
+        else
+          progress.done(`extracted ${outName} (${ratioSummary(srcSize, outSize)})`)
+      }
 
       return 0
     }
@@ -338,10 +452,13 @@ async function runExtract(file: string, cwd: string, overwrite: boolean, sharedP
   }
 }
 
-// Extracts `file` into `cwd` by its extension, failing with exit 1 on a missing file, an unknown extension or a missing extractor; answers 0 or 1.
+// Extracts `file` into `cwd` by its extension, failing with exit 1 on a missing file, an unknown extension, unsafe entries or a missing extractor; answers 0 or 1.
 export async function extractArchive(file: string, cwd: string, overwrite = false): Promise<number> {
   if (!existsSync(file) || !statSync(file).isFile())
     return fail(`'${file}' is not a file`, 1)
+
+  if (formatOf(file) !== undefined)
+    assertSafeEntries(await inspectEntries(file))
 
   return runExtract(file, cwd, overwrite)
 }

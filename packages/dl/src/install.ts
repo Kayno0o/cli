@@ -1,4 +1,5 @@
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, renameSync, statSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, join, relative, resolve } from 'node:path'
 import process from 'node:process'
@@ -45,9 +46,19 @@ export function installBinary(source: string, name: string, force: boolean, dir 
     return fail(`'${target}' already exists`, 1, 'pass --force to replace it')
 
   mkdirSync(dir, { recursive: true })
-  copyFileSync(source, `${target}.dl-tmp`)
-  chmodSync(`${target}.dl-tmp`, 0o755)
-  renameSync(`${target}.dl-tmp`, target)
+
+  const tmp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+
+  try {
+    copyFileSync(source, tmp)
+    chmodSync(tmp, 0o755)
+    renameSync(tmp, target)
+  }
+  catch (error) {
+    rmSync(tmp, { force: true })
+
+    throw error
+  }
 
   return target
 }

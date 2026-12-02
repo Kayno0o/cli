@@ -1,6 +1,6 @@
-import type { ExitRow } from '@kaynooo/cli-kit'
+import type { Command, ExitRow } from '@kaynooo/cli-kit'
 import process from 'node:process'
-import { badge, badUsage, fail, formatAge, hyperlink, jsonOption, limitOf, limitOptions, openUrl, paint, parse, printJson, role, runHint, table, truncate, wholeNumber } from '@kaynooo/cli-kit'
+import { badge, fail, formatAge, hyperlink, jsonOption, limitOf, limitOptions, openUrl, paint, parse, printJson, role, table, truncate, wholeNumber } from '@kaynooo/cli-kit'
 import { openOption, repoOption } from '../args'
 import { git } from '../git'
 import { good } from '../good'
@@ -11,16 +11,6 @@ import { noteText } from './issue-target'
 const TITLE_WIDTH = 72
 const DEFAULT_LIMIT = 30
 const LEADING_HASH = /^#/
-
-const prUsage = `ft pr <list|view|create|checkout|merge> [args...]
-
-Manage pull requests (Forgejo, GitHub) and merge requests (GitLab).
-
-  ft pr list [--state open|closed|all] [--base <branch>] [--author <user>] [--json]
-  ft pr view <n> [-c] [--diff] [--open] [--json]
-  ft pr create [-t <title>] [-b <body> | -F <file>] [--base <branch>] [--head <branch>] [--draft] [--json]
-  ft pr checkout <n>
-  ft pr merge <n> [--squash | --rebase | --merge] [--delete-branch] [--json]`
 
 const PR_EXITS: ExitRow[] = [[0, 'completed'], [1, 'forge or git failed'], [2, 'a usage error']]
 
@@ -191,20 +181,21 @@ async function prCheckout(args: string[]): Promise<number> {
 
 async function prMerge(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, 'ft pr merge <n> [--squash | --rebase | --merge] [--delete-branch] [--json]', {
-    'squash': { type: 'boolean', short: 's', description: 'squash commits when merging' },
-    'rebase': { type: 'boolean', description: 'rebase commits onto base' },
-    'merge': { type: 'boolean', short: 'm', description: 'create a merge commit (default)' },
+    'squash': { type: 'boolean', short: 's', description: 'squash commits when merging', conflicts: ['rebase', 'merge'] },
+    'rebase': { type: 'boolean', description: 'rebase commits onto base', conflicts: ['squash', 'merge'] },
+    'merge': { type: 'boolean', short: 'm', description: 'create a merge commit (default)', conflicts: ['squash', 'rebase'] },
     'delete-branch': { type: 'boolean', short: 'd', description: 'delete the source branch after merging' },
     'json': jsonOption('{number, merged: true, method, deletedBranch}'),
     ...repoOption,
   }, { positionals: ['<n>'], exits: PR_EXITS })
 
-  const chosen = [values.squash === true ? 'squash' : undefined, values.rebase === true ? 'rebase' : undefined, values.merge === true ? 'merge' : undefined].filter((each): each is 'squash' | 'rebase' | 'merge' => each !== undefined)
+  let method: 'squash' | 'rebase' | 'merge' = 'merge'
 
-  if (chosen.length > 1)
-    badUsage('pass at most one of --merge, --squash or --rebase')
+  if (values.squash === true)
+    method = 'squash'
+  else if (values.rebase === true)
+    method = 'rebase'
 
-  const method = chosen[0] ?? 'merge'
   const number = wholeNumber((positionals[0] ?? '').replace(LEADING_HASH, ''), '<n>', 1)
 
   await mergePull(number, { method, deleteBranch: values['delete-branch'] === true, repo: values.repo })
@@ -217,29 +208,20 @@ async function prMerge(args: string[]): Promise<number> {
   return 0
 }
 
-export async function pr(args: string[]): Promise<number> {
-  const [sub, ...rest] = args
-
-  if (sub === undefined || sub === '-h' || sub === '--help') {
-    parse(sub === undefined ? ['--help'] : args, prUsage, {}, { exits: PR_EXITS })
-
-    return 0
-  }
-
-  if (sub === 'list' || sub === 'ls')
-    return prList(rest)
-
-  if (sub === 'view' || sub === 'show')
-    return prView(rest)
-
-  if (sub === 'create' || sub === 'new')
-    return prCreate(rest)
-
-  if (sub === 'checkout' || sub === 'co')
-    return prCheckout(rest)
-
-  if (sub === 'merge')
-    return prMerge(rest)
-
-  fail(`unknown pr subcommand '${sub}': expected list, view, create, checkout or merge`, 2, runHint('ft pr --help'))
+export const pr: Command = {
+  summary: 'pull/merge requests: list, view, create, checkout, merge',
+  commands: {
+    list: { run: prList, summary: 'list pull/merge requests' },
+    view: { run: prView, summary: 'view a pull/merge request, comments or diff' },
+    create: { run: prCreate, summary: 'open a pull/merge request' },
+    checkout: { run: prCheckout, summary: 'fetch and switch to a pull/merge request branch' },
+    merge: { run: prMerge, summary: 'merge a pull/merge request' },
+  },
+  aliases: { ls: 'list', show: 'view', new: 'create', co: 'checkout' },
+  examples: [
+    ['ft pr list', 'open pull/merge requests'],
+    ['ft pr view 12 -c --diff', 'view PR #12 with comments and diff'],
+    ['ft pr create -t "Fix bug" --draft', 'open a draft PR'],
+    ['ft pr merge 12 --squash --delete-branch', 'squash-merge and delete branch'],
+  ],
 }

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { loadKnown } from '@kaynooo/cli-env/files'
 import { Redactor } from '@kaynooo/cli-env/redactor'
-import { captureOutput, composeError, ignoredFolders } from '@kaynooo/cli-kit'
+import { captureOutput, COMPOSE_FILES, composeError, ignoredFolders, jsonLines } from '@kaynooo/cli-kit'
 import { spawnText } from '@kaynooo/utils/cli'
 
 /** How to reach one compose project: the command a user runs, and the one this package lists it with. */
@@ -56,7 +56,6 @@ export interface Container {
 
 const LABEL_FORMAT = ['project', 'project.config_files', 'project.environment_file', 'project.working_dir'].map(label => `{{.Label "com.docker.compose.${label}"}}`).join('\t')
 const COMPOSE_FILE_VAR = /^\s*(?:export\s+)?COMPOSE_FILE\s*=\s*\S/m
-const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']
 
 export const ACTIONS: Action[] = ['shell', 'logs', 'restart', 'up', 'stop', 'build']
 
@@ -186,12 +185,7 @@ async function output(stack: Stack, args: string[]): Promise<string> {
 
 /** Compose prints one container per line, where older versions printed a JSON array. */
 export function containers(text: string): Container[] {
-  const trimmed = text.trim()
-
-  if (!trimmed)
-    return []
-
-  return trimmed.startsWith('[') ? JSON.parse(trimmed) as Container[] : trimmed.split('\n').map(line => JSON.parse(line) as Container)
+  return jsonLines<Container>(text)
 }
 
 export async function services(stack: Stack): Promise<Service[]> {

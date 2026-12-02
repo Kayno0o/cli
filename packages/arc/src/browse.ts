@@ -1,12 +1,14 @@
 import type { ExitRow, TreeNode } from '@kaynooo/cli-kit'
 import type { Entry, Format } from './entries'
-import { existsSync, statSync } from 'node:fs'
-import { basename } from 'node:path'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
 import process from 'node:process'
 import { badUsage, fail, formatSize, jsonOption, paint, parse, printJson, tree, wholeNumber } from '@kaynooo/cli-kit'
 import { progressLine } from '@kaynooo/cli-kit/progress'
-import { cleanPath, formatOf, readEntries, tarFlags, under, zipPattern } from './entries'
-import { byteProgress } from './proc'
+import { assertSafeEntries, cleanPath, formatOf, readEntries, tarFlags, under, zipPattern } from './entries'
+import { byteProgress, probe } from './proc'
+import { streamTar } from './tar-stream'
 
 const MAX_GREP_BYTES = 16 * 1024 * 1024
 
@@ -89,16 +91,27 @@ export async function ls(args: string[]): Promise<number> {
   return 0
 }
 
-const TREE_USAGE = `arc tree [-L <depth>] <archive> [path]: the files of an archive as a tree, without extracting it
+const TREE_USAGE = `arc tree [-L <depth>] [--json] <archive> [path]: the files of an archive as a tree, without extracting it
 
 Without a path it draws the whole archive; with a folder in the archive, what is under it. -L limits how many levels are drawn.`
 
 const TREE_EXITS: ExitRow[] = [[0, 'it drew the tree'], [1, 'the archive or the path in it cannot be read'], [2, 'a usage error']]
 
-function nodesOf(entries: Entry[], base: string, depth: number): TreeNode[] {
-  const direct = entries.filter(entry => (base === '' ? !entry.path.includes('/') : entry.path.startsWith(`${base}/`) && !entry.path.slice(base.length + 1).includes('/')))
+interface JsonTreeNode {
+  name: string
+  path: string
+  kind: Entry['kind']
+  size: number
+  target?: string
+  children?: JsonTreeNode[]
+}
 
-  return direct.map((entry) => {
+function directChildren(entries: Entry[], base: string): Entry[] {
+  return entries.filter(entry => (base === '' ? !entry.path.includes('/') : entry.path.startsWith(`${base}/`) && !entry.path.slice(base.length + 1).includes('/')))
+}
+
+function nodesOf(entries: Entry[], base: string, depth: number): TreeNode[] {
+  return directChildren(entries, base).map((entry) => {
     const name = base === '' ? entry.path : entry.path.slice(base.length + 1)
     const children = entry.kind === 'dir' && depth > 1 ? nodesOf(entries, entry.path, depth - 1) : []
 
@@ -106,12 +119,31 @@ function nodesOf(entries: Entry[], base: string, depth: number): TreeNode[] {
   })
 }
 
+function jsonNodesOf(entries: Entry[], base: string, depth: number): JsonTreeNode[] {
+  return directChildren(entries, base).map((entry) => {
+    const name = base === '' ? entry.path : entry.path.slice(base.length + 1)
+    const children = entry.kind === 'dir' && depth > 1 ? jsonNodesOf(entries, entry.path, depth - 1) : undefined
+
+    return {
+      name,
+      path: entry.path,
+      kind: entry.kind,
+      size: entry.size,
+      ...entry.target === undefined ? {} : { target: entry.target },
+      ...children === undefined ? {} : { children },
+    }
+  })
+}
+
 export async function treeCommand(args: string[]): Promise<number> {
-  const { values, positionals } = parse(args, TREE_USAGE, { level: { type: 'string', short: 'L', description: 'how many levels to draw (default all)' } }, {
+  const { values, positionals } = parse(args, TREE_USAGE, {
+    level: { type: 'string', short: 'L', description: 'how many levels to draw (default all)' },
+    json: jsonOption('[{name, path, kind, size, target?, children?}]'),
+  }, {
     exits: TREE_EXITS,
     positionals: ['<archive>', '[path]'],
     replaces: 'listing an archive with tar -tf and reading the paths by eye',
-    examples: ['arc tree backup.tar.zst', ['arc tree -L 2 site.zip', 'two levels deep']],
+    examples: ['arc tree backup.tar.zst', ['arc tree -L 2 site.zip', 'two levels deep'], ['arc tree backup.tar.zst --json', 'as nested JSON']],
   })
   const [archive, prefix = ''] = positionals as [string, string | undefined]
   const entries = await readEntriesWithProgress(archive)
@@ -121,6 +153,12 @@ export async function treeCommand(args: string[]): Promise<number> {
     return fail(`no '${base}' in '${archive}'`, 1)
 
   const depth = wholeNumber(values.level, 'level', Number.MAX_SAFE_INTEGER)
+
+  if (values.json === true) {
+    printJson(jsonNodesOf(entries, base, depth))
+
+    return 0
+  }
 
   console.log(tree(nodesOf(entries, base, depth)))
 
@@ -163,7 +201,7 @@ const GREP_OPTIONS = {
   'ignore-case': { type: 'boolean', short: 'i', description: 'match without regard to case' },
   'fixed-strings': { type: 'boolean', short: 'F', description: 'match the pattern as literal text' },
   'files-with-matches': { type: 'boolean', short: 'l', description: 'print only the paths of matching files' },
-  'json': jsonOption('[{path, line, text}]'),
+  'json': jsonOption('[{path, line, text}] or [path] with -l'),
 } as const
 
 interface GrepHit {
@@ -172,11 +210,124 @@ interface GrepHit {
   text: string
 }
 
-async function readEntryBytes(archive: string, entry: Entry): Promise<Uint8Array | undefined> {
-  const child = Bun.spawn(catArgv(archive, entry), { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' })
-  const [bytes, code] = await Promise.all([new Response(child.stdout).bytes(), child.exited])
+function searchText(path: string, text: string, matcher: (line: string) => boolean, filesOnly: boolean, hits: GrepHit[], matchedFiles: Set<string>): void {
+  for (const [index, line] of text.split('\n').entries()) {
+    if (!matcher(line))
+      continue
 
-  return code === 0 ? bytes : undefined
+    matchedFiles.add(path)
+    hits.push({ path, line: index + 1, text: line })
+
+    if (filesOnly)
+      break
+  }
+}
+
+function tempExtractArgv(format: Exclude<Format, 'tar'>, archive: string, dir: string): string[] {
+  const resolved = resolve(archive)
+
+  if (format === 'zip')
+    return ['unzip', '-qq', '-o', resolved, '-d', dir]
+
+  if (format === '7z')
+    return ['7z', 'x', '-y', '-bd', `-o${dir}`, resolved]
+
+  return ['unrar', 'x', '-y', '-inul', resolved, `${dir}/`]
+}
+
+async function grepTarArchive(archive: string, base: string, matcher: (line: string) => boolean, filesOnly: boolean, hits: GrepHit[], matchedFiles: Set<string>): Promise<void> {
+  const decoder = new TextDecoder()
+  const size = statSync(archive).size
+  const step = `searching ${basename(archive)}`
+  const started = performance.now()
+  const progress = progressLine()
+  let prefixFound = base === ''
+
+  try {
+    progress.update({ step, ...byteProgress(0, size) })
+
+    await streamTar(archive, async (entry, body) => {
+      if (entry.path === '' || entry.path === '.')
+        return
+
+      if (base !== '') {
+        if (entry.path === base || entry.path.startsWith(`${base}/`))
+          prefixFound = true
+        else
+          return
+      }
+
+      // Only regular files with data (not dirs, symlinks, hardlinks or sparse files) within the byte limit.
+      if ((entry.type !== '0' && entry.type !== '7') || entry.isSparse || entry.size > MAX_GREP_BYTES)
+        return
+
+      const bytes = await body.readTextBytes(8192)
+
+      if (bytes === undefined)
+        return
+
+      searchText(entry.path, decoder.decode(bytes), matcher, filesOnly, hits, matchedFiles)
+    }, {
+      onBytes: bytes => progress.update({ step, ...byteProgress(bytes, size, performance.now() - started) }),
+    })
+  }
+  finally {
+    progress.stop()
+  }
+
+  if (!prefixFound)
+    fail(`no '${base}' in '${archive}'`, 1)
+}
+
+async function grepExtractedArchive(format: Exclude<Format, 'tar'>, archive: string, prefix: string, matcher: (line: string) => boolean, filesOnly: boolean, hits: GrepHit[], matchedFiles: Set<string>): Promise<void> {
+  const entries = await readEntriesWithProgress(archive)
+  const scoped = under(entries, prefix, true)
+
+  if (scoped === undefined)
+    return fail(`no '${cleanPath(prefix)}' in '${archive}'`, 1)
+
+  const files = scoped.filter(entry => entry.kind === 'file' && entry.size <= MAX_GREP_BYTES)
+
+  if (files.length === 0)
+    return
+
+  assertSafeEntries(entries)
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'arc-grep-'))
+  const decoder = new TextDecoder()
+  const progress = progressLine()
+
+  try {
+    const step = `searching ${basename(archive)}`
+
+    progress.update({ step })
+
+    const extracted = await probe(tempExtractArgv(format, archive, tmpDir))
+
+    if (extracted.code !== 0)
+      return fail(`could not read '${archive}': is it damaged?`, 1)
+
+    for (const [at, entry] of files.entries()) {
+      progress.update({ step, done: at, total: files.length, unit: 'files' })
+
+      const fullPath = join(tmpDir, entry.path)
+      const stat = lstatSync(fullPath, { throwIfNoEntry: false })
+
+      if (stat === undefined || !stat.isFile() || stat.size > MAX_GREP_BYTES)
+        continue
+
+      const bytes = readFileSync(fullPath)
+
+      if (bytes.subarray(0, 8192).includes(0))
+        continue
+
+      searchText(entry.path, decoder.decode(bytes), matcher, filesOnly, hits, matchedFiles)
+    }
+  }
+  finally {
+    progress.stop()
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
 }
 
 export async function grep(args: string[]): Promise<number> {
@@ -189,6 +340,7 @@ export async function grep(args: string[]): Promise<number> {
   const [pattern, archive, prefix = ''] = positionals as [string, string, string | undefined]
   const ignoreCase = values['ignore-case'] === true
   const fixed = values['fixed-strings'] === true
+  const filesOnly = values['files-with-matches'] === true
   let matcher: (line: string) => boolean
 
   if (fixed) {
@@ -207,68 +359,42 @@ export async function grep(args: string[]): Promise<number> {
     }
   }
 
-  const entries = await readEntriesWithProgress(archive)
-  const scoped = under(entries, prefix, true)
+  if (!existsSync(archive) || !statSync(archive).isFile())
+    return fail(`'${archive}' is not a file`, 1)
 
-  if (scoped === undefined)
-    return fail(`no '${cleanPath(prefix)}' in '${archive}'`, 1)
+  const format = formatOf(archive)
 
-  const files = scoped.filter(entry => entry.kind === 'file' && entry.size <= MAX_GREP_BYTES)
+  if (format === undefined)
+    return fail(`'${archive}' is not an archive arc can read: it lists .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .tar.zst, .zip, .7z and .rar`, 1)
+
   const hits: GrepHit[] = []
-  const matchedFiles: string[] = []
-  const decoder = new TextDecoder()
-  const progress = progressLine()
+  const matchedSet = new Set<string>()
 
-  try {
-    const step = `searching ${basename(archive)}`
+  if (format === 'tar')
+    await grepTarArchive(archive, cleanPath(prefix), matcher, filesOnly, hits, matchedSet)
+  else
+    await grepExtractedArchive(format, archive, prefix, matcher, filesOnly, hits, matchedSet)
 
-    for (const [at, entry] of files.entries()) {
-      progress.update({ step, done: at, total: files.length, unit: 'files' })
-
-      const bytes = await readEntryBytes(archive, entry)
-
-      if (bytes === undefined || bytes.length > MAX_GREP_BYTES || bytes.subarray(0, 8192).includes(0))
-        continue
-
-      const text = decoder.decode(bytes)
-      let fileMatched = false
-
-      for (const [index, line] of text.split('\n').entries()) {
-        if (!matcher(line))
-          continue
-
-        fileMatched = true
-        hits.push({ path: entry.path, line: index + 1, text: line })
-
-        if (values['files-with-matches'] === true)
-          break
-      }
-
-      if (fileMatched)
-        matchedFiles.push(entry.path)
-    }
-  }
-  finally {
-    progress.stop()
-  }
+  hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)
+  const matchedFiles = [...matchedSet].toSorted((a, b) => a.localeCompare(b))
 
   if (values.json === true) {
-    printJson(hits)
+    printJson(filesOnly ? matchedFiles : hits)
 
-    return hits.length > 0 ? 0 : 1
+    return (filesOnly ? matchedFiles.length : hits.length) > 0 ? 0 : 1
   }
 
   if (hits.length === 0)
     return 1
 
-  const { cyan, dim } = paint(process.stdout)
-
-  if (values['files-with-matches'] === true) {
+  if (filesOnly) {
     for (const file of matchedFiles)
       console.log(file)
 
     return 0
   }
+
+  const { cyan, dim } = paint(process.stdout)
 
   for (const hit of hits)
     console.log(`${cyan(hit.path)}${dim(`:${hit.line}:`)} ${hit.text}`)

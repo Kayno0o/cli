@@ -1,7 +1,8 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import type { Service, Stack } from './stack'
 import process from 'node:process'
-import { captureOutput, composeError, fail, jsonOption, paint, parse, printHeader, printJson, table } from '@kaynooo/cli-kit'
+import { captureOutput, composeError, fail, jsonLines, jsonOption, paint, parse, printHeader, printJson, table } from '@kaynooo/cli-kit'
+import { nonEmpty, serviceCandidates } from './helpers'
 import { allServices, attempt, containers, key } from './stack'
 
 const usage = `dc stats [service...] [--json]
@@ -47,10 +48,6 @@ export interface ServiceStat {
   netIO: string
   blockIO: string
   pids: number | null
-}
-
-function nonEmpty(value: string | undefined): string | undefined {
-  return value !== undefined && value !== '' ? value : undefined
 }
 
 function parsePercent(text: string | undefined): number | null {
@@ -104,14 +101,7 @@ function lookupService(raw: RawDockerStat, cleanName: string, serviceNames?: Rea
 
 /** Parses NDJSON (or JSON array) output from `docker stats --no-stream --format '{{json .}}'`. */
 export function parseStats(text: string, serviceNames?: ReadonlyMap<string, string>): ServiceStat[] {
-  const trimmed = text.trim()
-
-  if (trimmed === '')
-    return []
-
-  const items: RawDockerStat[] = trimmed.startsWith('[')
-    ? JSON.parse(trimmed) as RawDockerStat[]
-    : trimmed.split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line) as RawDockerStat)
+  const items = jsonLines<RawDockerStat>(text.split('\n').filter(line => line.trim() !== '').join('\n'))
 
   return items.map((raw) => {
     const cleanName = (raw.Name ?? '').replace(LEADING_SLASH, '')
@@ -168,15 +158,6 @@ export function formatStatsTable(stats: readonly ServiceStat[], stream: { isTTY?
     align: ['left', 'right', 'left', 'right', 'left', 'left', 'right'],
     stream,
   })
-}
-
-async function serviceCandidates(): Promise<[string, string][]> {
-  try {
-    return (await allServices()).map(service => [key(service), service.state])
-  }
-  catch {
-    return []
-  }
 }
 
 export async function dcStats(args: string[]): Promise<number> {

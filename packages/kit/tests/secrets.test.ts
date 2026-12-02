@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { isSecretName } from '../src/secrets'
+import { isSecretName, MASK, maskEnviron, maskText, maskValue } from '../src/secrets'
 
 describe('isSecretName', () => {
   test('is true for the spellings of a secret, in any case or style', () => {
@@ -10,5 +10,78 @@ describe('isSecretName', () => {
   test('is false for names that only contain the letters', () => {
     for (const name of ['PORT', 'compass', 'COMPASS_URL', 'BYPASS_CACHE', 'passenger', 'author', 'keyword', 'created_at', 'footprint', 'hashtag', 'id'])
       expect(isSecretName(name)).toBe(false)
+  })
+})
+
+describe('maskText', () => {
+  test('masks PEM private keys and URL passwords', () => {
+    expect(maskText('-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----')).toBe(MASK)
+    expect(maskText('-----BEGIN PRIVATE KEY-----\ntruncated')).toBe(MASK)
+    expect(maskText('-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc\n-----END PGP PRIVATE KEY BLOCK-----\nafter')).toBe(`${MASK}\nafter`)
+    expect(maskText('postgres://user:s3cr3t@db.local:5432/app')).toBe(`postgres://user:${MASK}@db.local:5432/app`)
+    expect(maskText('https://:token123@git.example.com/org/repo.git')).toBe(`https://:${MASK}@git.example.com/org/repo.git`)
+    expect(maskText('https://example.com:8080/path')).toBe('https://example.com:8080/path')
+  })
+
+  test('masks well-known token prefixes, JWTs, AWS keys and Bearer tokens', () => {
+    const tokens = [
+      `ghp_${'a'.repeat(36)}`,
+      `gho_${'b'.repeat(20)}`,
+      `ghu_${'c'.repeat(20)}`,
+      `ghs_${'d'.repeat(20)}`,
+      `ghr_${'e'.repeat(20)}`,
+      `github_pat_${'f'.repeat(24)}`,
+      `glpat-${'a'.repeat(20)}`,
+      `glrt-${'a'.repeat(20)}`,
+      `gldt-${'a'.repeat(20)}`,
+      `glptt-${'a'.repeat(20)}`,
+      `sk-${'a'.repeat(24)}`,
+      `xoxb-${'1'.repeat(16)}`,
+      `xoxp-${'1'.repeat(16)}`,
+      `npm_${'A'.repeat(30)}`,
+      `sk_live_${'1'.repeat(16)}`,
+      `rk_test_${'1'.repeat(16)}`,
+      `whsec_${'a'.repeat(24)}`,
+      `hf_${'A'.repeat(32)}`,
+      `AIza${'A'.repeat(35)}`,
+      `SG.${'a'.repeat(22)}.${'b'.repeat(22)}`,
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature123',
+      'AKIAIOSFODNN7EXAMPLE',
+      'ASIAIOSFODNN7EXAMPLE',
+      'Bearer abcdef1234567890ghij',
+    ]
+
+    for (const token of tokens)
+      expect(maskText(`val=${token} ok`)).toBe(`val=${MASK} ok`)
+  })
+
+  test('masks genuine mixed-case opaque tokens while keeping UUIDs, git SHAs and Docker container IDs intact', () => {
+    expect(maskText('tok=aB3dE6fG9hI2jK5lM8nO1pQ4rS7tU0vW')).toBe(`tok=${MASK}`)
+
+    const safe = [
+      'uuid=550e8400-e29b-41d4-a716-446655440000',
+      'uuid_upper=550E8400-E29B-41D4-A716-446655440000',
+      'uuid_mixed=550e8400-E29B-41d4-A716-446655440000',
+      'commit=a1b2c3d4e5f678901234567890abcdef12345678',
+      'commit_upper=A1B2C3D4E5F678901234567890ABCDEF12345678',
+      'container=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    ]
+
+    for (const line of safe)
+      expect(maskText(line)).toBe(line)
+  })
+})
+
+describe('maskValue and maskEnviron', () => {
+  test('masks secret names wholly (except empty values) and delegates plain names to maskText', () => {
+    expect(maskValue('DB_PASSWORD', 'hunter2')).toBe(MASK)
+    expect(maskValue('EMPTY_TOKEN', '')).toBe('')
+    expect(maskValue('DATABASE_URL', 'postgres://user:pass@localhost/db')).toBe(`postgres://user:${MASK}@localhost/db`)
+    expect(maskValue('PATH', '/usr/bin:/bin')).toBe('/usr/bin:/bin')
+    expect(maskEnviron([['HOME', '/home/u'], ['API_KEY', 'secret'], ['COMMIT', 'a1b2c3d4e5f678901234567890abcdef12345678']])).toEqual([
+      ['HOME', '/home/u'],
+      ['API_KEY', MASK],
+      ['COMMIT', 'a1b2c3d4e5f678901234567890abcdef12345678'],
+    ])
   })
 })

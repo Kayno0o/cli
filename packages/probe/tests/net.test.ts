@@ -1,5 +1,7 @@
+import type { AddressInfo, Socket } from 'node:net'
+import { createServer } from 'node:net'
 import { afterAll, describe, expect, test } from 'bun:test'
-import { addressesOf, curlHop, tlsInfo } from '../src/net'
+import { addressesOf, curlHop, DEFAULT_TLS_TIMEOUT_S, tlsInfo, tlsTimeoutMs } from '../src/net'
 
 const seen: string[] = []
 const server = Bun.serve({
@@ -89,7 +91,65 @@ describe('curlHop', () => {
 })
 
 describe('tlsInfo', () => {
-  test('is undefined when the port does not speak TLS or refuses', async () => {
-    expect(await tlsInfo('127.0.0.1', server.port!)).toBeUndefined()
+  test('preserves TLS protocol error when the port speaks plain HTTP instead of TLS', async () => {
+    const result = await tlsInfo('127.0.0.1', server.port!)
+
+    expect('error' in result).toBe(true)
+
+    if ('error' in result)
+      expect(result.error).toMatch(/EPROTO|SSL|WRONG_VERSION_NUMBER|ECONNRESET|closed/i)
+  })
+
+  test('preserves ECONNREFUSED when nothing listens on the port', async () => {
+    const temp = createServer()
+
+    await new Promise<void>(resolve => temp.listen(0, '127.0.0.1', resolve))
+    const closedPort = (temp.address() as AddressInfo).port
+
+    await new Promise<void>(resolve => temp.close(() => resolve()))
+
+    const result = await tlsInfo('127.0.0.1', closedPort)
+
+    expect('error' in result).toBe(true)
+
+    if ('error' in result)
+      expect(result.error).toContain('ECONNREFUSED')
+  })
+
+  test('preserves timeout error when the server stalls the handshake', async () => {
+    const sockets: Socket[] = []
+    const silent = createServer((socket) => {
+      sockets.push(socket)
+    })
+
+    await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve))
+    const silentPort = (silent.address() as AddressInfo).port
+
+    try {
+      const result = await tlsInfo('127.0.0.1', silentPort, { timeoutS: 0.15 })
+
+      expect(result).toEqual({ error: 'timed out after 150ms' })
+    }
+    finally {
+      for (const socket of sockets)
+        socket.destroy()
+
+      await new Promise<void>(resolve => silent.close(() => resolve()))
+    }
+  })
+
+  test('preserves DNS lookup error when hostname cannot be resolved', async () => {
+    const result = await tlsInfo('nonexistent.invalid', 443, { timeoutS: 2 })
+
+    expect('error' in result).toBe(true)
+
+    if ('error' in result)
+      expect(result.error).toMatch(/ENOTFOUND|EAI_AGAIN|getaddrinfo/i)
+  })
+
+  test('honors timeouts above the default 10s without clamping', () => {
+    expect(tlsTimeoutMs()).toBe(DEFAULT_TLS_TIMEOUT_S * 1000)
+    expect(tlsTimeoutMs(30)).toBe(30_000)
+    expect(tlsTimeoutMs(0.5)).toBe(500)
   })
 })

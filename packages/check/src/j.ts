@@ -3,16 +3,17 @@ import type { Arg } from '@kaynooo/cli-kit/term-pick'
 import type { Entry, Kind } from './jobs'
 import { resolve as resolvePath } from 'node:path'
 import process from 'node:process'
-import { closest, fail, isInteractive, jsonOption, paint, parse, printJson, table } from '@kaynooo/cli-kit'
+import { closest, fail, isInteractive, jsonOption, outputMode, paint, parse, printJson, table } from '@kaynooo/cli-kit'
 import { argvIn, place, placeOptions, placeSettings, Stack } from '@kaynooo/cli-kit/compose'
 import { byRecency, record, runs } from '@kaynooo/cli-kit/picker'
 import { input } from '@kaynooo/cli-kit/prompt'
 import { emit, list } from '@kaynooo/cli-kit/term-pick'
+import { splitLast } from './j-args'
 import { labelled, pickJob } from './job-picker'
 import { everything, id, justFlags, key, readKind, resolve, shortest, signature } from './jobs'
 import { hasConsole, sf } from './sf'
 
-const usage = `j [name] [args...] [--in <service> | --host]
+const usage = `j [name] [args...] [--in <service> | --host] [--list] [--json]
 j sf [--service <name>] [command] [args...]
 j -
 
@@ -26,6 +27,7 @@ const EXITS: ExitRow[] = [['its own', 'the code of the command it ran'], [1, 'th
 
 const options = {
   ...placeOptions,
+  list: { type: 'boolean', short: 'l', description: 'list the jobs without opening the picker' },
   json: jsonOption('[{ id, key, runner, dir, name, doc, parameters }]'),
 } as const
 
@@ -89,6 +91,10 @@ function listing(found: Entry[]): string {
   return table(found.map(entry => [...labels ? [entry.tag] : [], key(entry), signature(entry), colors.dim(entry.doc ?? '')]))
 }
 
+function entriesJson(found: Entry[]) {
+  return found.map(each => ({ id: id(each), key: key(each), runner: each.tag, dir: each.dir, name: each.name, doc: each.doc, parameters: each.parameters }))
+}
+
 // The words typed after the name fill its parameters in order, so only the required ones past them are asked for.
 function missing(entry: Entry, given: string[]): string[] {
   return entry.parameters.slice(given.length).filter(parameter => parameter.default === null && parameter.kind === 'singular').map(parameter => parameter.name)
@@ -120,13 +126,16 @@ export async function j(argv: string[]): Promise<number> {
     return 0
   }
 
-  if (flag === '--list' || flag === '--names') {
+  // `term-pick` calls `j --list` on a piped stdout; a human terminal, an agent, or `--list --json` gets normal output instead of the raw picker protocol.
+  const termList = argv.length === 1 && flag === '--list' && outputMode(process.stdout) === 'pipe'
+
+  if (termList || flag === '--names') {
     const found = everything()
 
     if (found.length === 0)
       fail('nothing to run here: no recipe, target, script or task', 1)
 
-    if (flag === '--list')
+    if (termList)
       list(listed(found))
     else
       console.log(names(found).map(([name, description]) => `${name}\t${description}`).join('\n'))
@@ -137,24 +146,21 @@ export async function j(argv: string[]): Promise<number> {
   // The protocol the tmux picker reads instead of running the command: its mode, the words typed back, the id to record and the command's words, `?name` for a parameter to ask.
   const emitting = flag === '--emit'
   const args = emitting ? argv.slice(1) : argv
-  // A lone dash is the last run again, which the option parser would take for a flag of the words after it.
-  const last = args[0] === '-'
-  const parsed = last
-    ? { values: {} as { json?: boolean, in?: string, host?: boolean }, positionals: ['-'], rest: args.slice(1) }
-    : parse(args, usage, options, {
-      exits: EXITS,
-      positionals: ['[name]'],
-      candidates: { '[name]': completions },
-      trailing: true,
-      replaces: 'reading the Justfile, Makefile, package.json scripts or composer scripts to find what to run, then retyping it',
-      examples: ['j', ['j test', 'run the test recipe, script or task'], ['j --in app test', 'run inside the app compose service'], ['j api/test --watch', 'a child folder\'s, with an argument'], ['j just:check', 'the one of a runner, when several share the name'], ['j -', 'the last one again']],
-    })
+  const last = splitLast(args, options)
+  const parsed = parse(last ? last.own : args, usage, options, {
+    exits: EXITS,
+    positionals: ['[name]'],
+    candidates: { '[name]': completions },
+    trailing: true,
+    replaces: 'reading the Justfile, Makefile, package.json scripts or composer scripts to find what to run, then retyping it',
+    examples: ['j', ['j test', 'run the test recipe, script or task'], ['j --in app test', 'run inside the app compose service'], ['j api/test --watch', 'a child folder\'s, with an argument'], ['j just:check', 'the one of a runner, when several share the name'], ['j -', 'the last one again']],
+  })
   const settings = placeSettings(parsed.values)
-  const [named] = parsed.positionals
-  const given = parsed.rest ?? []
+  const named = last ? '-' : parsed.positionals[0]
+  const given = last ? last.rest : parsed.rest ?? []
 
   if (named !== undefined && named.startsWith('sf:')) {
-    const sfArgs = [...(settings.service === undefined ? [] : ['--service', settings.service]), named.slice(3), ...given]
+    const sfArgs = [...(settings.service === undefined ? [] : ['--service', settings.service]), ...(settings.host === true ? ['--host'] : []), named.slice(3), ...given]
 
     return sf(emitting ? ['--emit', ...sfArgs] : sfArgs)
   }
@@ -163,7 +169,14 @@ export async function j(argv: string[]): Promise<number> {
 
   if (found.length === 0) {
     if (hasConsole()) {
-      const sfArgs = [...(settings.service === undefined ? [] : ['--service', settings.service]), ...(parsed.values.json === true ? ['--json'] : []), ...(named === undefined ? [] : [named]), ...given]
+      const sfArgs = [
+        ...(settings.service === undefined ? [] : ['--service', settings.service]),
+        ...(settings.host === true ? ['--host'] : []),
+        ...(parsed.values.list === true ? ['--list'] : []),
+        ...(parsed.values.json === true ? ['--json'] : []),
+        ...(named === undefined ? [] : [named]),
+        ...given,
+      ]
 
       return sf(emitting ? ['--emit', ...sfArgs] : sfArgs)
     }
@@ -172,7 +185,7 @@ export async function j(argv: string[]): Promise<number> {
   }
 
   const previous = runs('j')
-  const interactive = isInteractive() && parsed.values.json !== true
+  const interactive = isInteractive() && parsed.values.json !== true && parsed.values.list !== true
   let entry: Entry | undefined
   let words = given
 
@@ -192,7 +205,7 @@ export async function j(argv: string[]): Promise<number> {
         fail('the picker needs a terminal', 1)
 
       if (parsed.values.json === true)
-        printJson(found.map(each => ({ id: id(each), key: key(each), runner: each.tag, dir: each.dir, name: each.name, doc: each.doc, parameters: each.parameters })))
+        printJson(entriesJson(found))
       else
         console.log(listing(found))
 

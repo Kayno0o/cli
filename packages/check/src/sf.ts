@@ -1,15 +1,16 @@
-import type { ExitRow } from '@kaynooo/cli-kit'
-import type { Service as ComposeService } from '@kaynooo/cli-kit/compose'
+import type { Colors, ExitRow } from '@kaynooo/cli-kit'
+import type { Service as ComposeService, Placement, PlaceSettings } from '@kaynooo/cli-kit/compose'
 import type { Row } from '@kaynooo/cli-kit/picker'
 import type { Arg } from '@kaynooo/cli-kit/term-pick'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
-import { cacheFolder, captureOutput, fail, ignoredFolders, isInteractive, paint, parse, printJson, readUserConfig } from '@kaynooo/cli-kit'
-import { findComposeDir, readServices } from '@kaynooo/cli-kit/compose'
+import { cacheFolder, captureOutput, fail, ignoredFolders, isInteractive, jsonOption, outputMode, paint, parse, printJson, readUserConfig } from '@kaynooo/cli-kit'
+import { argvIn, findComposeDir, place, readServices } from '@kaynooo/cli-kit/compose'
 import { byRecency, pick, record, runs, table } from '@kaynooo/cli-kit/picker'
 import { input } from '@kaynooo/cli-kit/prompt'
 import { emit, list } from '@kaynooo/cli-kit/term-pick'
+import { splitLast } from './j-args'
 
 interface Argument {
   name: string
@@ -51,12 +52,18 @@ const usage = `j sf [--service <name>] [command] [args...]
 j sf -
 
 Picks a Symfony console command on a terminal and runs it, asking for each required argument; without a terminal (a script, a pipe, an agent) it lists the commands, the form to use there.
-The console is the nearest \`bin/console\` up to the repository root, then those of the child folders (keyed \`api/cache:clear\`), run in the auto-detected or configured PHP compose service when there is one, else with local php.
+The console is the nearest \`bin/console\` up to the repository root, then those of the child folders (keyed \`api/cache:clear\`), run in the auto-detected or configured PHP compose service when there is one (or on the host with \`--host\`), else with local php.
 \`j sf -\` runs the last command again with its arguments, \`j sf <command> [args...]\` runs without the picker, a name the list does not hold going to the console as is.`
 
 const EXITS: ExitRow[] = [['the code of the console', 'a command it ran'], [0, 'it listed the commands'], [1, 'no bin/console here, or it listed no command'], [2, 'a usage error']]
 
-const colors = paint({ isTTY: true })
+const sfOptions = {
+  service: { type: 'string', short: 's', aliases: ['in'], conflicts: ['host'], description: 'compose service running PHP (overrides auto-detection and config.jsonc#sf.service)' },
+  host: { type: 'boolean', conflicts: ['service'], description: 'run on the host with local php even when a compose service mounts the folder' },
+  list: { type: 'boolean', short: 'l', description: 'list the commands without opening the picker' },
+  json: jsonOption('[{ name, command, dir, description, signature, arguments, options }]'),
+} as const
+
 const MARKUP = /<(info|comment|question|error)>(.*?)<\/\1>/gs
 const TAGS = { info: 'green', comment: 'yellow', question: 'cyan', error: 'red' } as const
 const LINKS = /<\/?href[^>]*>/g
@@ -64,8 +71,10 @@ const NAME_PARTS = /[-_]/
 const PHP_PROFILE = /\b(?:php|frankenphp)\b/i
 const PHPMYADMIN = /phpmyadmin/i
 
-/** Symfony's console markup, in the colors the console itself gives it. */
-export function marked(text: string): string {
+/** Symfony's console markup, in the colors the console itself gives it, respecting `--plain`, `NO_COLOR` and TTY. */
+export function marked(text: string, stream: { isTTY?: boolean } = process.stdout): string {
+  const colors = paint(stream)
+
   return text.replace(MARKUP, (_, tag: keyof typeof TAGS, inner: string) => colors[TAGS[tag]](inner)).replace(LINKS, '')
 }
 
@@ -125,19 +134,43 @@ function configuredService(): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined
 }
 
-async function consoleAt(dir: string, serviceOverride?: string): Promise<Console> {
-  const absDir = resolve(dir)
-  const composeDir = findComposeDir(absDir)
-  const composeServices = composeDir === undefined ? undefined : await readServices(composeDir)
-  const php = composeServices === undefined ? undefined : phpService(composeServices, serviceOverride ?? configuredService())
+function mountsDir(service: ComposeService, absDir: string): boolean {
+  return service.mounts.some((mount) => {
+    const inside = relative(mount.source, absDir)
 
-  if (composeDir !== undefined && php !== undefined) {
-    const relCompose = relative(process.cwd(), composeDir) || '.'
+    return !inside.startsWith('..') && !inside.startsWith('/')
+  })
+}
+
+export async function consoleAt(dir: string, settings: PlaceSettings = {}): Promise<Console> {
+  const absDir = resolve(dir)
+  let placement: Placement | undefined
+
+  if (settings.service !== undefined) {
+    // Explicit -s/--service/--in: fail cleanly if no compose project, no docker, unknown service, or service does not mount dir.
+    placement = await place(absDir, 'php', settings)
+  }
+  else if (settings.host !== true) {
+    const composeDir = findComposeDir(absDir)
+    const composeServices = composeDir === undefined ? undefined : await readServices(composeDir)
+    const mounting = (composeServices ?? []).filter(candidate => mountsDir(candidate, absDir))
+    const php = mounting.length === 0 ? undefined : phpService(mounting, configuredService())
+
+    if (php !== undefined) {
+      placement = Bun.which('docker', { PATH: process.env.PATH ?? '' }) === null
+        ? await place(absDir, 'php')
+        : await place(absDir, 'php', { service: php })
+    }
+  }
+
+  if (placement !== undefined) {
+    const relCompose = relative(process.cwd(), placement.composeDir) || '.'
+    const exec = argvIn(placement, ['bin/console'])
 
     return {
       dir,
-      run: [...fromDir(relCompose, ['docker', 'compose']), 'exec', php, 'bin/console'],
-      list: { argv: ['docker', 'compose', 'exec', '-T', php, 'bin/console'], cwd: composeDir, env: process.env },
+      run: fromDir(relCompose, exec),
+      list: { argv: exec, cwd: placement.composeDir, env: process.env },
     }
   }
 
@@ -150,11 +183,11 @@ export function hasConsole(dir = '.'): boolean {
 }
 
 /** The console of this folder or its nearest parent, then those of the child folders. */
-async function consoles(serviceOverride?: string): Promise<Console[]> {
+async function consoles(settings: PlaceSettings = {}): Promise<Console[]> {
   const here = up('.').find(dir => existsSync(join(dir, 'bin/console')))
   const dirs = [...(here === undefined ? [] : [here]), ...children().filter(dir => existsSync(join(dir, 'bin/console')))]
 
-  return Promise.all([...new Set(dirs)].map(async dir => consoleAt(dir, serviceOverride)))
+  return Promise.all([...new Set(dirs)].map(async dir => consoleAt(dir, settings)))
 }
 
 function cached(dir: string): string {
@@ -191,8 +224,8 @@ export async function live(app: Console): Promise<Command[]> {
   return commands
 }
 
-async function entries(fresh: boolean, serviceOverride?: string): Promise<Entry[]> {
-  const found = await consoles(serviceOverride)
+async function entries(fresh: boolean, settings: PlaceSettings = {}): Promise<Entry[]> {
+  const found = await consoles(settings)
   const lists = await Promise.all(found.map(async app => (fresh ? live(app) : fromCache(app.dir) ?? live(app))))
 
   return found.flatMap((app, index) => lists[index]!.map(command => ({ app, command })))
@@ -204,7 +237,7 @@ export function key(entry: Entry): string {
 }
 
 /** The namespace dimmed, the command standing out: `cache:` in `cache:clear`. */
-function named(name: string): string {
+function named(name: string, colors: Colors): string {
   const colon = name.lastIndexOf(':')
 
   return colon === -1 ? name : `${colors.dim(name.slice(0, colon + 1))}${name.slice(colon + 1)}`
@@ -233,9 +266,11 @@ export function entryJson(entry: Entry) {
 }
 
 function rows(found: Entry[]): Row[] {
+  const colors = paint(process.stderr)
+
   return byRecency(found, runs('sf'), key).map(entry => ({
     hidden: [entry.app.dir, entry.command.name],
-    cells: [entry.app.dir === '.' ? named(entry.command.name) : `${colors.dim(`${entry.app.dir}/`)}${named(entry.command.name)}`, colors.cyan(signature(entry.command)), colors.dim(entry.command.description)],
+    cells: [entry.app.dir === '.' ? named(entry.command.name, colors) : `${colors.dim(`${entry.app.dir}/`)}${named(entry.command.name, colors)}`, colors.cyan(signature(entry.command)), colors.dim(entry.command.description)],
   }))
 }
 
@@ -246,6 +281,7 @@ function preview(dir: string, name: string): void {
   if (!command)
     return
 
+  const colors = paint(process.stdout)
   const lines = [
     colors.bold(command.description),
     '',
@@ -256,7 +292,7 @@ function preview(dir: string, name: string): void {
     ...(command.help ? ['', colors.yellow('Help:'), command.help] : []),
   ]
 
-  console.log(marked(lines.join('\n')))
+  console.log(marked(lines.join('\n'), process.stdout))
 }
 
 function takesNext(command: Command, word: string): boolean {
@@ -351,7 +387,7 @@ function listing(found: Entry[]): string {
   return sorted.map((entry, index) => `${labels[index]!.padEnd(width)}  ${entry.command.description}`.trimEnd()).join('\n')
 }
 
-async function hidden(flag: string, rest: string[]): Promise<number | undefined> {
+async function hidden(flag: string, rest: string[], termList: boolean): Promise<number | undefined> {
   if (flag === '--show') {
     preview(rest[0] ?? '.', rest[1] ?? '')
 
@@ -370,10 +406,10 @@ async function hidden(flag: string, rest: string[]): Promise<number | undefined>
     return 0
   }
 
-  if (flag !== '--list' && flag !== '--names')
+  if (!termList && flag !== '--names')
     return undefined
 
-  const refreshed = flag === '--list' && (await consoles()).some(found => fromCache(found.dir) !== undefined)
+  const refreshed = termList && (await consoles()).some(found => fromCache(found.dir) !== undefined)
   const found = await entries(false)
 
   if (flag === '--names') {
@@ -383,7 +419,7 @@ async function hidden(flag: string, rest: string[]): Promise<number | undefined>
   }
 
   if (refreshed)
-    Bun.spawn([process.execPath, process.argv[1]!, '--rows'], { stdio: ['ignore', 'ignore', 'ignore'] }).unref()
+    Bun.spawn([process.execPath, process.argv[1]!, 'sf', '--rows'], { stdio: ['ignore', 'ignore', 'ignore'] }).unref()
 
   list(byRecency(found, runs('sf'), key).map(entry => ({
     label: [key(entry), signature(entry.command)].filter(Boolean).join(' '),
@@ -397,37 +433,38 @@ async function hidden(flag: string, rest: string[]): Promise<number | undefined>
 
 export async function sf(args: string[]): Promise<number> {
   const [flag = ''] = args
-
-  if (args.length <= 2 && args.includes('--json') && (flag === '--json' || flag === '--list')) {
-    const found = await entries(false)
-
-    printJson(byRecency(found, runs('sf'), key).map(entryJson))
-
-    return 0
-  }
-
-  const flagged = await hidden(flag, args.slice(1))
+  const termList = args.length === 1 && flag === '--list' && outputMode(process.stdout) === 'pipe'
+  const flagged = await hidden(flag, args.slice(1), termList)
 
   if (flagged !== undefined)
     return flagged
 
   const emitting = flag === '--emit'
   const words = emitting ? args.slice(1) : args
-  const last = words[0] === '-'
-  const parsed = parse(last ? [] : words, usage, {
-    service: { type: 'string', short: 's', description: 'compose service running PHP (overrides auto-detection and config.jsonc#sf.service)' },
-  }, {
+  const last = splitLast(words, sfOptions)
+  const parsed = parse(last ? last.own : words, usage, sfOptions, {
     positionals: ['[command]'],
     trailing: true,
     exits: EXITS,
     replaces: 'bin/console typed in the php container, with the command names and arguments looked up by hand',
-    examples: ['j sf', ['j sf cache:clear', 'run it without the picker'], ['j sf -s app cache:clear', 'target a custom PHP service'], ['j sf -', 'the last command again, with its arguments']],
+    examples: ['j sf', ['j sf cache:clear', 'run it without the picker'], ['j sf -s app cache:clear', 'target a custom PHP service'], ['j sf -s app --json', 'list commands as JSON from a custom service'], ['j sf --host cache:clear', 'run with local php instead of compose'], ['j sf -', 'the last command again, with its arguments']],
   })
-  const [command] = parsed.positionals
-  const given = last ? words.slice(1) : parsed.rest ?? []
-  const serviceOverride = parsed.values.service
-  const refreshed = command === undefined && !last && (await consoles(serviceOverride)).some(found => fromCache(found.dir) !== undefined)
-  const found = await entries(false, serviceOverride)
+  const command = last ? undefined : parsed.positionals[0]
+  const given = last ? last.rest : parsed.rest ?? []
+  const settings: PlaceSettings = { service: parsed.values.service, host: parsed.values.host }
+  const json = parsed.values.json === true
+  const listOnly = parsed.values.list === true
+
+  if (json && command === undefined && !last) {
+    const found = await entries(false, settings)
+
+    printJson(byRecency(found, runs('sf'), key).map(entryJson))
+
+    return 0
+  }
+
+  const refreshed = command === undefined && !last && !listOnly && (await consoles(settings)).some(found => fromCache(found.dir) !== undefined)
+  const found = await entries(false, settings)
 
   if (last) {
     const previous = runs('sf')[0]
@@ -445,7 +482,7 @@ export async function sf(args: string[]): Promise<number> {
     if (entry !== undefined)
       return execute(emitting, key(entry), key(entry), commandFor(entry, given))
 
-    const [first] = await consoles(serviceOverride)
+    const [first] = await consoles(settings)
 
     if (first === undefined)
       fail('no bin/console here', 1)
@@ -456,7 +493,7 @@ export async function sf(args: string[]): Promise<number> {
   if (found.length === 0)
     fail('no bin/console here, or it listed no command', 1)
 
-  if (!isInteractive()) {
+  if (listOnly || !isInteractive()) {
     if (emitting)
       fail('the picker needs a terminal', 1)
 
@@ -469,9 +506,9 @@ export async function sf(args: string[]): Promise<number> {
     prompt: 'sf> ',
     searched: 1,
     preview: `${process.execPath} ${process.argv[1]} sf --show {1} {2}`,
-    reload: refreshed ? { onOpen: true, run: async () => ({ rows: rows(await entries(true, serviceOverride)) }) } : undefined,
+    reload: refreshed ? { onOpen: true, run: async () => ({ rows: rows(await entries(true, settings)) }) } : undefined,
   })
-  const entry = picked && (await entries(false, serviceOverride)).find(candidate => candidate.app.dir === picked.hidden[0] && candidate.command.name === picked.hidden[1])
+  const entry = picked && (await entries(false, settings)).find(candidate => candidate.app.dir === picked.hidden[0] && candidate.command.name === picked.hidden[1])
 
   return entry === undefined ? 1 : execute(emitting, key(entry), key(entry), commandFor(entry, []))
 }

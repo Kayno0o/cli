@@ -182,7 +182,7 @@ export async function candidates(scope: Scope, defaultCommand: string | undefine
     return fallback !== undefined && 'run' in fallback ? leafCandidates(fallback.run, words) : []
   }
 
-  return 'commands' in command ? candidates(scopeOf(command.commands, command.extraCommands, command.aliases), undefined, rest, [...before, word]) : leafCandidates(command.run, rest)
+  return 'commands' in command ? candidates(scopeOf(command.commands, command.extraCommands, command.aliases), command.defaultCommand, rest, [...before, word]) : leafCandidates(command.run, rest)
 }
 
 // The words after a leading `--flag`, or the value of `--flag=value` and the rest.

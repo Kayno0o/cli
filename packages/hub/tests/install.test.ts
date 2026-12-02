@@ -132,20 +132,21 @@ describe('cli add, remove and update', () => {
     expect(refusal).toContain('nope')
   })
 
-  test('cli remove works non-interactively and supports --dry-run', async () => {
+  test('cli remove works non-interactively, accepts multiple names and supports --dry-run', async () => {
     put('@kaynooo/cli-edit', '0.1.0')
+    put('@kaynooo/cli-git', '0.1.0')
 
     const { host, ran } = recording([])
-    const removed = await capture(async () => remove(['edit', '--dry-run'], host))
+    const removed = await capture(async () => remove(['edit', 'git', '--dry-run'], host))
 
     expect(removed.result).toBe(0)
-    expect(removed.out).toContain('bun remove -g @kaynooo/cli-edit')
+    expect(removed.out).toContain('bun remove -g @kaynooo/cli-edit @kaynooo/cli-git')
     expect(ran).toEqual([])
 
-    const actual = await capture(async () => remove(['edit'], host))
+    const actual = await capture(async () => remove(['edit', 'git'], host))
 
     expect(actual.result).toBe(0)
-    expect(ran).toEqual(['bun remove -g @kaynooo/cli-edit'])
+    expect(ran).toEqual(['bun remove -g @kaynooo/cli-edit @kaynooo/cli-git'])
   })
 
   test('cli update updates installed packages and completions without running unrelated tea/hooks checks', async () => {

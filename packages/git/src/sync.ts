@@ -59,17 +59,19 @@ async function syncTargetBranch(repo: Repo, target: string, pull: boolean): Prom
   if ((await git(['-C', dir, 'rev-parse', '--verify', '-q', `refs/heads/${target}`])).code !== 0)
     return refused(`no local branch named ${target}`)
 
-  const upstreamRead = await git(['-C', dir, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', `${target}@{upstream}`])
+  const upstreamFull = await git(['-C', dir, 'rev-parse', '--symbolic-full-name', `${target}@{upstream}`])
 
-  if (upstreamRead.code !== 0)
+  if (upstreamFull.code !== 0)
     return skipped('no upstream, fetched only')
 
-  const upstream = upstreamRead.stdout.trim()
+  const fullUpstream = upstreamFull.stdout.trim()
+  const upstreamShort = await git(['-C', dir, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', `${target}@{upstream}`])
+  const upstream = upstreamShort.code === 0 && upstreamShort.stdout.trim() !== '' ? upstreamShort.stdout.trim() : fullUpstream
 
-  if ((await git(['-C', dir, 'rev-parse', '--verify', '-q', upstream])).code !== 0)
+  if ((await git(['-C', dir, 'rev-parse', '--verify', '-q', fullUpstream])).code !== 0)
     return skipped('upstream gone, fetched only', upstream)
 
-  const counts = await git(['-C', dir, 'rev-list', '--left-right', '--count', `${target}...${upstream}`])
+  const counts = await git(['-C', dir, 'rev-list', '--left-right', '--count', `refs/heads/${target}...${fullUpstream}`])
 
   if (counts.code !== 0)
     return refused(whyFailed(counts.stderr, 'git rev-list failed'), upstream)
@@ -87,10 +89,8 @@ async function syncTargetBranch(repo: Repo, target: string, pull: boolean): Prom
   if (!pull)
     return { path, branch: target, upstream, commits: behind, outcome: 'fetched' }
 
-  const slash = upstream.indexOf('/')
-  const remote = slash === -1 ? 'origin' : upstream.slice(0, slash)
-  const remoteBranch = slash === -1 ? upstream : upstream.slice(slash + 1)
-  const updated = await git(['-C', dir, 'fetch', remote, `${remoteBranch}:${target}`])
+  // Fast-forward locally from the already-fetched tracking ref so no second network fetch or remote-name split is needed.
+  const updated = await git(['-C', dir, 'fetch', '.', `${fullUpstream}:refs/heads/${target}`])
 
   return updated.code === 0 ? { path, branch: target, upstream, commits: behind, outcome: 'updated' } : refused(whyFailed(updated.stderr, 'git fetch fast-forward failed'), upstream)
 }
@@ -100,7 +100,8 @@ export async function sync(repo: Repo, { pull, branch: targetBranch, env }: { pu
   const { path, dir } = repo
   const refused = (reason: string, branch: string | null = null, upstream: string | null = null): SyncResult => ({ path, branch, upstream, commits: null, outcome: 'refused', reason })
 
-  const fetched = await git(['-C', dir, 'fetch', '--prune'], env)
+  const targetRemote = targetBranch === undefined ? '' : (await git(['-C', dir, 'config', '--get', `branch.${targetBranch}.remote`])).stdout.trim()
+  const fetched = await git(['-C', dir, 'fetch', '--prune', ...(targetRemote === '' ? [] : [targetRemote])], env)
 
   if (fetched.code !== 0)
     return refused(whyFailed(fetched.stderr, 'git fetch failed'), repo.status?.branch ?? null)

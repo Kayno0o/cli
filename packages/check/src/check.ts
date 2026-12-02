@@ -1,27 +1,28 @@
 import type { ExitRow, HeldSignals } from '@kaynooo/cli-kit'
-import type { Placement } from './compose'
+import type { Placement } from '@kaynooo/cli-kit/compose'
 import type { Outcome } from './run'
 import type { Project, Step } from './steps'
-import { watch } from 'node:fs'
+import { existsSync, watch } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import process from 'node:process'
 import { duration, exitCodeOf, fail, formatDuration, header, holdSignals, ignoredFolders, paint, parse, printJson, table, wholeNumber } from '@kaynooo/cli-kit'
+import { place, placeSettings, programOf, shellIn, Stack } from '@kaynooo/cli-kit/compose'
 import { shellQuote } from '@kaynooo/cli-kit/shell'
-import { place, placeSettings, programOf, shellIn, Stack } from './compose'
 import { runFixers } from './fix'
 import { changedPaths, narrow } from './narrow'
 import { options, pick } from './options'
 import { lastFailed, lastResults, logDirectory, outcomeJson, printOutcome, refusedStep, RESULTS_FILE, runStep } from './run'
 import { discoverProjects, loadCheckConfig, STEP_NAMES } from './steps'
 
-const usage = `check [path|workspace...] [--only <steps>] [--changed [--base <ref>]] [--failed] [--fail-fast] [--retry <n>] [--watch] [--quiet] [--timeout <duration>] [--slot | --no-slot] [--lock <name>] [--parallel] [--in <service> | --host] [--list]
-check --fix [--only <fixers>] [--changed [--base <ref>]] [--timeout <duration>] [--in <service> | --host] [--list]
+const usage = `check [path|workspace...] [--only <steps>] [--changed [--base <ref>]] [--failed] [--fail-fast] [--retry <n>] [--watch] [--quiet] [--timeout <duration>] [--slot | --no-slot] [--lock <name>] [--parallel | --no-parallel] [--in <service> | --host] [--list]
+check --fix [path|workspace...] [--only <fixers>] [--changed [--base <ref>]] [--timeout <duration>] [--in <service> | --host] [--list]
+check fix [path|workspace...] [...]
 
 Runs the repo's typecheck, lint, fmt and test steps (\`check --fix\` to auto-fix and format) across package.json, composer.json, deno.json, Justfile, Makefile, Taskfile, mise, pyproject.toml, Go, Rust, Python, PHP or .checkrc.json; a folder with no steps runs its subfolders and workspaces.
 A step runs inside the running compose service that mounts its folder and never starts one, and queues for a machine-wide slot when \`slot\` is installed.
 A passing step prints one line, a failing one structured errors, and each step's full log is saved to the file its line ends with.
-With --fix, the project's fix, lint:fix and fmt or format scripts run instead, then the formatters its files call for (php-cs-fixer, \`just --fmt\`, go fmt, cargo fmt, ruff), and the files they changed are listed.`
+With --fix (or \`check fix\`), the project's fix, lint:fix and fmt or format scripts run instead, then the formatters its files call for (php-cs-fixer, \`just --fmt\`, go fmt, cargo fmt, ruff), and the files they changed are listed.`
 
 const EXITS: ExitRow[] = [[0, 'every step passed'], [1, 'one failed'], [2, 'bad usage, no step is found or a step timed out']]
 const WATCH_DEBOUNCE_MS = 200
@@ -100,11 +101,12 @@ interface RunConfig {
   failFast: boolean
   retries: number
   json: boolean
+  ndjson?: boolean
   quiet: boolean
 }
 
 async function runOnce(config: RunConfig, held: HeldSignals): Promise<number> {
-  const { cwd, steps, slotting, lock, timeoutMs, parallel, failFast, retries, json, quiet } = config
+  const { cwd, steps, slotting, lock, timeoutMs, parallel, failFast, retries, json, ndjson = false, quiet } = config
   const directory = await logDirectory(cwd)
   const stack = new Stack()
   const width = Math.max(...steps.map(step => step.label.length))
@@ -137,11 +139,12 @@ async function runOnce(config: RunConfig, held: HeldSignals): Promise<number> {
     const retryNote = attempts > 1 ? `attempt ${attempts}/${retries + 1}` : undefined
     const notes = [step.note, retryNote, step.placement === undefined ? undefined : `in ${step.placement.service}`].filter((each): each is string => each !== undefined)
     const described = notes.length === 0 ? step.command : `${step.command} (${notes.join(', ')})`
+    const entry = outcomeJson(step.label, step.command, logFile, outcome, step.placement?.service, step.dir)
 
     if (!json && !(quiet && outcome.ok))
-      printOutcome(step.label, width, described, logFile, outcome, step.dir)
+      printOutcome(step.label, width, described, logFile, outcome, step.dir, entry.failed)
 
-    outcomes.push(outcomeJson(step.label, step.command, logFile, outcome, step.placement?.service, step.dir))
+    outcomes.push(entry)
   }
 
   if (parallel) {
@@ -189,10 +192,15 @@ async function runOnce(config: RunConfig, held: HeldSignals): Promise<number> {
 
   await writeFile(join(directory, RESULTS_FILE), JSON.stringify([...kept, ...ran]), { mode: 0o600 })
 
-  if (json)
-    printJson(outcomes)
-  else if (heading !== '' || (quiet && !outcomes.every(outcome => outcome.ok)))
+  if (json) {
+    if (ndjson)
+      console.log(JSON.stringify(outcomes))
+    else
+      printJson(outcomes)
+  }
+  else if (heading !== '' || (quiet && !outcomes.every(outcome => outcome.ok))) {
     console.log(summaryLine(outcomes))
+  }
 
   if (held.signal !== undefined)
     return exitCodeOf(null, held.signal)
@@ -215,9 +223,29 @@ function shouldIgnoreWatchPath(filename: string | null): boolean {
 async function watchAndRun(config: RunConfig, dirs: string[]): Promise<number> {
   const held = holdSignals()
   const watchers: ReturnType<typeof watch>[] = []
+  const runConfig = config.json ? { ...config, ndjson: true } : config
+  let activeChild: Parameters<HeldSignals['forward']>[0] | undefined
+  let stopWatch: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let running = false
   let pending = false
+
+  held.forward({
+    kill: (signal) => {
+      activeChild?.kill(signal)
+      stopWatch?.()
+    },
+  })
+
+  const stepSignals: HeldSignals = {
+    get signal() {
+      return held.signal
+    },
+    forward: (child) => {
+      activeChild = child
+    },
+    release: held.release,
+  }
 
   const trigger = async () => {
     if (running) {
@@ -229,9 +257,10 @@ async function watchAndRun(config: RunConfig, dirs: string[]): Promise<number> {
     running = true
 
     try {
-      await runOnce(config, held)
+      await runOnce(runConfig, stepSignals)
     }
     finally {
+      activeChild = undefined
       running = false
     }
 
@@ -247,17 +276,22 @@ async function watchAndRun(config: RunConfig, dirs: string[]): Promise<number> {
     if (held.signal !== undefined)
       return exitCodeOf(null, held.signal)
 
-    console.log(paint(process.stdout).dim('watching for changes (Ctrl-C to stop)...'))
+    if (!config.json)
+      console.log(paint(process.stdout).dim('watching for changes (Ctrl-C to stop)...'))
 
     await new Promise<void>((resolveDone) => {
-      const done = () => {
+      stopWatch = () => {
         if (timer !== undefined)
           clearTimeout(timer)
 
         resolveDone()
       }
 
-      held.forward({ kill: () => done() })
+      if (held.signal !== undefined) {
+        stopWatch()
+
+        return
+      }
 
       for (const dir of new Set(dirs)) {
         watchers.push(watch(dir, { recursive: true }, (_event, filename) => {
@@ -287,7 +321,18 @@ async function watchAndRun(config: RunConfig, dirs: string[]): Promise<number> {
 
 // Runs the repo's steps in order and prints one line each, with what failed under a failing one; returns 0 only when every step passed.
 export async function check(args: string[], cwd = process.cwd()): Promise<number> {
-  const parsed = parse(args, usage, options, {
+  const effectiveArgs = args[0] === 'fix' && !existsSync(resolve(cwd, 'fix')) ? ['--fix', ...args.slice(1)] : args
+  const separator = effectiveArgs.indexOf('--')
+  const ownFlags = separator === -1 ? effectiveArgs : effectiveArgs.slice(0, separator)
+
+  if (ownFlags.includes('--slot') && ownFlags.includes('--no-slot'))
+    fail('--slot and --no-slot exclude each other')
+
+  if (ownFlags.includes('--parallel') && ownFlags.includes('--no-parallel'))
+    fail('--parallel and --no-parallel exclude each other')
+
+  const parsed = parse(effectiveArgs, usage, options, {
+    allowNegative: true,
     exits: EXITS,
     positionals: ['[path...]'],
     replaces: 'chaining docker compose exec <service> bun run check | tail, lint and test by hand, or bun run check && bun run lint && bun run test read through tail, and with --fix each fixer and formatter run by hand',
@@ -303,7 +348,13 @@ export async function check(args: string[], cwd = process.cwd()): Promise<number
   const rc = await loadCheckConfig(cwd)
 
   if (parsed.values.fix === true) {
-    for (const flag of ['failed', 'slot', 'no-slot', 'parallel', 'fail-fast', 'watch'] as const) {
+    if (parsed.values.slot === false)
+      fail('--no-slot does not apply to --fix')
+
+    if (parsed.values.parallel === false)
+      fail('--no-parallel does not apply to --fix')
+
+    for (const flag of ['failed', 'slot', 'parallel', 'fail-fast', 'watch'] as const) {
       if (parsed.values[flag] === true)
         fail(`--${flag} does not apply to --fix`)
     }
@@ -311,16 +362,13 @@ export async function check(args: string[], cwd = process.cwd()): Promise<number
     if (parsed.values.retry !== undefined || parsed.values.lock !== undefined)
       fail('--retry and --lock do not apply to --fix')
 
-    return runFixers(parsed.values, cwd)
+    return runFixers(parsed.values, cwd, parsed.positionals, rc)
   }
 
   const timeoutRaw = parsed.values.timeout ?? rc?.timeout
   const timeoutMs = timeoutRaw === undefined ? undefined : duration(timeoutRaw, 'timeout', 0)
   const retries = parsed.values.retry === undefined ? 0 : wholeNumber(parsed.values.retry, '--retry', 0, 0)
   const lock = parsed.values.lock ?? rc?.lock
-
-  if (parsed.values.slot === true && parsed.values['no-slot'] === true)
-    fail('--slot and --no-slot exclude each other')
 
   const hasSlot = Bun.which('slot', { PATH: process.env.PATH ?? '' }) !== null
 
@@ -331,7 +379,7 @@ export async function check(args: string[], cwd = process.cwd()): Promise<number
   if (parsed.values.slot === true && !hasSlot)
     console.error('slot bin not found, running unqueued: bun install -g @kaynooo/cli-wait')
 
-  const slotting = parsed.values['no-slot'] !== true && hasSlot
+  const slotting = parsed.values.slot !== false && hasSlot
   const targets = parsed.positionals
   const projects = await discoverProjects(cwd, targets)
   const found = projects.flatMap(project => project.steps.map(step => ({ ...step, project, label: project.name === undefined ? step.name : `${project.name}/${step.name}` })))
@@ -374,7 +422,7 @@ export async function check(args: string[], cwd = process.cwd()): Promise<number
     slotting,
     lock,
     timeoutMs,
-    parallel: parsed.values.parallel === true || rc?.parallel === true,
+    parallel: parsed.values.parallel ?? rc?.parallel === true,
     failFast: parsed.values['fail-fast'] === true || rc?.failFast === true,
     retries,
     json,

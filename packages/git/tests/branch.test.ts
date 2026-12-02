@@ -201,4 +201,31 @@ describe('in a clone', () => {
     expect(out()).toContain('work')
     expect((JSON.parse(out('--json')) as { name: string }[]).map(each => each.name)).toContain('work')
   })
+
+  test('gb --json emits structured JSON for create, switch, rename and delete', () => {
+    const created = gb('-c', 'json-topic', '--json')
+
+    expect(created.exitCode).toBe(0)
+    expect(JSON.parse(created.stdout.toString())).toEqual({ action: 'create', branch: 'json-topic' })
+
+    const already = gb('json-topic', '--json')
+
+    expect(already.exitCode).toBe(0)
+    expect(JSON.parse(already.stdout.toString())).toEqual({ action: 'switch', branch: 'json-topic', alreadyCurrent: true })
+
+    const renamed = gb('-m', 'json-renamed', '--json')
+
+    expect(renamed.exitCode).toBe(0)
+    expect(JSON.parse(renamed.stdout.toString())).toEqual({ action: 'rename', from: 'json-topic', to: 'json-renamed' })
+
+    const switched = gb('main', '--json')
+
+    expect(switched.exitCode).toBe(0)
+    expect(JSON.parse(switched.stdout.toString())).toEqual({ action: 'switch', branch: 'main' })
+
+    const deleted = gb('-d', 'json-renamed', '--json')
+
+    expect(deleted.exitCode).toBe(0)
+    expect(JSON.parse(deleted.stdout.toString())).toEqual({ action: 'delete', branch: 'json-renamed', force: false })
+  })
 })

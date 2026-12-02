@@ -2,7 +2,7 @@ import type { AuthorInfo, ChangelogOptions } from '../../src/changelog/types'
 import { join } from 'node:path'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
-import { deleteRelease, deleteRemoteTag, getRelease, hasRemoteTag, hasTagOnGitea, resolveAuthorInfo, uploadAssets } from '../../src/changelog/gitea'
+import { deleteRelease, deleteRemoteTag, getRelease, hasRemoteTag, hasTagOnGitea, resolveAuthorInfo, sendRelease, uploadAssets } from '../../src/changelog/gitea'
 
 const tempDir = tempDirs()
 
@@ -61,10 +61,12 @@ it('encodes the tag in the release and tag urls and bounds every request in time
   }) as typeof fetch)
 
   const withRelease = { ...options, releaseRepo: 'owner/release' }
+  const logSpy = spyOn(console, 'log')
 
   await getRelease(withRelease, 'v1/a#b')
   await hasRemoteTag(withRelease, 'v1/a#b')
   await hasTagOnGitea('v1/a#b', options)
+  await hasTagOnGitea('v1/a#b', withRelease)
   await deleteRelease(withRelease, 1)
   await deleteRemoteTag(withRelease, 'v1/a#b')
 
@@ -72,10 +74,12 @@ it('encodes the tag in the release and tag urls and bounds every request in time
     'https://forge.example/api/v1/repos/owner/release/releases/tags/v1%2Fa%23b',
     'https://forge.example/api/v1/repos/owner/release/tags/v1%2Fa%23b',
     'https://forge.example/api/v1/repos/owner/repo/tags/v1%2Fa%23b',
+    'https://forge.example/api/v1/repos/owner/release/tags/v1%2Fa%23b',
     'https://forge.example/api/v1/repos/owner/release/releases/1',
     'https://forge.example/api/v1/repos/owner/release/tags/v1%2Fa%23b',
   ])
   expect(seen.every(s => s.signal instanceof AbortSignal)).toBe(true)
+  expect(logSpy).not.toHaveBeenCalled()
 })
 
 it('counts the assets it could not upload', async () => {
@@ -146,5 +150,34 @@ describe('on GitHub', () => {
 
     expect(await uploadAssets(github, [file])).toBe(0)
     expect(uploads).toEqual([{ url: 'https://uploads.github.com/repos/owner/repo/releases/7/assets?name=a.txt', type: 'application/octet-stream', body: 'a' }])
+  })
+})
+
+describe('sendRelease and GitLab asset refusal', () => {
+  it('never writes to console.log directly and routes status to the optional logger', async () => {
+    const logSpy = spyOn(console, 'log')
+    const logged: string[] = []
+
+    spyOn(globalThis, 'fetch').mockImplementation((async (input: string | URL | Request) => {
+      if (String(input).includes('/releases/tags/'))
+        return new Response('not found', { status: 404 })
+
+      return Response.json({ id: 1, name: 'v1.0.0', url: 'https://forge.example/api/v1/repos/owner/repo/releases/1', html_url: 'https://forge.example/owner/repo/releases/tag/v1.0.0' })
+    }) as typeof fetch)
+
+    const url = await sendRelease({ ...options, releaseRepo: 'owner/repo', to: 'v1.0.0' }, 'notes', line => logged.push(line))
+
+    expect(url).toBe('https://forge.example/owner/repo/releases/tag/v1.0.0')
+    expect(logSpy).not.toHaveBeenCalled()
+    expect(logged).toEqual(['Creating release notes...', 'Released on https://forge.example/owner/repo/releases/tag/v1.0.0'])
+  })
+
+  it('refuses uploadAssets on GitLab with a clear error instead of hitting a Forgejo endpoint', async () => {
+    const fetchSpy = spyOn(globalThis, 'fetch')
+    const gitlab = { baseUrlApi: 'gitlab.com/api/v4', provider: 'gitlab', repo: 'group/sub/repo', releaseRepo: 'group/sub/repo', token: 'secret', to: 'v1.0.0' } as ChangelogOptions
+
+    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
+    await expect(uploadAssets(gitlab, ['dist/app.tar.gz'])).rejects.toThrow('not supported on GitLab')
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import process from 'node:process'
-import { configBase, configuredForge, fail, readUserConfig, runTool } from '@kaynooo/cli-kit'
+import { configBase, configuredForge, fail, readMainConfig, readUserConfig, runTool } from '@kaynooo/cli-kit'
 
 export type Provider = 'forgejo' | 'github' | 'gitlab'
 
@@ -35,7 +35,7 @@ export interface GhLogin {
 const PORT = /:\d+$/
 const GIT_SUFFIX = /\.git$/i
 const TRAILING_SLASHES = /\/+$/
-const SCP_REMOTE = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)(.+)$/
+const SCP_REMOTE = /^(?:[^@/\s]+@)?([^:/\s]+):(?:\d+:)?(?!\/\/)(.+)$/
 const URL_REMOTE = /^[a-z+]+:\/\/(?:[^@/\s]+@)?(\[[^\]]+\]|[^:/\s]+)(?::\d+)?\/(.+)$/i
 const REPO_PREFIX = /^(gh|gl|fj|github|gitlab|forgejo):(.+)$/i
 const LOGIN_LINE = /^\s*(-\s+)?([a-z_]+):(.*)$/
@@ -225,11 +225,11 @@ export async function readTeaConfig(): Promise<string> {
   return readText(join(configBase(), 'tea', 'config.yml'))
 }
 
-async function readGlabConfig(): Promise<string> {
+export async function readGlabConfig(): Promise<string> {
   return readText(join(configBase(), 'glab-cli', 'config.yml'))
 }
 
-async function readGhConfig(): Promise<string> {
+export async function readGhConfig(): Promise<string> {
   return readText(join(configBase(), 'gh', 'hosts.yml'))
 }
 
@@ -239,17 +239,55 @@ export async function originRemote(): Promise<{ host: string, repo: string } | u
   return result.code === 0 ? parseRemote(result.stdout) : undefined
 }
 
-// Resolves SSH alias hostnames from config.jsonc#forgeSsh or ~/.config/tea/config.yml ssh_host entries.
-function resolveHostAlias(host: string, teas: TeaLogin[]): string {
+const SSH_HOST_OF = /^(?:[a-z][a-z\d+.-]*:\/\/)?(?:[^@/\s]+@)?([^:/\s]+)/i
+
+function hostFromAddress(value: string): string | undefined {
+  const trimmed = value.trim()
+
+  if (trimmed === '')
+    return undefined
+
+  return URL.canParse(trimmed) ? new URL(trimmed).hostname.toLowerCase() : SSH_HOST_OF.exec(trimmed)?.[1]?.toLowerCase()
+}
+
+// Resolves SSH alias hostnames from config.jsonc#forgeSsh (string address or host map) or ~/.config/tea/config.yml ssh_host entries.
+export function resolveHostAlias(host: string, teas: TeaLogin[]): string {
+  const lower = host.toLowerCase()
+  const rawMain = readMainConfig().forgeSsh
+
+  if (typeof rawMain === 'string' && rawMain.trim() !== '') {
+    const sshHost = hostFromAddress(rawMain)
+    const configured = configuredForge()
+
+    if (sshHost === lower && configured !== undefined)
+      return hostFromAddress(configured.url) ?? configured.host.toLowerCase()
+  }
+
   const forgeSsh = readUserConfig('forgeSsh')
-  const mapped = forgeSsh[host]
+  const mapped = forgeSsh[lower] ?? forgeSsh[host]
 
-  if (typeof mapped === 'string' && mapped !== '')
-    return mapped.toLowerCase()
+  if (typeof mapped === 'string' && mapped.trim() !== '') {
+    const resolved = hostFromAddress(mapped)
 
-  const teaBySsh = teas.find(each => each.sshHost === host)
+    if (resolved !== undefined)
+      return resolved
+  }
 
-  return teaBySsh !== undefined && URL.canParse(teaBySsh.url) ? new URL(teaBySsh.url).hostname.toLowerCase() : host
+  for (const [key, value] of Object.entries(forgeSsh)) {
+    if (key === 'default' || typeof value !== 'string')
+      continue
+
+    if (hostFromAddress(value) === lower) {
+      const resolved = hostFromAddress(key)
+
+      if (resolved !== undefined)
+        return resolved
+    }
+  }
+
+  const teaBySsh = teas.find(each => each.sshHost === lower)
+
+  return teaBySsh !== undefined && URL.canParse(teaBySsh.url) ? new URL(teaBySsh.url).hostname.toLowerCase() : lower
 }
 
 function hostMatchesTea(host: string, login: TeaLogin): boolean {
@@ -270,7 +308,7 @@ function envProvider(): Provider | undefined {
   return raw === 'gitlab' ? 'gitlab' : undefined
 }
 
-async function ghKeyringToken(): Promise<string | undefined> {
+export async function ghKeyringToken(): Promise<string | undefined> {
   if (Bun.which('gh') === null)
     return undefined
 

@@ -73,9 +73,10 @@ describe('guard check and guard hook', () => {
     }
   })
 
-  test('the corpus breaks every rule that runs on both routes except package-manager', async () => {
+  test('the corpus breaks every rule that runs on both routes except package-manager and pkg', async () => {
     const broken = new Set((await Promise.all(CORPUS.map(async command => checkCommand(command, ctx)))).flatMap(verdict => verdict.violations.map(each => each.rule)))
 
-    expect([...broken].sort()).toEqual(RULES.filter(rule => rule.runs === 'check and hook' && rule.name !== 'package-manager').map(rule => rule.name).sort())
+    expect(RULES.find(rule => rule.name === 'pkg')?.runs).toBe('check and hook')
+    expect([...broken].sort()).toEqual(RULES.filter(rule => rule.runs === 'check and hook' && rule.name !== 'package-manager' && rule.name !== 'pkg').map(rule => rule.name).sort())
   })
 })

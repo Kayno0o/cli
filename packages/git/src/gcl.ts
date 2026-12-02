@@ -88,11 +88,56 @@ export function sshUrlOf(repo: string, base: string): string {
   return `${base}${SSH_BASE_END.test(base) ? '' : separator}${repo.replace(GIT_SUFFIX, '')}.git`
 }
 
-// A string config key, undefined when unset or empty.
-function setting(config: Record<string, unknown>, key: string): string | undefined {
-  const value = config[key]
+function asSshBase(value: string): string {
+  const trimmed = value.trim()
 
-  return typeof value === 'string' && value !== '' ? value : undefined
+  return SCHEME.test(trimmed) || trimmed.includes('@') || trimmed.endsWith('/') ? trimmed : `git@${trimmed}`
+}
+
+// Accepts forgeSsh configured as a string (`git@host` / `ssh://git@host:port`) or an object map (`{"alias": "forge.host"}` / `{"forge.host": "ssh://..."}` / `{"default": "..."}`).
+export function resolveForgeSsh(config: Record<string, unknown>, forgeUrl: string | undefined): string | undefined {
+  const raw = config.forgeSsh
+
+  if (typeof raw === 'string')
+    return raw.trim() === '' ? undefined : raw.trim()
+
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+    return undefined
+
+  const entries = Object.entries(raw as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim() !== '')
+
+  if (entries.length === 0)
+    return undefined
+
+  let forgeHost: string | undefined
+
+  if (forgeUrl !== undefined)
+    forgeHost = SCHEME.test(forgeUrl) ? new URL(forgeUrl).hostname.toLowerCase() : forgeUrl.replace(TRAILING_SLASH, '').toLowerCase()
+
+  if (forgeHost !== undefined) {
+    const direct = entries.find(([key]) => key.toLowerCase() === forgeHost)
+
+    if (direct !== undefined)
+      return asSshBase(direct[1])
+
+    const byTarget = entries.find(([key, value]) => key !== 'default' && value.trim().toLowerCase() === forgeHost)
+
+    if (byTarget !== undefined)
+      return asSshBase(byTarget[0])
+  }
+
+  const fallback = entries.find(([key]) => key === 'default')
+
+  if (fallback !== undefined)
+    return asSshBase(fallback[1])
+
+  if (entries.length === 1) {
+    const [onlyKey, onlyValue] = entries[0]!
+
+    return SCHEME.test(onlyValue) || onlyValue.includes('@') || onlyValue.endsWith('/') ? onlyValue.trim() : asSshBase(onlyKey)
+  }
+
+  return undefined
 }
 
 /** The folder name a clone of the address gets: its last segment without .git. */
@@ -182,8 +227,9 @@ export async function gcl(argv: string[]): Promise<number> {
     ...(values.branch === undefined ? [] : ['--branch', values.branch]),
   ]
 
-  const forgeSsh = setting(readUserConfig('config'), 'forgeSsh')
-  const forge = configuredForge()?.url ?? (forgeSsh === undefined ? undefined : SSH_HOST.exec(forgeSsh)?.[1])
+  const configured = configuredForge()?.url
+  const forgeSsh = resolveForgeSsh(readUserConfig('config'), configured)
+  const forge = configured ?? (forgeSsh === undefined ? undefined : SSH_HOST.exec(forgeSsh)?.[1])
   const url = urlOf(repo, forge)
   const prefixed = FORGE_PREFIX.exec(repo)
   const prefixedHost = prefixed === null ? undefined : PREFIX_HOSTS[prefixed[1]!.toLowerCase()]

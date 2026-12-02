@@ -2,25 +2,39 @@ import type { ExitRow } from '@kaynooo/cli-kit'
 import { existsSync, lstatSync, statSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import process from 'node:process'
-import { fail, formatSize, parse } from '@kaynooo/cli-kit'
+import { fail, formatSize, jsonOption, parse, printJson } from '@kaynooo/cli-kit'
 import { progressLine } from '@kaynooo/cli-kit/progress'
-import { cleanPath, parseTarVerbose } from './entries'
-import { byteProgress, ensureSudo, feedPipeline, need, niced, probe, run, say, TAR_FIDELITY, ZSTD_DECODE_LONG } from './proc'
+import { cleanPath, parseTarVerbose, unsafeEntryReason } from './entries'
+import { byteProgress, ensureSudo, feedPipeline, isWritable, need, niced, run, say, TAR_FIDELITY, ZSTD_DECODE_LONG } from './proc'
 
-const USAGE = `arc unpack <archive.tar.zst> [dest dir]: unpacks an archive made by arc pack into a folder (the current folder by default), refusing to overwrite anything, then checks every file against it
+const USAGE = `arc unpack [--json] <archive.tar.zst> [dest dir]: unpacks an archive made by arc pack into a folder (the current folder by default), refusing to overwrite anything, then checks every file against it
 
 The archive's checksum is tested first, and nothing is extracted when a top-level entry already exists in the destination. Files owned by someone else get their owner back only as root, so sudo is used when the destination is not writable or the archive holds other owners. The archive is kept.`
 
 const EXITS: ExitRow[] = [[0, 'every extracted file matches the archive'], [1, 'anything was refused or failed'], [2, 'a usage error']]
 
+export interface UnpackOptions {
+  json?: boolean
+  quiet?: boolean
+}
+
 export async function unpack(args: string[]): Promise<number> {
-  const { positionals } = parse(args, USAGE, {}, {
+  const { values, positionals } = parse(args, USAGE, {
+    json: jsonOption('{archive, destination, entries, archiveBytes, verified}'),
+  }, {
     exits: EXITS,
     positionals: ['<archive>', '[dest dir]'],
     replaces: 'tar xf into a folder that may already hold files, then a tar --compare by hand',
     examples: ['arc unpack /mnt/backup/old-project.tar.zst ~/restored', ['arc unpack old-project.tar.zst', 'into the current folder']],
   })
   const [given, destination = '.'] = positionals
+
+  return unpackArchive(given, destination, { json: values.json === true })
+}
+
+export async function unpackArchive(given: string, destination = '.', options: UnpackOptions = {}): Promise<number> {
+  const json = options.json === true
+  const quiet = json || options.quiet === true
 
   need('tar')
   need('zstd')
@@ -37,7 +51,8 @@ export async function unpack(args: string[]): Promise<number> {
   const name = basename(archive)
   const archiveSize = statSync(archive).size
 
-  say(`unpacking ${archive} -> ${destDir}`)
+  if (!quiet)
+    say(`unpacking ${archive} -> ${destDir}`)
 
   const progress = progressLine()
   let stepStart = performance.now()
@@ -55,13 +70,13 @@ export async function unpack(args: string[]): Promise<number> {
   }
 
   try {
-    // Pass 1: validate zstd checksum, top-level conflicts and file owners in a single sweep.
+    // Pass 1: validate zstd checksum, path safety, top-level conflicts and file owners in a single sweep.
     startStep(`checking ${name}`, archiveSize)
 
     const listed = await feedPipeline(
       archive,
       niced(['zstd', '-dc', '-q', ZSTD_DECODE_LONG]),
-      ['tar', '--list', '--verbose', '--numeric-owner', '--file=-'],
+      ['tar', '--list', '--verbose', '--numeric-owner', '--absolute-names', '--file=-'],
       { capture: true, onBytes: bytes => progress.update({ step: `checking ${name}`, ...byteProgress(bytes, archiveSize, performance.now() - stepStart) }) },
     )
 
@@ -72,6 +87,14 @@ export async function unpack(args: string[]): Promise<number> {
       return failWith(`could not read '${archive}', nothing extracted`, listed.stderr)
 
     const parsed = parseTarVerbose(listed.stdout)
+
+    for (const entry of parsed) {
+      const reason = unsafeEntryReason(entry)
+
+      if (reason !== undefined)
+        return failWith(reason)
+    }
+
     const tops = new Set(parsed.map(entry => topOf(cleanPath(entry.raw))).filter(Boolean))
 
     for (const top of tops) {
@@ -82,7 +105,7 @@ export async function unpack(args: string[]): Promise<number> {
     // Files owned by someone else only get their owner back when extracted as root.
     const owners = new Set(parsed.map(entry => entry.owner))
     const mine = `${process.getuid?.()}/${process.getgid?.()}`
-    const needsRoot = !await writable(destDir) || owners.size !== 1 || !owners.has(mine)
+    const needsRoot = !isWritable(destDir) || owners.size !== 1 || !owners.has(mine)
     const as = needsRoot ? ['sudo'] : []
 
     if (needsRoot) {
@@ -102,7 +125,7 @@ export async function unpack(args: string[]): Promise<number> {
       archive,
       niced(['zstd', '-dc', '-q', ZSTD_DECODE_LONG]),
       [...as, 'tar', '--extract', '--file=-', `--directory=${destDir}`, '--keep-old-files', '--same-permissions', ...TAR_FIDELITY],
-      { onBytes: bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, archiveSize, performance.now() - stepStart) }) },
+      { capture: quiet, onBytes: bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, archiveSize, performance.now() - stepStart) }) },
     )
 
     if (extracted.codes.some(code => code !== 0))
@@ -124,7 +147,16 @@ export async function unpack(args: string[]): Promise<number> {
     if (compared.codes.some(code => code !== 0))
       return failWith(`the extracted files differ from '${archive}', which is kept`, compared.stderr || compared.stdout.trim())
 
-    progress.done(`every file matches (${formatSize(archiveSize)}), '${archive}' kept`)
+    if (json) {
+      progress.stop()
+      printJson({ archive, destination: destDir, entries: parsed.length, archiveBytes: archiveSize, verified: true })
+    }
+    else if (quiet) {
+      progress.stop()
+    }
+    else {
+      progress.done(`every file matches (${formatSize(archiveSize)}), '${archive}' kept`)
+    }
 
     return 0
   }
@@ -144,8 +176,4 @@ function topOf(entry: string): string {
 
 function exists(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false }) !== undefined
-}
-
-async function writable(dir: string): Promise<boolean> {
-  return (await probe(['test', '-w', dir])).code === 0
 }

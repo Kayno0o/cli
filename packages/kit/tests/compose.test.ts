@@ -1,7 +1,7 @@
 import { chmodSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
-import { compose, composeError, jsonLines } from '../src'
+import { compose, COMPOSE_FILES, composeError, jsonLines } from '../src'
 import { tempDirs } from '../src/test'
 
 const temp = tempDirs()
@@ -75,5 +75,13 @@ describe('the kit source', () => {
     const reads = await Promise.all(files.map(async file => STREAM_TEXT.test(await Bun.file(join(import.meta.dir, '../src', file)).text()) ? file : undefined))
 
     expect(reads.filter(file => file !== undefined)).toEqual([])
+  })
+
+  test('exports COMPOSE_FILES and keeps compose.ts free of heavy shell.ts imports', async () => {
+    expect(COMPOSE_FILES).toEqual(['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'])
+
+    const source = await Bun.file(join(import.meta.dir, '../src/compose.ts')).text()
+
+    expect(source).not.toContain('from \'./shell\'')
   })
 })

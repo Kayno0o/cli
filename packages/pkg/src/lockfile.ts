@@ -23,26 +23,6 @@ function split(resolution: string): Locked | undefined {
   return NOT_REGISTRY.test(target) ? undefined : { name: resolution.slice(0, at), version: target }
 }
 
-// Every registry package a bun.lock pins, once per name and version, sorted.
-export function parseBunLock(text: string): Locked[] {
-  const lock = Bun.JSONC.parse(text) as { packages?: Record<string, unknown[]> } | null
-  const seen = new Map<string, Locked>()
-
-  for (const entry of Object.values(lock?.packages ?? {})) {
-    const resolution = entry[0]
-
-    if (typeof resolution !== 'string')
-      continue
-
-    const locked = split(resolution)
-
-    if (locked !== undefined)
-      seen.set(`${locked.name}@${locked.version}`, locked)
-  }
-
-  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name) || Bun.semver.order(a.version, b.version))
-}
-
 interface LockEntry {
   dependencies?: Record<string, string>
   optionalDependencies?: Record<string, string>

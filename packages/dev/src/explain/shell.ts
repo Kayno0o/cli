@@ -1,4 +1,4 @@
-import { parseCommand, splitCommand } from '@kaynooo/cli-kit/shell'
+import { parseCommand, shellQuote, splitCommand } from '@kaynooo/cli-kit/shell'
 
 export type Operator = '|' | '|&' | '&&' | '||' | ';' | '&'
 
@@ -240,7 +240,7 @@ export function unwrapCommand(words: Word[]): Unwrapped {
   if (words.length < 2)
     return { wrappers: [], assigns: [], words }
 
-  const raw = words.map(word => word.text).join(' ')
+  const raw = words.map(word => shellQuote(word.text)).join(' ')
   const parsed = parseCommand(raw)
 
   if (!parsed.isWrapped || parsed.program === '')
@@ -254,6 +254,10 @@ export function unwrapCommand(words: Word[]): Unwrapped {
   const splitAt = words.length - targetCount
   const prefix = words.slice(0, splitAt)
   const rest = words.slice(splitAt)
+
+  if ((rest[0]?.text.split('/').pop() ?? '') !== parsed.program)
+    return { wrappers: [], assigns: [], words }
+
   const assigns: string[] = []
   const wrapperWords: string[] = []
 

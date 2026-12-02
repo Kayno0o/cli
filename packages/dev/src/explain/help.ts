@@ -14,15 +14,18 @@ const USAGE_LINE = /^usage/i
 const HEADER_LINE = /:$/
 const VERSION_BANNER = /^\S+(?:\s+[-–]|\s+version)?\s+v?\d+(?:\.\d+)+\b/i
 
+const SUBCOMMAND_TOKEN = /^[a-z][\w-]*$/
+const WHITESPACE = /\s+/
+
 interface KitHelpJson {
   synopsis?: string
   summary?: string
   about?: string
-  options?: { name: string, short?: string, type?: 'boolean' | 'string', description?: string }[]
+  options?: { name: string, short?: string, type?: 'boolean' | 'string', description?: string, choices?: readonly string[], multiple?: boolean }[]
 }
 
 // Reads `@kaynooo/cli-*` JSON help emitted under `KIT_HELP=json` into a ManPage directly.
-export function parseKitHelpJson(name: string, raw: string): ManPage | undefined {
+export function parseKitHelpJson(name: string, raw: string, subcommand?: string): ManPage | undefined {
   const trimmed = raw.trim()
 
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}'))
@@ -36,12 +39,23 @@ export function parseKitHelpJson(name: string, raw: string): ManPage | undefined
 
     const options: OptionDoc[] = (data.options ?? []).map((opt) => {
       const flags = [...opt.short === undefined ? [] : [`-${opt.short}`], `--${opt.name}`]
-      const argument = opt.type === 'string' ? opt.name.toUpperCase() : undefined
+      const placeholder = opt.choices !== undefined && opt.choices.length > 0 ? opt.choices.join('|') : opt.name.toUpperCase()
+      const argument = opt.type === 'string' ? placeholder : undefined
 
       return { flags, argument, optional: false, text: opt.description ?? '' }
     })
 
-    return { name, summary: data.summary ?? data.about, options }
+    // A single-command kit CLI ignores a leading positional when `--help` is passed; check whether its synopsis actually names a subcommand.
+    let resolvedName = name
+
+    if (subcommand !== undefined && data.synopsis !== undefined) {
+      const second = data.synopsis.trim().split(WHITESPACE)[1]
+
+      if (second === undefined || !SUBCOMMAND_TOKEN.test(second))
+        resolvedName = name.slice(0, -(subcommand.length + 1))
+    }
+
+    return { name: resolvedName, summary: data.summary ?? data.about, options }
   }
   catch {
     return undefined
@@ -123,7 +137,7 @@ export function loadHelp(name: string, subcommand: string | undefined, env: Reco
       continue
 
     const title = [name, ...args].join(' ')
-    const kitPage = parseKitHelpJson(title, out.stdout)
+    const kitPage = parseKitHelpJson(title, out.stdout, args[0])
 
     if (kitPage !== undefined && (kitPage.options.length > 0 || kitPage.summary !== undefined))
       return kitPage

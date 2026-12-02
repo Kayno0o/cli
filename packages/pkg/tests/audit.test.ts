@@ -2,6 +2,7 @@ import type { AuditContext } from '../src/commands/audit'
 import type { Fetcher } from '../src/registry'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { parseBunLock } from '@kaynooo/cli-kit/audit'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 import { advisoriesFor, filterAdvisories, fixedVersion } from '../src/advisories'
@@ -9,7 +10,7 @@ import { audit, auditPackages, renderAudit } from '../src/commands/audit'
 import { checkPackage } from '../src/commands/check'
 import { loadSettings, parseSettings } from '../src/config'
 import { isLicenseAllowed } from '../src/licenses'
-import { parseBunLock, productionPackages } from '../src/lockfile'
+import { productionPackages } from '../src/lockfile'
 
 const temp = tempDirs()
 
@@ -196,12 +197,12 @@ const LOCK = `{
 describe('parseBunLock', () => {
   test('lists registry packages once per version, leaving workspace and git sources out and reading an npm alias as the package it names', () => {
     expect(parseBunLock(LOCK)).toEqual([
-      { name: '@evil/scoped', version: '2.0.0' },
-      { name: 'evil-lib', version: '1.0.0' },
-      { name: 'gpl-lib', version: '2.0.0' },
-      { name: 'mit-lib', version: '1.0.0' },
-      { name: 'vuln-lib', version: '1.0.0' },
-      { name: 'vuln-lib', version: '1.2.0' },
+      { name: '@evil/scoped', version: '2.0.0', prod: true },
+      { name: 'evil-lib', version: '1.0.0', prod: true },
+      { name: 'gpl-lib', version: '2.0.0', prod: true },
+      { name: 'mit-lib', version: '1.0.0', prod: true },
+      { name: 'vuln-lib', version: '1.0.0', prod: true },
+      { name: 'vuln-lib', version: '1.2.0', prod: true },
     ])
   })
 })
@@ -295,5 +296,40 @@ describe('audit folder lookup', () => {
 
     expect(result).toBe(0)
     expect(err).toContain(`using the lockfile in ${root}`)
+  })
+
+  test('reports the installed version on OSV findings rather than the fixed version', async () => {
+    const root = temp('pkg-audit-osv-')
+
+    await Bun.write(join(root, 'composer.json'), JSON.stringify({ require: { 'symfony/http-kernel': '^6.0' } }))
+    await Bun.write(join(root, 'composer.lock'), JSON.stringify({
+      'packages': [{ name: 'symfony/http-kernel', version: 'v6.4.1' }],
+      'packages-dev': [],
+    }))
+
+    const fetcher: Fetcher = async (url) => {
+      if (url.endsWith('/querybatch'))
+        return Response.json({ results: [{ vulns: [{ id: 'GHSA-osv-1234-5678' }] }] })
+
+      if (url.includes('/vulns/GHSA-osv-1234-5678')) {
+        return Response.json({
+          id: 'GHSA-osv-1234-5678',
+          summary: 'Header spoofing',
+          database_specific: { severity: 'HIGH' },
+          affected: [{ package: { name: 'symfony/http-kernel' }, ranges: [{ events: [{ introduced: '6.0.0' }, { fixed: '6.4.10' }] }] }],
+        })
+      }
+
+      return new Response('{}', { status: 404 })
+    }
+
+    const { result, out } = await capture(async () => audit([root, '--json'], { fetcher }))
+    const findings = JSON.parse(out) as { name: string, version: string, advisories: { ghsa?: string, fixed?: string }[] }[]
+
+    expect(result).toBe(1)
+    expect(findings).toHaveLength(1)
+    expect(findings[0]?.name).toBe('symfony/http-kernel')
+    expect(findings[0]?.version).toBe('6.4.1')
+    expect(findings[0]?.advisories[0]?.fixed).toBe('6.4.10')
   })
 })

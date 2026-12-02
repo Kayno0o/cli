@@ -5,9 +5,9 @@ import { badUsage, capped, configuredNumber, fail, jsonOption, limitOf, limitOpt
 import { isCandidate } from './churn'
 import { listFiles } from './files'
 
-const SETTINGS = readUserConfig('hotspots')
-const DEFAULT_SINCE = typeof SETTINGS.since === 'string' && SETTINGS.since !== '' ? SETTINGS.since : '6 months ago'
-const DEFAULT_BULK = configuredNumber('hotspots', 'bulk', 25)
+const configuredSince = (value: unknown) => typeof value === 'string' && value !== '' ? value : undefined
+const DEFAULT_SINCE = configuredSince(readUserConfig('src').since) ?? configuredSince(readUserConfig('hotspots').since) ?? '6 months ago'
+const DEFAULT_BULK = configuredNumber('src', 'bulk', configuredNumber('hotspots', 'bulk', 25))
 const DEFAULT_LIMIT = 20
 
 const USAGE = `src coupling [options] [dir]: lists pairs of files that frequently change together in git history
@@ -50,7 +50,7 @@ export async function couplingSince(cwd: string, since: string, options: { bulk:
   for (const chunk of logRan.text.split('\x01').slice(1)) {
     const raw = [...new Set(chunk.split('\0').map(item => item.trim()).filter(Boolean))]
 
-    if (raw.length > options.bulk || raw.length < 2)
+    if (raw.length === 0 || raw.length > options.bulk)
       continue
 
     const files = raw
@@ -61,6 +61,9 @@ export async function couplingSince(cwd: string, since: string, options: { bulk:
 
     for (const file of files)
       commits.set(file, (commits.get(file) ?? 0) + 1)
+
+    if (files.length < 2)
+      continue
 
     for (let i = 0; i < files.length; i++) {
       for (let j = i + 1; j < files.length; j++) {

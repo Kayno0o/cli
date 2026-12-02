@@ -1,12 +1,13 @@
 import type { ExitRow, Ran } from '@kaynooo/cli-kit'
 import type { Kind } from '../consumers'
+import type { Manager } from '../manager'
 import type { Fetcher } from '../registry'
 import process from 'node:process'
 import { fail, jsonOption, ok, parse, printJson, problem, runCommand, warn, wholeNumber } from '@kaynooo/cli-kit'
 import { DEFAULT_MIN_AGE_DAYS } from '../analyze'
 import { loadConfigs, loadSettings } from '../config'
 import { addCommand } from '../consumers'
-import { detectManager } from '../manager'
+import { commandFor, detectManager } from '../manager'
 import { checkPackage, render } from './check'
 
 const usage = `pkg add <name>[@version]... [-D] [--optional] [--peer] [--no-exact] [--force] [--dry-run]
@@ -17,15 +18,21 @@ Blocked packages stop before anything is installed unless --force is given.`
 const EXITS: ExitRow[] = [[0, 'every package passed and was installed (or planned with --dry-run)'], [1, 'a package is blocked or the package manager failed'], [2, 'the registry could not be reached or a usage error']]
 
 const options = {
-  'dev': { type: 'boolean', short: 'D', description: 'add to devDependencies' },
-  'optional': { type: 'boolean', short: 'O', description: 'add to optionalDependencies' },
-  'peer': { type: 'boolean', description: 'add to peerDependencies' },
-  'exact': { type: 'boolean', default: true, description: 'pin exact versions (default true, --no-exact for range)' },
+  'dev': { type: 'boolean', short: 'D', conflicts: ['optional', 'peer'], description: 'add to devDependencies' },
+  'optional': { type: 'boolean', short: 'O', conflicts: ['dev', 'peer'], description: 'add to optionalDependencies' },
+  'peer': { type: 'boolean', conflicts: ['dev', 'optional'], description: 'add to peerDependencies' },
+  'exact': { type: 'boolean', default: true, negative: 'install a ^ range instead of pinning the exact version' },
   'force': { type: 'boolean', description: 'install even when a package is blocked by safety checks' },
   'dry-run': { type: 'boolean', description: 'check and print the install command without running it' },
   'min-age': { type: 'string', description: `days a version must be old (${DEFAULT_MIN_AGE_DAYS}, or the minAge setting)` },
   'json': jsonOption('{manager, installed, command, reports}'),
 } as const
+
+type JsManager = 'bun' | 'pnpm' | 'yarn' | 'npm'
+
+function isJsManager(manager: Manager): manager is JsManager {
+  return manager === 'bun' || manager === 'pnpm' || manager === 'yarn' || manager === 'npm'
+}
 
 export interface AddContext {
   cwd?: string | undefined
@@ -51,6 +58,11 @@ export async function add(args: string[], testContext: AddContext = {}): Promise
     fail(`a package name is needed\n\n${usage}`)
 
   const cwd = testContext.cwd ?? process.cwd()
+  const detected = detectManager(cwd)
+
+  if (!isJsManager(detected))
+    fail(`pkg add only supports npm packages (detected ${detected} in ${cwd})`, 2, `use \`${commandFor('install', detected)} <package>\` instead`)
+
   const settings = await loadSettings(cwd)
   const configs = await loadConfigs(cwd)
   const minAgeDays = wholeNumber(values['min-age'], 'min-age', settings.minAge ?? DEFAULT_MIN_AGE_DAYS, 0)
@@ -66,7 +78,7 @@ export async function add(args: string[], testContext: AddContext = {}): Promise
 
   if (blocked.length > 0 && values.force !== true) {
     if (values.json === true) {
-      printJson({ manager: detectManager(cwd), installed: false, command: [], reports })
+      printJson({ manager: detected, installed: false, command: [], reports })
     }
     else {
       console.log(reports.map(report => render(report)).join('\n\n'))
@@ -76,8 +88,6 @@ export async function add(args: string[], testContext: AddContext = {}): Promise
     return 1
   }
 
-  const detected = detectManager(cwd)
-  const jsManager = detected === 'pnpm' || detected === 'yarn' || detected === 'npm' ? detected : 'bun'
   const kind = kindFromFlags(values)
   const exact = values.exact !== false
   const specs: string[] = []
@@ -97,13 +107,13 @@ export async function add(args: string[], testContext: AddContext = {}): Promise
   }
 
   // Build single command for all packages using consumers' manager-aware addCommand shape.
-  const baseCmd = addCommand({ dir: '.', path: '', kind, spec: '', manager: jsManager }, '__placeholder__', '0.0.0')
+  const baseCmd = addCommand({ dir: '.', path: '', kind, spec: '', manager: detected }, '__placeholder__', '0.0.0')
   const prefixFlags = baseCmd.slice(0, -1).filter(arg => exact || (arg !== '--exact' && arg !== '--save-exact'))
   const argv = [...prefixFlags, ...specs]
 
   if (values['dry-run'] === true) {
     if (values.json === true)
-      printJson({ manager: jsManager, installed: false, dryRun: true, command: argv, reports })
+      printJson({ manager: detected, installed: false, dryRun: true, command: argv, reports })
     else
       console.log(`would run: ${argv.join(' ')}`)
 
@@ -114,7 +124,7 @@ export async function add(args: string[], testContext: AddContext = {}): Promise
   const ran = await run(argv, cwd)
 
   if (values.json === true) {
-    printJson({ manager: jsManager, installed: ran.code === 0, command: argv, reports })
+    printJson({ manager: detected, installed: ran.code === 0, command: argv, reports })
 
     return ran.code === 0 ? 0 : 1
   }

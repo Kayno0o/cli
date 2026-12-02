@@ -8,12 +8,12 @@ import { churnSince, complexityOf, isCandidate, isGenerated } from './churn'
 import { listFiles, readText } from './files'
 import { worstUnit } from './units'
 
-const SETTINGS = readUserConfig('hotspots')
-const DEFAULT_SINCE = typeof SETTINGS.since === 'string' && SETTINGS.since !== '' ? SETTINGS.since : '6 months ago'
-const DEFAULT_BULK = configuredNumber('hotspots', 'bulk', 25)
+const configuredSince = (value: unknown) => typeof value === 'string' && value !== '' ? value : undefined
+const DEFAULT_SINCE = configuredSince(readUserConfig('src').since) ?? configuredSince(readUserConfig('hotspots').since) ?? '6 months ago'
+const DEFAULT_BULK = configuredNumber('src', 'bulk', configuredNumber('hotspots', 'bulk', 25))
 const DAY_MS = 86_400_000
 const DEFAULT_HALF_LIFE = '90d'
-const DEFAULT_COUNT = configuredNumber('hotspots', 'limit', 20)
+const DEFAULT_COUNT = configuredNumber('src', 'limit', configuredNumber('hotspots', 'limit', 20))
 
 const USAGE = `src hotspots [options] [dir]: ranks the source files under dir (here by default) by complexity times churn, the ones both hard to read and often edited first, honouring .gitignore
 
@@ -34,7 +34,7 @@ const HOT = 0.66
 const WARM = 0.33
 
 export async function hotspots(args: string[]): Promise<number> {
-  const { values, positionals } = parse(args, USAGE, OPTIONS, { exits: EXITS, positionals: ['[dir]'], replaces: 'guessing which files are worth splitting first', examples: ['hotspots', 'src hotspots src --since "3 months ago" --limit 10'] })
+  const { values, positionals } = parse(args, USAGE, OPTIONS, { exits: EXITS, positionals: ['[dir]'], replaces: 'guessing which files are worth splitting first', examples: ['src hotspots', 'src hotspots src --since "3 months ago" --limit 10'] })
 
   if (positionals.length > 1)
     badUsage('give one folder')

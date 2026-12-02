@@ -18,7 +18,7 @@ const LISTED: (Omit<Rule, 'runs'> & { runs?: Rule['runs'] })[] = [
   { name: 'env', refuses: 'reading or printing an env file, a diff of a tracked one', route: '`ev`, and `rg` for a tree-wide search' },
   { name: 'edit', refuses: 'sed -i and replace scripts', route: '`sub` (only while `sub` is installed)' },
   { name: 'package-manager', refuses: 'a manager other than the repo\'s lockfile pins', route: 'the pinned manager, rewritten by `guard check`, named by `guard hook`' },
-  { name: 'pkg', refuses: 'an install `pkg check` refuses or cannot check', route: '`pkg <name>` before adding it', runs: 'hook' },
+  { name: 'pkg', refuses: 'an install `pkg check` refuses or cannot check', route: '`pkg <name>` before adding it' },
 ]
 
 export const RULES: Rule[] = LISTED.map(rule => ({ runs: 'check and hook', ...rule }))

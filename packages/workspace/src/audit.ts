@@ -1,13 +1,13 @@
 import type { ExitRow, Ran } from '@kaynooo/cli-kit'
 import type { Finding, Severity } from './report'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import process from 'node:process'
 import { configuredNumber, jsonOption, oneOf, paint, parse, pool, printHeader, printJson, role, runCommand, table } from '@kaynooo/cli-kit'
-import { holdsAnyLock, JS_LOCKFILES, OSV_LOCKFILES, osvAuditLockfiles } from '@kaynooo/cli-kit/audit'
+import { directDependenciesOf, holdsAnyLock, JS_LOCKFILES, lockGraphFromBun, OSV_LOCKFILES, osvAuditLockfiles, reachedFrom } from '@kaynooo/cli-kit/audit'
 import { progressLine } from '@kaynooo/cli-kit/progress'
-import { directDependencies, findingsOf, lockGraph, parseAudit, reachedFrom, SEVERITIES, workspaceFolders } from './report'
+import { findingsOf, parseAudit, SEVERITIES } from './report'
 import { baseOf, rootsOf, scanRoots } from './roots'
 
 const USAGE = `ws audit [options] [root...]: the known vulnerabilities of the Bun, pnpm, Yarn, npm, Composer, Cargo and uv repositories under each root (configured workspace by default), one table per repository
@@ -89,17 +89,6 @@ async function findRepos(root: string): Promise<string[]> {
   return found
 }
 
-function children(root: string): (folder: string) => string[] {
-  return (folder) => {
-    try {
-      return readdirSync(join(root, folder), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
-    }
-    catch {
-      return []
-    }
-  }
-}
-
 const NON_BUN_LOCKS = [...JS_LOCKFILES.filter(spec => spec.file !== 'bun.lock'), ...OSV_LOCKFILES]
 
 async function audited(path: string, shown: string, level: Severity, ignore: readonly string[]): Promise<RepoAudit> {
@@ -136,8 +125,8 @@ async function bunAudited(path: string, shown: string, level: Severity, ignore: 
     return { repo: shown, path, findings: [], below: 0, warnings: [], error: failure(audit === undefined ? all : production) }
 
   const reaching = new Set(Object.keys(reached))
-  const direct = directDependencies(path, workspaceFolders(path, children(path)))
-  const via = reachedFrom(lockGraph(lockText(path)), direct, new Set(Object.keys(audit)))
+  const direct = directDependenciesOf(path, 'npm')
+  const via = reachedFrom(lockGraphFromBun(lockText(path)), direct, new Set(Object.keys(audit)))
   const findings = findingsOf(audit, reaching, direct, level, ignore, via)
 
   return { repo: shown, path, findings, below: countAdvisories(findingsOf(audit, reaching, direct, 'low', ignore)) - countAdvisories(findings), warnings: [...new Set(all.text.match(WARNING) ?? [])], error: undefined }

@@ -1,6 +1,5 @@
 import { Exit, fail } from './args'
 import { formatDuration, formatElapsed } from './format'
-import { liveRegion } from './progress'
 import { badge, paint } from './style'
 import { cwdGone, isPermanentFailure } from './tool'
 
@@ -52,7 +51,7 @@ export async function waitForCi<T>(wait: CiWait<T>): Promise<T> {
   let moving = started
   let followed = ''
   let found: T | undefined
-  const region = wait.lines === undefined || quiet ? undefined : liveRegion(spinner => wait.lines?.(spinner, found, started) ?? [])
+  const region = wait.lines === undefined || quiet ? undefined : (await import('./progress')).liveRegion(spinner => wait.lines?.(spinner, found, started) ?? [])
   const retrying = (error: unknown) => {
     if (!quiet)
       console.warn(`${tool}: ${error instanceof Error ? error.message : String(error)}, polling again`)

@@ -214,11 +214,49 @@ describe('base', () => {
   })
 })
 
+describe('bisect', () => {
+  test('exits 1 when --good already fails instead of blaming the first commit after it', () => {
+    file('a.txt', 'third\n')
+    commit('third')
+
+    const good = git('rev-parse', 'HEAD~2')
+    const res = base(['bisect', '--good', good, '--', 'false'])
+
+    expect(res.code).toBe(1)
+    expect(res.err).toContain('already fails')
+    expect(res.out).toBe('')
+    expect(worktrees()).toBe(1)
+  })
+
+  test('finds the first bad commit when --good passes and --bad fails', () => {
+    file('flag.txt', 'pass\n')
+    commit('still good')
+    file('flag.txt', 'fail\n')
+    commit('breaks flag')
+    file('other.txt', 'extra\n')
+    commit('after break')
+
+    const good = git('rev-parse', 'HEAD~2')
+    const culprit = git('rev-parse', 'HEAD~1')
+    const res = base(['bisect', '--good', good, '--json', '--', 'grep', '-q', 'pass', 'flag.txt'])
+
+    expect(res.code).toBe(0)
+    expect(JSON.parse(res.out)).toMatchObject({
+      firstBad: { sha: culprit, subject: 'breaks flag' },
+    })
+    expect(worktrees()).toBe(1)
+  })
+})
+
 describe('runsInContainer', () => {
-  test('spots exec and run through docker compose, docker-compose and docker exec', () => {
+  test('spots exec and run through docker compose, docker-compose, docker exec and dc', () => {
     expect(runsInContainer(['docker', 'compose', '-f', 'compose.yaml', 'exec', 'php', 'bin/phpunit'])).toBe(true)
     expect(runsInContainer(['docker-compose', 'run', '--rm', 'php', 'true'])).toBe(true)
     expect(runsInContainer(['sh', '-c', 'cd api && docker exec app phpunit'])).toBe(true)
+    expect(runsInContainer(['dc', 'exec', 'php', 'bin/phpunit'])).toBe(true)
+    expect(runsInContainer(['dc', 'run', '--rm', 'app', 'true'])).toBe(true)
+    expect(runsInContainer(['dc', '-p', 'stack', 'exec', 'php', 'phpunit'])).toBe(true)
+    expect(runsInContainer(['dc', 'ps'])).toBe(false)
     expect(runsInContainer(['sh', '-c', 'docker compose up -d && bun run test'])).toBe(false)
     expect(runsInContainer(['bun', 'test'])).toBe(false)
   })

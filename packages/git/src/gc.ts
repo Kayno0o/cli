@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, realpathSync, renameSync, rmSync } from 'node
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import process from 'node:process'
 import { badUsage, exitCodeOf, fail, holdSignals, jsonOption, parse, printError, printJson, runHint } from '@kaynooo/cli-kit'
+import { fileLine, parseNameStatus } from './diff-helpers'
 import { git } from './git'
 import { commitMessageViolation, RULE, TICKET } from './message'
 
@@ -17,8 +18,8 @@ const OPTIONS = {
   ticket: { type: 'string', multiple: true, description: 'a ticket line, `#<n> - <title>` (`owner/repo#<n> - <title>` across repositories) copied verbatim from the ticket' },
   staged: { type: 'boolean', short: 's', description: 'commit what is already staged in the index without naming paths' },
   amend: { type: 'boolean', description: 'amend HEAD (refused if HEAD is already on the upstream or is a merge)' },
-  quiet: { type: 'boolean', short: 'q', description: 'print nothing once committed, failures aside' },
-  json: jsonOption('{sha, subject, files: [{status, path, from?}]} of the commit'),
+  quiet: { type: 'boolean', short: 'q', description: 'print nothing once committed, failures aside', conflicts: ['json'] },
+  json: { ...jsonOption('{sha, subject, files: [{status, path, from?}]} of the commit'), conflicts: ['quiet'] },
 } as const
 
 const RENAME = /^[RC]\d*$/
@@ -108,12 +109,6 @@ async function snapshotIndex(): Promise<{ restore: () => void, drop: () => void 
   }
 }
 
-function fileLine(line: string): string {
-  const [letter = '', from = '', to] = line.split('\t')
-
-  return RENAME.test(letter) ? `  ${letter[0]} ${from} -> ${to}` : `  ${letter} ${from}`
-}
-
 async function checkAmendSafe(): Promise<void> {
   const read = await git(['log', '-1', '--format=%h%x00%P'], LITERAL)
 
@@ -134,13 +129,7 @@ async function reportCommit(values: { json?: boolean | undefined, quiet?: boolea
   const [head = '', ...lines] = files.trimEnd().split('\n')
 
   if (values.json === true) {
-    const changes = lines.filter(Boolean).map((line) => {
-      const [letter = '', from = '', to] = line.split('\t')
-
-      return RENAME.test(letter) ? { status: letter[0] ?? letter, path: to ?? from, from } : { status: letter, path: from }
-    })
-
-    printJson({ sha: (await checked(['rev-parse', 'HEAD'])).trim(), subject: head.slice(head.indexOf(' ') + 1), files: changes })
+    printJson({ sha: (await checked(['rev-parse', 'HEAD'])).trim(), subject: head.slice(head.indexOf(' ') + 1), files: parseNameStatus(lines.join('\n')) })
   }
   else if (values.quiet !== true) {
     console.log([head, ...lines.filter(Boolean).map(fileLine), ...sources.map(from => `also committed ${from}, the other side of a staged rename`)].join('\n'))

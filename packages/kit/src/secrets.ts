@@ -16,3 +16,34 @@ function isSecretWord(word: string): boolean {
 export function isSecretName(name: string): boolean {
   return SECRET_PART.test(name) || name.split(WORD_BREAKS).some(isSecretWord)
 }
+
+export const MASK = '***'
+
+// Shapes of a secret that give themselves away whatever holds them: PEM private keys, URL passwords, known token prefixes, JWTs, AWS keys, Bearer tokens, and long mixed-case opaque tokens.
+const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g
+const URL_PASSWORD = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@]*:)[^\s'"@]{1,1024}@/gi
+const TOKEN = /\b(?:gh[pousr]_|github_pat_|gl(?:pat|rt|dt|ptt)-|sk-|x(?:ox[abprs]|app)-|npm_|[sr]k_(?:live|test)_|whsec_|hf_)[\w-]{10,}|\bAIza[\w-]{20,}|\bSG\.[\w-]{16,}\.[\w-]{16,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b[Bb]earer\s+[\w.~+/=-]{16,}/g
+// Long opaque tokens require genuine mixed case (uppercase, lowercase, and a digit) without `/i`, and exclude UUIDs and hex-only hashes (git SHAs, Docker container IDs).
+const OPAQUE = /(?<![\w-])(?=[\w-]{32,}(?![\w-]))(?=[\w-]*[A-Z])(?=[\w-]*[a-z])(?=[\w-]*\d)[\w-]+/g
+const UUID_OR_HEX = /^(?:[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|[\da-f]+)$/i
+
+// A value with whatever looks like a secret inside it replaced.
+export function maskText(value: string): string {
+  return value
+    .replace(PEM, MASK)
+    .replace(URL_PASSWORD, `$1${MASK}@`)
+    .replace(TOKEN, MASK)
+    .replace(OPAQUE, match => UUID_OR_HEX.test(match) ? match : MASK)
+}
+
+// A value under its variable name: all of it when the name says secret, else the secrets inside it.
+export function maskValue(name: string, value: string): string {
+  if (value === '')
+    return value
+
+  return isSecretName(name) ? MASK : maskText(value)
+}
+
+export function maskEnviron(entries: [string, string][]): [string, string][] {
+  return entries.map(([name, value]) => [name, maskValue(name, value)])
+}

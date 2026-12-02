@@ -27,6 +27,8 @@
   },
   "files": [
     "dist",
+    "src/fold.ts",
+    "src/shape.ts",
     "src/stages.ts",
     "src/wrap.ts"
   ],

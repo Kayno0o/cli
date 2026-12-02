@@ -37,7 +37,7 @@ export async function runGit(): Promise<number> {
       st: { run: gst, summary: 'repository state, changed paths and filtered commit log', group: 'Inspect' },
       d: { run: gd, summary: 'changed files with line counts, patches and single-commit inspection', group: 'Inspect' },
       c: { run: gc, summary: 'commit exact paths (or --staged / --amend) with message validation', group: 'Write' },
-      u: { run: gu, summary: 'undo changes saving patches (ls/list, show, pop, drop, --staged, --commit, revert)', group: 'Write' },
+      u: { ...gu, group: 'Write' },
       b: { run: gb, summary: 'pick, switch, create (-c), delete (-d/-D) or rename (-m) a branch', group: 'Branch and sync' },
       f: { run: gf, summary: 'fetch with prune and fast-forward onto upstream', group: 'Branch and sync' },
       p: { run: gp, summary: 'push current (or -b) branch when ahead of upstream', group: 'Branch and sync' },

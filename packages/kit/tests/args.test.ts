@@ -319,11 +319,18 @@ describe('exits', () => {
     expect(out.indexOf('Options:')).toBeLessThan(out.indexOf('Exit codes:'))
   })
 
-  test('the description lists the options', () => {
-    const listed = description('x: does x', {}, { json: jsonOption(), times: { type: 'string', short: 'n', description: 'how many' } }).options
+  test('the description lists the options with their types, choices and multiple flags', () => {
+    const listed = description('x: does x', {}, {
+      json: jsonOption(),
+      times: { type: 'string', short: 'n', description: 'how many' },
+      bump: { type: 'string', choices: ['patch', 'minor', 'major'], description: 'bump level' },
+      tag: { type: 'string', multiple: true, description: 'tags' },
+    }).options
 
-    expect(listed).toContainEqual({ name: 'times', short: 'n', description: 'how many' })
-    expect(listed?.some(({ name }) => name === 'json')).toBe(true)
+    expect(listed).toContainEqual({ name: 'json', type: 'boolean', description: 'print JSON' })
+    expect(listed).toContainEqual({ name: 'times', type: 'string', short: 'n', description: 'how many' })
+    expect(listed).toContainEqual({ name: 'bump', type: 'string', description: 'bump level', choices: ['patch', 'minor', 'major'] })
+    expect(listed).toContainEqual({ name: 'tag', type: 'string', description: 'tags', multiple: true })
     expect(description('x: does x').options).toBeUndefined()
   })
 

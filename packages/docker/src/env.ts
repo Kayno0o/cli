@@ -3,7 +3,8 @@ import type { ExitRow } from '@kaynooo/cli-kit'
 import process from 'node:process'
 import { loadKnown } from '@kaynooo/cli-env/files'
 import { maskValue } from '@kaynooo/cli-env/mask'
-import { badUsage, captureOutput, closest, composeError, fail, isSecretName, jsonOption, paint, parse, printHeader, printJson, role, table } from '@kaynooo/cli-kit'
+import { captureOutput, closest, composeError, fail, isSecretName, jsonOption, paint, parse, printHeader, printJson, role, table } from '@kaynooo/cli-kit'
+import { compileGrep, nonEmpty, serviceCandidates } from './helpers'
 import { allServices, attempt, containers, key } from './stack'
 
 const usage = `dc env <service> [--grep <pattern>] [--json]
@@ -36,27 +37,11 @@ export interface EnvReport {
   env: EnvEntry[]
 }
 
-function nonEmpty(value: string | undefined): string | undefined {
-  return value !== undefined && value !== '' ? value : undefined
-}
-
 function compareKeys(a: string, b: string): number {
   if (a < b)
     return -1
 
   return a > b ? 1 : 0
-}
-
-function compileGrep(pattern: string | undefined): RegExp | undefined {
-  if (pattern === undefined)
-    return undefined
-
-  try {
-    return new RegExp(pattern, 'i')
-  }
-  catch {
-    return badUsage(`--grep takes a regex, ${pattern} is not one`)
-  }
 }
 
 /** Parses the JSON array printed by `docker inspect --format '{{json .Config.Env}}'`. */
@@ -114,15 +99,6 @@ export function formatEnvTable(entries: readonly EnvEntry[], stream: { isTTY?: b
   const keyStyle = role('value', stream)
 
   return table(entries.map(entry => [keyStyle(entry.key), entry.masked ? colors.yellow(entry.value) : entry.value]), { stream })
-}
-
-async function serviceCandidates(): Promise<[string, string][]> {
-  try {
-    return (await allServices()).map(service => [key(service), service.state])
-  }
-  catch {
-    return []
-  }
 }
 
 export async function dcEnv(args: string[]): Promise<number> {

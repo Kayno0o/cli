@@ -225,9 +225,8 @@ interface CachedManPage {
 
 function cachePathOf(filePath: string, env: Record<string, string | undefined>): string {
   const hash = new Bun.CryptoHasher('sha256').update(filePath).digest('hex').slice(0, 24)
-  const base = env.XDG_CACHE_HOME ?? cacheFolder()
 
-  return join(base, 'kaynooo-gloss', `${hash}.json`)
+  return join(cacheFolder({ env }), 'kaynooo-gloss', `${hash}.json`)
 }
 
 function readCachedPage(filePath: string, mtimeMs: number, size: number, env: Record<string, string | undefined>): ManPage | undefined {

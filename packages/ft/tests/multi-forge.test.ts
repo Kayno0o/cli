@@ -1,3 +1,4 @@
+import { runCli } from '@kaynooo/cli-kit'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 import { take } from '../src/commands/board'
@@ -10,6 +11,10 @@ import { runs } from '../src/commands/runs'
 import { withFakeForge } from './fake-tea'
 
 const temp = tempDirs()
+
+async function runPr(args: string[]): Promise<number> {
+  return runCli({ name: 'ft', version: '0', about: '', usage: false, commands: { pr } }, ['pr', ...args])
+}
 
 describe('multi-forge CI, logs, retry, and play', () => {
   test('GitLab pipelines list, structured errs log parsing, retry, play, and dispatch', async () => {
@@ -92,24 +97,24 @@ describe('ft pr across Forgejo, GitHub, and GitLab', () => {
         { number: 3, title: 'Add unified forge', body: 'Details here', state: 'open', head: 'feat/forge', base: 'main', comments: ['LGTM'] },
       ],
     }, async () => {
-      const listed = await capture(async () => pr(['list', '--json']))
+      const listed = await capture(async () => runPr(['list', '--json']))
 
       expect(listed.result).toBe(0)
       expect(JSON.parse(listed.out)).toMatchObject([{ number: 3, title: 'Add unified forge', state: 'open', head: 'feat/forge', base: 'main' }])
 
-      const viewed = await capture(async () => pr(['view', '3', '-c', '--diff', '--json']))
+      const viewed = await capture(async () => runPr(['view', '3', '-c', '--diff', '--json']))
       const viewJson = JSON.parse(viewed.out) as { number: number, body: string, comments: unknown[], diff: string }
 
       expect(viewJson).toMatchObject({ number: 3, body: 'Details here' })
       expect(viewJson.comments).toHaveLength(1)
       expect(viewJson.diff).toContain('+new')
 
-      const created = await capture(async () => pr(['create', '-t', 'Second PR', '-b', 'Body', '--head', 'feat/two', '--base', 'main', '--draft', '--json']))
+      const created = await capture(async () => runPr(['create', '-t', 'Second PR', '-b', 'Body', '--head', 'feat/two', '--base', 'main', '--draft', '--json']))
 
       expect(created.result).toBe(0)
       expect(JSON.parse(created.out)).toMatchObject({ number: 4, head: 'feat/two', base: 'main', draft: true })
 
-      const merged = await capture(async () => pr(['merge', '3', '--squash', '--delete-branch', '--json']))
+      const merged = await capture(async () => runPr(['merge', '3', '--squash', '--delete-branch', '--json']))
 
       expect(merged.result).toBe(0)
       expect(JSON.parse(merged.out)).toEqual({ number: 3, merged: true, method: 'squash', deletedBranch: true })

@@ -22,6 +22,17 @@ describe('detectManager', () => {
   test('is bun when nothing tells', () => {
     expect(detectManager(temp())).toBe('bun')
   })
+
+  test('detects cargo from Cargo.lock or Cargo.toml', () => {
+    const withLock = temp()
+    const withToml = temp()
+
+    writeFileSync(join(withLock, 'Cargo.lock'), '')
+    writeFileSync(join(withToml, 'Cargo.toml'), '')
+
+    expect(detectManager(withLock)).toBe('cargo')
+    expect(detectManager(withToml)).toBe('cargo')
+  })
 })
 
 describe('commandFor', () => {
@@ -39,6 +50,11 @@ describe('commandFor', () => {
     expect(commandFor('update', 'yarn')).toBe('yarn upgrade')
     expect(commandFor('exec', 'bun')).toBe('bunx')
     expect(commandFor('exec', 'npm')).toBe('npx')
+    expect(commandFor('install', 'cargo')).toBe('cargo add')
+    expect(commandFor('dev', 'cargo')).toBe('cargo add --dev')
+    expect(commandFor('remove', 'cargo')).toBe('cargo remove')
+    expect(commandFor('update', 'cargo')).toBe('cargo update')
+    expect(commandFor('exec', 'cargo')).toBe('cargo run')
   })
 })
 

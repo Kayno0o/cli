@@ -2,7 +2,7 @@ import type { Project, Worktree } from './project'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { compose } from '@kaynooo/cli-kit'
-import { worktreeHost, WtError } from './project'
+import { COMPOSE_FILES, worktreeHost, WtError } from './project'
 
 interface ServiceNetwork {
   aliases?: string[]
@@ -31,8 +31,7 @@ export interface ComposeConfig {
   volumes?: Record<string, ComposeVolume>
 }
 
-/** The file names compose looks for in a directory, in its order. */
-export const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']
+export { COMPOSE_FILES }
 const SKIP_PROFILE = 'wt-skip'
 
 // Compose settings wt decides on, so a COMPOSE_FILE exported in the calling shell cannot leak in: set to undefined, a spawn leaves them out.

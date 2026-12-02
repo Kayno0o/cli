@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fail } from './args'
 import { runCommand } from './process'
-import { shellQuote } from './shell'
+import { shellQuote } from './quote'
 import { warn } from './style'
 
 export interface ComposeOptions {

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'bun:test'
 import { tempDirs } from '../src/test'
@@ -101,5 +101,49 @@ describe('unified config.jsonc and dotted keys', () => {
       expect(unsetConfigKey(cfg, 'out.lines')).toBe(true)
     }, { home })).toBe(true)
     expect(getConfigKey(readUserConfig('config', { home }), 'out.lines')).toBeUndefined()
+  })
+
+  it('preserves line and block comments when updating config.jsonc', () => {
+    const home = temp('kit-jsonc-comments-')
+    const dir = join(home, '.config', 'kaynooo-cli')
+    const file = join(dir, 'config.jsonc')
+    const initial = [
+      '// Top-level user config',
+      '{',
+      '  /* Workspace location */',
+      '  "workspace": "~/Old", // inline comment',
+      '  // Per-bin settings',
+      '  "out": {',
+      '    // Keep this note',
+      '    "lines": 100,',
+      '    "width": 200',
+      '  },',
+      '  "obsolete": true',
+      '}',
+      '',
+    ].join('\n')
+
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(file, initial)
+
+    expect(updateMainConfig((cfg) => {
+      setConfigKey(cfg, 'workspace', '~/New')
+      setConfigKey(cfg, 'out.lines', 250)
+      setConfigKey(cfg, 'forge', 'git.example.org')
+      unsetConfigKey(cfg, 'obsolete')
+    }, { home })).toBe(true)
+
+    const written = readFileSync(file, 'utf8')
+
+    expect(written).toContain('// Top-level user config')
+    expect(written).toContain('/* Workspace location */')
+    expect(written).toContain('// inline comment')
+    expect(written).toContain('// Per-bin settings')
+    expect(written).toContain('// Keep this note')
+    expect(Bun.JSONC.parse(written)).toEqual({
+      workspace: '~/New',
+      out: { lines: 250, width: 200 },
+      forge: 'git.example.org',
+    })
   })
 })

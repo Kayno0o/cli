@@ -1,6 +1,8 @@
 import type { Downloaded } from './download'
+import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import process from 'node:process'
 import { CLI_FOLDER, stateHome } from '@kaynooo/cli-kit'
 
 // The last download of a URL: what it was, and when.
@@ -155,6 +157,16 @@ export function removeFromLedger(names: readonly string[]): LedgerEntry[] {
 // Written beside, then renamed over, so an interrupted write leaves the last whole file.
 function writeJson(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(value, null, 2)}\n`)
-  renameSync(`${path}.tmp`, path)
+
+  const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+
+  try {
+    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`)
+    renameSync(tmp, path)
+  }
+  catch (error) {
+    rmSync(tmp, { force: true })
+
+    throw error
+  }
 }

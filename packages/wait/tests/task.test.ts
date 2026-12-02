@@ -46,12 +46,28 @@ describe('waitfor task', () => {
     expect([json.code, json.failures.length, json.tail]).toEqual([1, 2, [{ number: 30, text: 'line 30' }]])
   })
 
-  test('times out with 124 and the last lines', async () => {
-    const result = await waitfor(['task', log('still going\n'), '-t', '500ms'])
+  test('times out with 124 and the last lines, or JSON when --json is passed', async () => {
+    const path = log('still going\n')
+    const result = await waitfor(['task', path, '-t', '500ms'])
 
     expect(result.code).toBe(124)
     expect(result.err).toContain('is still running')
     expect(result.err).toContain('1  still going')
+
+    const jsonResult = await waitfor(['task', path, '-t', '400ms', '--json'])
+
+    expect(jsonResult.code).toBe(124)
+    expect(jsonResult.err).toBe('')
+    expect(JSON.parse(jsonResult.out)).toEqual({
+      met: false,
+      reason: 'timeout',
+      task: path,
+      path,
+      code: null,
+      ms: expect.any(Number),
+      failures: [],
+      tail: [{ number: 1, text: 'still going' }],
+    })
   })
 
   test('fails at once with 2 on an output file that does not exist', async () => {

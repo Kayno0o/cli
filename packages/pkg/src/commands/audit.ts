@@ -158,7 +158,7 @@ export function renderAudit(findings: Audited[], total: number, stream: { isTTY?
   return [...blocks, `${findings.length} of ${total} packages with a finding, ${(blocking === 0 ? label : problem)(`${blocking} blocking`)}`].join('\n\n')
 }
 
-export async function audit(args: string[]): Promise<number> {
+export async function audit(args: string[], testContext?: { fetcher?: Fetcher | undefined }): Promise<number> {
   const { values, positionals: [asked] } = parse(args, usage, options, { positionals: ['[dir]'], exits: EXITS })
   const { level } = values
 
@@ -197,6 +197,7 @@ export async function audit(args: string[]): Promise<number> {
         ignore: values.ignore ?? [],
         direct,
         via,
+        fetcher: testContext?.fetcher,
         onProgress: progress.update,
       }
       const jsResult = await auditPackages(parsed, context)
@@ -212,7 +213,7 @@ export async function audit(args: string[]): Promise<number> {
         totalCount += spec.parse(readFileSync(join(dir, spec.file), 'utf8')).length
 
       try {
-        const osv = await osvAuditLockfiles(dir, osvLocks, level, values.ignore ?? [])
+        const osv = await osvAuditLockfiles(dir, osvLocks, level, values.ignore ?? [], testContext?.fetcher)
 
         for (const finding of osv.findings) {
           if (values.prod === true && finding.scope !== 'prod')
@@ -220,7 +221,7 @@ export async function audit(args: string[]): Promise<number> {
 
           audited.push({
             name: finding.package,
-            version: finding.fix ?? '*',
+            version: finding.version ?? '*',
             blocked: true,
             direct: finding.direct,
             via: finding.via,

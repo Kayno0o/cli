@@ -19,6 +19,16 @@ export interface Entry {
 export interface TarVerboseEntry {
   raw: string
   owner: string
+  type: string
+  target?: string
+}
+
+export interface SafeCheckEntry {
+  raw: string
+  path?: string
+  kind?: Entry['kind']
+  type?: string
+  target?: string
 }
 
 const TAR_SUFFIXES = ['.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tbz', '.tar.xz', '.txz', '.tar.zst', '.tzst']
@@ -26,7 +36,8 @@ const TAR_SUFFIXES = ['.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tbz', '.
 const TAR_LINE = /^([-dlhcbpsC])(\S{9,10}) (\S+) +(?:(\d+)|\d+, *\d+) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})(?::\d{2})? (.+)$/
 const ZIP_LINE = /^\s*(\d+)\s+(\S+) (\d{2}:\d{2})\s+(\S.*)$/
 const SYMLINK_ARROW = ' -> '
-const HARDLINK_TO = / link to .*$/
+const HARDLINK_TO = ' link to '
+const WINDOWS_DRIVE = /^[a-z]:/i
 const LEADING_DOT = /^(?:\.\/)+/
 const TRAILING_SLASHES = /\/+$/
 const BACKSLASHES = /\\/g
@@ -83,12 +94,21 @@ function clean(raw: string): string {
 
 // A symbolic link is listed as `name -> target` and a hard link as `name link to other`.
 function splitName(type: string, name: string): { raw: string, target?: string } {
-  const arrow = type === 'l' ? name.indexOf(SYMLINK_ARROW) : -1
+  if (type === 'l') {
+    const arrow = name.indexOf(SYMLINK_ARROW)
 
-  if (arrow !== -1)
-    return { raw: name.slice(0, arrow), target: name.slice(arrow + SYMLINK_ARROW.length) }
+    if (arrow !== -1)
+      return { raw: name.slice(0, arrow), target: name.slice(arrow + SYMLINK_ARROW.length) }
+  }
 
-  return { raw: type === 'h' ? name.replace(HARDLINK_TO, '') : name }
+  if (type === 'h') {
+    const link = name.indexOf(HARDLINK_TO)
+
+    if (link !== -1)
+      return { raw: name.slice(0, link), target: name.slice(link + HARDLINK_TO.length) }
+  }
+
+  return { raw: name }
 }
 
 function kindOf(type: string): Entry['kind'] {
@@ -114,7 +134,7 @@ export function parseTar(output: string): Entry[] {
     if (path === '' || path === '.')
       continue
 
-    entries.push({ path, raw, kind: kindOf(type), size: Number(size), mode: `${type}${permissions}`, modified: `${date} ${time}`, ...target === undefined ? {} : { target } })
+    entries.push({ path, raw, kind: kindOf(type), size: Number(size), mode: `${type}${permissions}`, modified: `${date} ${time}`, ...type === 'l' && target !== undefined ? { target } : {} })
   }
 
   return entries
@@ -131,9 +151,9 @@ export function parseTarVerbose(output: string): TarVerboseEntry[] {
       continue
 
     const [, type, , owner, , , , name] = found as unknown as [string, string, string, string, string | undefined, string, string, string]
-    const { raw } = splitName(type, name)
+    const { raw, target } = splitName(type, name)
 
-    entries.push({ raw, owner })
+    entries.push({ raw, owner, type, ...target === undefined ? {} : { target } })
   }
 
   return entries
@@ -333,4 +353,73 @@ export function under(entries: Entry[], prefix: string, recursive: boolean): Ent
 
 export function cleanPath(path: string): string {
   return clean(path)
+}
+
+// True when a path is absolute, has a Windows drive prefix, or traverses upward via a `..` segment.
+export function isUnsafePath(rawPath: string): boolean {
+  const normalized = rawPath.replaceAll('\\', '/')
+
+  if (normalized.startsWith('/') || WINDOWS_DRIVE.test(normalized))
+    return true
+
+  return normalized.split('/').includes('..')
+}
+
+// True when a symlink target is absolute or resolves above the archive extraction root.
+export function isEscapingSymlink(entryPath: string, target: string): boolean {
+  const normalizedTarget = target.replaceAll('\\', '/')
+
+  if (normalizedTarget.startsWith('/') || WINDOWS_DRIVE.test(normalizedTarget))
+    return true
+
+  const cleanEntry = clean(entryPath.replaceAll('\\', '/'))
+  const slash = cleanEntry.lastIndexOf('/')
+  const stack = slash === -1 ? [] : cleanEntry.slice(0, slash).split('/').filter(segment => segment !== '' && segment !== '.')
+
+  for (const segment of normalizedTarget.split('/')) {
+    if (segment === '' || segment === '.')
+      continue
+
+    if (segment === '..') {
+      if (stack.length === 0)
+        return true
+
+      stack.pop()
+    }
+    else {
+      stack.push(segment)
+    }
+  }
+
+  return false
+}
+
+// Returns a refusal message if an entry would escape the extraction directory, or undefined when safe.
+export function unsafeEntryReason(entry: SafeCheckEntry): string | undefined {
+  if (isUnsafePath(entry.raw))
+    return `refusing unsafe archive entry '${entry.raw}': path traversal or absolute path`
+
+  if (entry.target === undefined)
+    return undefined
+
+  const isSymlink = entry.type === 'l' || entry.type === '2' || entry.kind === 'link'
+  const isHardlink = entry.type === 'h' || entry.type === '1'
+
+  if (isSymlink && isEscapingSymlink(entry.path ?? entry.raw, entry.target))
+    return `refusing unsafe symlink '${entry.raw}' -> '${entry.target}': target escapes destination`
+
+  if (isHardlink && isUnsafePath(entry.target))
+    return `refusing unsafe hardlink '${entry.raw}' -> '${entry.target}': target escapes destination`
+
+  return undefined
+}
+
+// Refuses extraction before anything is written if any entry would escape the destination directory.
+export function assertSafeEntries(entries: readonly SafeCheckEntry[]): void {
+  for (const entry of entries) {
+    const reason = unsafeEntryReason(entry)
+
+    if (reason !== undefined)
+      fail(reason, 1)
+  }
 }

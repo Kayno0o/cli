@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
-import { listFiles } from '../src/files'
+import { listFiles, readText, useMaxSize } from '../src/files'
 
 const temp = tempDirs()
 
@@ -48,6 +48,26 @@ describe('listFiles with an ignore config', () => {
         delete process.env.XDG_CONFIG_HOME
       else
         process.env.XDG_CONFIG_HOME = before
+    }
+  })
+})
+
+describe('useMaxSize', () => {
+  test('resets maxBytes back to default when called with undefined', async () => {
+    const dir = temp('code-files-size-')
+    const file = join(dir, 'sample.txt')
+
+    writeFileSync(file, 'x'.repeat(100))
+
+    try {
+      useMaxSize('10')
+      expect(await readText(file)).toBeUndefined()
+
+      useMaxSize(undefined)
+      expect(await readText(file)).toBe('x'.repeat(100))
+    }
+    finally {
+      useMaxSize(undefined)
     }
   })
 })

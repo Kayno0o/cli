@@ -1,4 +1,4 @@
-import type { ExitRow } from '@kaynooo/cli-kit'
+import type { Command, ExitRow } from '@kaynooo/cli-kit'
 import type { Issue } from '../issues'
 import type { Milestone } from '../milestones'
 import process from 'node:process'
@@ -213,11 +213,18 @@ async function show(args: string[]): Promise<number> {
   return 0
 }
 
-export async function milestone(args: string[]): Promise<number> {
-  const [first, ...rest] = args
-
-  if (first === 'new')
-    return create(rest)
-
-  return first === 'close' ? closeOne(rest) : show(args)
+export const milestone: Command = {
+  summary: 'show a milestone\'s issues like the board, `new` creates one, `close` closes it',
+  defaultCommand: 'show',
+  runBare: true,
+  commands: {
+    show: { run: show, summary: 'show a milestone\'s open issues (or list milestones when omitted)' },
+    new: { run: create, summary: 'create a milestone' },
+    close: { run: closeOne, summary: 'close a milestone once its issues are done' },
+  },
+  examples: [
+    ['ft milestone 1.0.0', 'show open issues of milestone 1.0.0'],
+    ['ft milestone new 1.1.0 --due 2026-12-24', 'create a milestone with a due date'],
+    ['ft milestone close 1.0.0', 'close a milestone'],
+  ],
 }

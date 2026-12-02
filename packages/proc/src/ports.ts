@@ -3,7 +3,7 @@ import type { Container, Protocol, Socket } from './parse'
 import type { ProcInfo } from './read'
 import { basename } from 'node:path'
 import process from 'node:process'
-import { badUsage, duration, fail, jsonOption, paint, parse, printJson, problem, runCommand, table, truncate, watching, watchOption, wholeNumber, withoutWatch, writeErr } from '@kaynooo/cli-kit'
+import { badUsage, duration, fail, isInteractive, jsonOption, paint, parse, printJson, problem, runCommand, table, truncate, watching, watchOption, wholeNumber, withoutWatch, writeErr } from '@kaynooo/cli-kit'
 import { confirm } from '@kaynooo/cli-kit/prompt'
 import { dockerContainers } from './docker'
 import { protectionOf, terminate } from './kill'
@@ -17,11 +17,11 @@ A port Docker publishes shows as its compose project and service; the owner of a
 const EXITS: ExitRow[] = [[0, 'it listed or stopped'], [1, 'nothing listens on the given port or the owner could not be stopped'], [2, 'a usage error']]
 
 const options = {
-  json: jsonOption('[{ port, protocol, addresses, pid, command, cwd, container }]'),
+  json: jsonOption('[{ port, protocol, addresses, pid, command, cwd, container }] (with --kill: { port, terminated, killed, survived, containers, refused })'),
   kill: { type: 'boolean', conflicts: ['watch'], description: 'stop the owner of the given port' },
   docker: { type: 'boolean', description: 'with --kill, also stop Docker containers publishing the port' },
   watch: watchOption('the ports'),
-  force: { type: 'boolean', description: 'with --kill, SIGKILL what SIGTERM did not stop within --grace' },
+  force: { type: 'boolean', short: 'f', description: 'with --kill, SIGKILL what SIGTERM did not stop within --grace' },
   yes: { type: 'boolean', short: 'y', description: 'with --kill, do not ask first' },
   quiet: { type: 'boolean', short: 'q', description: 'with --kill, print nothing about what was stopped' },
   grace: { type: 'string', description: 'with --force, how long SIGTERM gets before SIGKILL (5s)' },
@@ -104,10 +104,11 @@ function render(rows: PortRow[]): string {
   return table([['PORT', 'PROTO', 'ADDRESS', 'PID', 'COMMAND', 'CWD'], ...cells], { header: true })
 }
 
-async function stop(port: number, rows: PortRow[], procs: Map<number, ProcInfo>, values: { docker?: boolean | undefined, force?: boolean | undefined, yes?: boolean | undefined, quiet?: boolean | undefined, grace?: string | undefined }): Promise<number> {
+async function stop(port: number, rows: PortRow[], procs: Map<number, ProcInfo>, values: { docker?: boolean | undefined, force?: boolean | undefined, yes?: boolean | undefined, quiet?: boolean | undefined, grace?: string | undefined, json?: boolean | undefined }): Promise<number> {
   const guard = { uid: process.getuid?.() ?? -1, mine: new Set(ancestry(process.pid, procs)) }
   const targets = new Map<number, PortRow>()
   const containers = new Map<string, NonNullable<PortRow['container']>>()
+  const refused: string[] = []
 
   for (const row of rows) {
     const proc = row.pid === undefined ? undefined : procs.get(row.pid)
@@ -120,14 +121,23 @@ async function stop(port: number, rows: PortRow[], procs: Map<number, ProcInfo>,
 
     const reason = refusal(row, proc, guard)
 
-    if (reason !== undefined)
-      problem(`port ${port}: ${reason}`)
-    else if (row.pid !== undefined)
+    if (reason !== undefined) {
+      refused.push(reason)
+
+      if (values.json !== true)
+        problem(`port ${port}: ${reason}`)
+    }
+    else if (row.pid !== undefined) {
       targets.set(row.pid, row)
+    }
   }
 
-  if (targets.size === 0 && containers.size === 0)
+  if (targets.size === 0 && containers.size === 0) {
+    if (values.json === true)
+      printJson({ port, terminated: [], killed: [], survived: [], containers: { stopped: [], failed: [] }, refused })
+
     return 1
+  }
 
   const names = [
     ...[...targets].map(([pid, row]) => `${pid} (${truncate(row.command ?? '', 40)})`),
@@ -135,42 +145,57 @@ async function stop(port: number, rows: PortRow[], procs: Map<number, ProcInfo>,
   ].join(', ')
 
   if (values.yes !== true) {
-    if (!process.stdin.isTTY)
+    if (!isInteractive())
       fail(`stopping ${names} needs a terminal to ask on: pass --yes`, 2)
 
     if (await confirm(`Stop ${names}?`, { default: false, hint: 'pass --yes to stop without asking' }) !== true)
       return 1
   }
 
-  let code = 0
+  let code = refused.length > 0 ? 1 : 0
+  const stoppedContainers: string[] = []
+  const failedContainers: string[] = []
 
   if (containers.size > 0) {
     for (const name of containers.keys()) {
       const ran = await runCommand(['docker', 'stop', name])
 
       if (ran.code === 0) {
-        if (values.quiet !== true)
+        stoppedContainers.push(name)
+
+        if (values.json !== true && values.quiet !== true)
           console.log(`stopped container ${name}`)
       }
       else {
-        problem(`could not stop container ${name}: ${ran.text.trim() || `exit ${ran.code}`}`)
+        failedContainers.push(name)
+
+        if (values.json !== true)
+          problem(`could not stop container ${name}: ${ran.text.trim() || `exit ${ran.code}`}`)
+
         code = 1
       }
     }
   }
 
+  let outcome = { terminated: [] as number[], killed: [] as number[], survived: [] as number[] }
+
   if (targets.size > 0) {
-    const outcome = await terminate([...targets.keys()], { escalate: values.force === true, graceMs: duration(values.grace, 'grace', 5000) })
+    outcome = await terminate([...targets.keys()], { escalate: values.force === true, graceMs: duration(values.grace, 'grace', 5000) })
 
-    for (const pid of values.quiet === true ? [] : [...outcome.terminated, ...outcome.killed])
-      console.log(`stopped ${pid}${outcome.killed.includes(pid) ? ' (SIGKILL)' : ''}`)
+    if (values.json !== true) {
+      for (const pid of values.quiet === true ? [] : [...outcome.terminated, ...outcome.killed])
+        console.log(`stopped ${pid}${outcome.killed.includes(pid) ? ' (SIGKILL)' : ''}`)
 
-    for (const pid of outcome.survived)
-      problem(`${pid} is still running${values.force === true ? '' : ', pass --force to SIGKILL it'}`)
+      for (const pid of outcome.survived)
+        problem(`${pid} is still running${values.force === true ? '' : ', pass --force to SIGKILL it'}`)
+    }
 
     if (outcome.survived.length > 0)
       code = 1
   }
+
+  if (values.json === true)
+    printJson({ port, ...outcome, containers: { stopped: stoppedContainers, failed: failedContainers }, refused })
 
   return code
 }
@@ -211,7 +236,10 @@ export async function ports(args: string[]): Promise<number> {
   const rows = buildRows(wanted, owners, byPid, needsDocker ? await dockerContainers() : [])
 
   if (port !== undefined && rows.length === 0) {
-    problem(`nothing listens on port ${port}`)
+    if (values.json === true)
+      printJson(values.kill === true ? { port, terminated: [], killed: [], survived: [], containers: { stopped: [], failed: [] }, refused: [] } : [])
+    else
+      problem(`nothing listens on port ${port}`)
 
     return 1
   }

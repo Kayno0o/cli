@@ -8,6 +8,7 @@ import { $ } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { overrideWarnings, proxyLabels, renderOverride } from '../src/compose'
 import { resolveConfig } from '../src/config'
+import { readBootTime } from '../src/errors'
 import { copyFromMain, expandEnvValue, rewriteHosts, setEnvValue, settle, whilePaused, writeEnvFiles } from '../src/files'
 import { addWorktrees, currentBranch, isRegistered, unreachableCommits } from '../src/git'
 import { fromHome, render } from '../src/init'
@@ -368,8 +369,35 @@ describe('inLine', () => {
   })
 })
 
+describe('readBootTime', () => {
+  test('parses btime from /proc/stat and falls back to os.uptime() when missing or unparseable', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wt-boot-'))
+    const valid = join(dir, 'stat')
+    const invalid = join(dir, 'bad')
+
+    try {
+      writeFileSync(valid, 'cpu 0 0 0\nbtime 1700000000\nprocesses 42\n')
+      writeFileSync(invalid, 'cpu 0 0 0\n')
+
+      expect(readBootTime(valid)).toBe(1_700_000_000_000)
+
+      const now = Date.now()
+      const missingFallback = readBootTime(join(dir, 'missing'))
+      const invalidFallback = readBootTime(invalid)
+
+      expect(missingFallback).toBeGreaterThan(0)
+      expect(missingFallback).toBeLessThanOrEqual(now)
+      expect(invalidFallback).toBeGreaterThan(0)
+      expect(invalidFallback).toBeLessThanOrEqual(now)
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('wt ls --json', () => {
-  test('lists nothing outside every project, leaving the other projects unswept', async () => {
+  test('returns empty checkouts outside every project when no project is configured', async () => {
     const out = await $`bun --no-env-file ${join(import.meta.dir, '..', 'src', 'cli.ts')} ls --json`.cwd(mkdtempSync(join(tmpdir(), 'wt-ls-'))).env({ ...process.env, WT_CONFIG: join(tmpdir(), 'wt-no-config', 'config.ts') }).quiet().text()
 
     expect(JSON.parse(out)).toEqual({ project: null, checkouts: [] })

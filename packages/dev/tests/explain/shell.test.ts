@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { parseLine } from '../../src/explain/shell'
+import { parseLine, unwrapCommand } from '../../src/explain/shell'
 
 const texts = (line: string) => parseLine(line).map(step => step.command.words.map(word => word.text))
 
@@ -52,5 +52,53 @@ describe('parseLine', () => {
 
   test('survives an unclosed quote', () => {
     expect(texts('echo "abc')).toEqual([['echo', 'abc']])
+  })
+})
+
+describe('unwrapCommand', () => {
+  const unwrap = (line: string) => {
+    const [step] = parseLine(line)
+
+    return unwrapCommand(step!.command.words)
+  }
+
+  test('unwraps wrappers while preserving quoted arguments with spaces and metacharacters', () => {
+    const grep = unwrap('sudo grep "foo bar" file.txt')
+
+    expect(grep.wrappers).toEqual(['sudo'])
+    expect(grep.words.map(word => word.text)).toEqual(['grep', 'foo bar', 'file.txt'])
+
+    const sh = unwrap('sudo sh -c "a; b"')
+
+    expect(sh.wrappers).toEqual(['sudo'])
+    expect(sh.words.map(word => word.text)).toEqual(['sh', '-c', 'a; b'])
+
+    const sudoUser = unwrap('sudo -u root grep "foo bar" file.txt')
+
+    expect(sudoUser.wrappers).toEqual(['sudo -u root'])
+    expect(sudoUser.words.map(word => word.text)).toEqual(['grep', 'foo bar', 'file.txt'])
+  })
+
+  test('handles env assignments, empty quoted args, single quotes and runner wrappers', () => {
+    const envCmd = unwrap('env FOO="a b" grep "foo bar" file.txt')
+
+    expect(envCmd.wrappers).toEqual(['env'])
+    expect(envCmd.assigns).toEqual(['FOO=a b'])
+    expect(envCmd.words.map(word => word.text)).toEqual(['grep', 'foo bar', 'file.txt'])
+
+    const empty = unwrap('sudo grep "" file.txt')
+
+    expect(empty.wrappers).toEqual(['sudo'])
+    expect(empty.words.map(word => word.text)).toEqual(['grep', '', 'file.txt'])
+
+    const apostrophe = unwrap('sudo echo "it\'s a test"')
+
+    expect(apostrophe.wrappers).toEqual(['sudo'])
+    expect(apostrophe.words.map(word => word.text)).toEqual(['echo', 'it\'s a test'])
+
+    const slot = unwrap('slot -- grep "foo bar" file.txt')
+
+    expect(slot.wrappers).toEqual(['slot --'])
+    expect(slot.words.map(word => word.text)).toEqual(['grep', 'foo bar', 'file.txt'])
   })
 })

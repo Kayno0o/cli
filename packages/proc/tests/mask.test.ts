@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
-import { maskArgs, maskEnviron, maskText, maskValue } from '../src/mask'
+import { MASK, maskArgs, maskEnviron, maskText, maskValue } from '../src/mask'
 
 test('a secret-looking name masks the whole value', () => {
-  expect(maskValue('DB_PASSWORD', 'hunter2')).toBe('***')
-  expect(maskValue('GITHUB_TOKEN', 'x')).toBe('***')
+  expect(maskValue('DB_PASSWORD', 'hunter2')).toBe(MASK)
+  expect(maskValue('GITHUB_TOKEN', 'x')).toBe(MASK)
   expect(maskValue('PATH', '/usr/bin:/bin')).toBe('/usr/bin:/bin')
   expect(maskValue('EMPTY_TOKEN', '')).toBe('')
 })
@@ -13,6 +13,7 @@ test('a secret shape is masked whatever the name', () => {
   expect(maskValue('NOTE', `use ghp_${'a'.repeat(30)} here`)).toBe('use *** here')
   expect(maskValue('X', `eyJhbGciOi.eyJzdWIiOi.abcdef`)).toBe('***')
   expect(maskText('-----BEGIN RSA PRIVATE KEY-----\nabc')).toBe('***')
+  expect(maskText('token AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 end')).toBe('token *** end')
 })
 
 test('maskEnviron keeps names and plain values', () => {
@@ -25,8 +26,58 @@ test('maskArgs masks the password of sshpass and a mysql style -psecret, but not
   expect(maskArgs(['ssh', '-p', '22', 'host'])).toEqual(['ssh', '-p', '22', 'host'])
 })
 
-test('maskText masks a lowercase hex token, OPAQUE being case insensitive', () => {
-  expect(maskText('key=0123456789abcdef0123456789abcdef')).toBe('key=***')
+test('does not mask UUIDs, 40-char git SHAs, or 64-char Docker container IDs in argv or env', () => {
+  const uuid = '550e8400-e29b-41d4-a716-446655440000'
+  const mixedUuid = '550E8400-e29b-41d4-A716-446655440000'
+  const gitSha = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4'
+  const mixedSha = 'A1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4'
+  const containerId = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+  const realOpaque = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'
+
+  expect(maskText(uuid)).toBe(uuid)
+  expect(maskText(mixedUuid)).toBe(mixedUuid)
+  expect(maskText(gitSha)).toBe(gitSha)
+  expect(maskText(mixedSha)).toBe(mixedSha)
+  expect(maskText(containerId)).toBe(containerId)
+  expect(maskText(realOpaque)).toBe(MASK)
+
+  expect(maskArgs([
+    'docker',
+    'inspect',
+    containerId,
+    `--request-id=${uuid}`,
+    `--commit=${gitSha}`,
+    `BUILD_SHA=${mixedSha}`,
+    `--token=${uuid}`,
+    `API_KEY=${containerId}`,
+    `--opaque=${realOpaque}`,
+  ])).toEqual([
+    'docker',
+    'inspect',
+    containerId,
+    `--request-id=${uuid}`,
+    `--commit=${gitSha}`,
+    `BUILD_SHA=${mixedSha}`,
+    '--token=***',
+    'API_KEY=***',
+    '--opaque=***',
+  ])
+
+  expect(maskEnviron([
+    ['REQUEST_ID', uuid],
+    ['MIXED_UUID', mixedUuid],
+    ['GIT_COMMIT', gitSha],
+    ['CONTAINER_ID', containerId],
+    ['SECRET_TOKEN', containerId],
+    ['OPAQUE_VAL', realOpaque],
+  ])).toEqual([
+    ['REQUEST_ID', uuid],
+    ['MIXED_UUID', mixedUuid],
+    ['GIT_COMMIT', gitSha],
+    ['CONTAINER_ID', containerId],
+    ['SECRET_TOKEN', MASK],
+    ['OPAQUE_VAL', MASK],
+  ])
 })
 
 test('maskArgs masks a flag value, joined or in the next word', () => {

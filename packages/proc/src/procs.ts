@@ -3,7 +3,8 @@ import type { Group } from './select'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import process from 'node:process'
-import { duration, fail, formatFileSize, formatSeconds, jsonOption, paint, parse, parseSize, printJson, problem, table, truncate, watching, watchOption, withoutWatch, writeErr } from '@kaynooo/cli-kit'
+import { duration, fail, formatFileSize, formatSeconds, isInteractive, jsonOption, paint, parse, parseSize, printJson, problem, table, truncate, watching, watchOption, withoutWatch, writeErr } from '@kaynooo/cli-kit'
+import { confirm } from '@kaynooo/cli-kit/prompt'
 import { terminate } from './kill'
 import { maskArgs } from './mask'
 import { ancestry, snapshot } from './read'
@@ -12,20 +13,21 @@ import { selectGroups } from './select'
 const usage = `proc cleanup: lists the calling user's leftover or heavy dev processes, grouped by project folder, browser profile or command
 
 A process is listed when it is a dev tool (bun, node, vite, chromium, playwright, language servers, test runners) and either an orphan, reparented to init or to the user's systemd, or heavy (500M resident by default); the processes below it and those sharing its browser profile come with it.
-Filter by --origin or --tool before running --kill --yes. \`--kill\` is a dry run that names what it would stop unless --yes is given.`
-const EXITS: ExitRow[] = [[0, 'it listed or stopped everything'], [1, 'a process survived SIGKILL'], [2, 'a usage error']]
+Filter by --origin or --tool before running --kill. \`--kill\` sends SIGTERM (and with --force, SIGKILL after --grace), asking on a terminal unless --yes is given.`
+const EXITS: ExitRow[] = [[0, 'it listed or stopped everything'], [1, 'a process survived or stopping was cancelled'], [2, 'a usage error']]
 
 const options = {
-  'json': jsonOption('{ groups: [{ origin, kind, count, rss, oldestSeconds, tools, orphans, pids, processes }], skipped }'),
+  'json': jsonOption('{ groups: [{ origin, kind, count, rss, oldestSeconds, tools, orphans, pids, processes }], skipped } (with --kill: adds terminated, stopped, killed, survived)'),
   'origin': { type: 'string', description: 'keep only groups whose origin contains this substring (case-insensitive)' },
   'tool': { type: 'string', description: 'keep only processes matching this tool name (comma-separated, e.g. chromium,vite)' },
-  'kill': { type: 'boolean', conflicts: ['watch'], description: 'stop the listed processes: a dry run without --yes' },
+  'kill': { type: 'boolean', conflicts: ['watch'], description: 'stop the listed processes' },
   'watch': watchOption('the processes'),
-  'yes': { type: 'boolean', short: 'y', description: 'with --kill, really stop them, without asking' },
-  'quiet': { type: 'boolean', short: 'q', description: 'with --kill --yes, print nothing about what was stopped' },
+  'force': { type: 'boolean', short: 'f', description: 'with --kill, SIGKILL what SIGTERM did not stop within --grace' },
+  'yes': { type: 'boolean', short: 'y', description: 'with --kill, do not ask first' },
+  'quiet': { type: 'boolean', short: 'q', description: 'with --kill, print nothing about what was stopped' },
   'min-mem': { type: 'string', description: 'heavy from this resident size (500M), and the least a left over process must use to be listed; a bare number counts megabytes' },
   'older': { type: 'string', description: 'only processes at least this old: 30m, 2h, 1d' },
-  'grace': { type: 'string', description: 'how long SIGTERM gets before SIGKILL (5s)' },
+  'grace': { type: 'string', description: 'with --force, how long SIGTERM gets before SIGKILL (5s)' },
 } as const
 
 function summary(group: Group) {
@@ -118,28 +120,43 @@ export async function cleanup(args: string[]): Promise<number> {
     }
   }
 
-  if (values.kill !== true || pids.length === 0 || values.yes !== true) {
-    show()
+  if (values.kill !== true || pids.length === 0) {
+    show(values.kill === true ? { terminated: [], stopped: [], killed: [], survived: [] } : {})
 
     if (values.json !== true && protectedCount > 0)
       writeErr(paint(process.stderr).dim(`${protectedCount} more left out: shells, terminals and this command's ancestors are never touched`))
 
-    if (values.kill === true && pids.length > 0)
-      writeErr(`dry run: would stop ${pids.length} ${pids.length === 1 ? 'process' : 'processes'} (${pids.join(' ')}), pass --yes to do it`)
-
     return 0
   }
 
-  const outcome = await terminate(pids, { escalate: true, graceMs: duration(values.grace, 'grace', 5000) })
+  const targetSummary = `${pids.length} ${pids.length === 1 ? 'process' : 'processes'} (${groups.map(group => group.origin).join(', ')})`
 
-  if (values.quiet !== true || values.json === true)
-    show({ stopped: [...outcome.terminated, ...outcome.killed], killed: outcome.killed, survived: outcome.survived })
+  if (values.yes !== true) {
+    if (!isInteractive())
+      fail(`stopping ${targetSummary} needs a terminal to ask on: pass --yes`, 2)
 
-  if (values.json !== true && values.quiet !== true)
-    console.log(`stopped ${outcome.terminated.length + outcome.killed.length} of ${pids.length}${outcome.killed.length === 0 ? '' : `, ${outcome.killed.length} needed SIGKILL`}`)
+    if (values.json !== true)
+      console.log(render(groups))
 
-  if (outcome.survived.length > 0)
-    problem(`still running: ${outcome.survived.join(' ')}`)
+    if (await confirm(`Stop ${targetSummary}?`, { default: false, hint: 'pass --yes to stop without asking' }) !== true)
+      return 1
+  }
+  else if (values.json !== true && values.quiet !== true) {
+    console.log(render(groups))
+  }
+
+  const outcome = await terminate(pids, { escalate: values.force === true, graceMs: duration(values.grace, 'grace', 5000) })
+
+  if (values.json === true) {
+    show({ terminated: outcome.terminated, stopped: [...outcome.terminated, ...outcome.killed], killed: outcome.killed, survived: outcome.survived })
+  }
+  else {
+    if (values.quiet !== true)
+      console.log(`stopped ${outcome.terminated.length + outcome.killed.length} of ${pids.length}${outcome.killed.length === 0 ? '' : `, ${outcome.killed.length} needed SIGKILL`}`)
+
+    if (outcome.survived.length > 0)
+      problem(`still running: ${outcome.survived.join(' ')}${values.force === true ? '' : ', pass --force to SIGKILL'}`)
+  }
 
   return outcome.survived.length === 0 ? 0 : 1
 }

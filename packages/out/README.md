@@ -40,14 +40,14 @@ Extracts one `file:line:col: message (rule)` line per diagnostic from tsc, tsgo,
 
 ## Saved logs
 
-- `out last` (`--last`) prints the path of the most recent full log, `out logs` / `out ls` / `out list` (`--list`) lists them across `out`, `check` and `errs`, `out show <from-to>` (`--show`) prints a line range, and `out grep <regex>` (`--grep`) prints matching lines of the last log (or `--log <name|path>`).
-- Exit 0 when found, 1 when `--grep` matches nothing or `--list` finds no log, 2 when there is no saved log to read or the regex is invalid. A run saves a log only when its output was folded, and logs older than a day are removed.
+- `out last [--copy]` prints the path of the most recent full log, `out logs` / `out ls` / `out list` lists them across `out`, `check` and `errs`, `out show <from-to>` prints a line range, and `out grep <regex>` prints matching lines of the last log (or `--log <name|path>`).
+- Exit 0 when found, 1 when `grep` matches nothing or `logs` finds no log, 2 when there is no saved log to read or the regex is invalid. A run saves a log only when its output was folded, and logs older than a day are removed.
 
 ## Stats
 
-- Each run appends a line to `$XDG_STATE_HOME/kaynooo-cli/out/stats.jsonl` (`~/.local/state/...` without it, folder 0700, file 0600): the time, the folder, the words naming the command, the bytes it printed, the bytes the session would have read without `out` and the bytes `out` showed. Only lowercase words without digits after the program are kept (`bun run build`, `docker compose exec`), so no argument, assignment or token reaches the file; a `sh -c` chain is named by its last command that is not a `cd`, and `slot -- <command>` by the command it ran.
+- Each run appends a line to `$XDG_STATE_HOME/kaynooo-cli/out/stats.jsonl` (`~/.local/state/...` without it, folder 0700, file 0600, trimmed to the newest half once it exceeds 2 MiB): the time, the folder, the words naming the command, the bytes it printed, the bytes the session would have read without `out` and the bytes `out` showed. Only lowercase words without digits after the program are kept (`bun run build`, `docker compose exec`), so no argument, assignment or token reaches the file; a `sh -c` chain is named by its last command that is not a `cd`, and `slot -- <command>` by the command it ran.
 - `--was '<stage>'` (repeatable, in pipeline order) names a `tail`, `head` or `grep` stage `out` stands in for, as `guard` passes them when it drops one: the session would have read what that stage printed, so the saving counts against it. Output that folding would not make shorter is printed untouched, so `out` never shows more than the command printed. A stage it cannot read (`tail -f`, a long grep option it does not know) counts the whole output.
-- `out --stats [--since 7d] [--json]` prints the runs, how many were folded, the bytes printed and shown, and about how many tokens were saved (bytes / 4, an estimate, each run counted up to the 30,000 characters Claude Code's Bash tool shows, or `BASH_MAX_OUTPUT_LENGTH`), then the ten commands that saved the most, with the share of runs folded and, per command, the median share of the output a folded run cut.
+- `out stats [--since 7d] [--json]` prints the runs, how many were folded, the bytes printed and shown, and about how many tokens were saved (bytes / 4, an estimate, each run counted up to the 30,000 characters Claude Code's Bash tool shows, or `BASH_MAX_OUTPUT_LENGTH`), then the ten commands that saved the most, with the share of runs folded and, per command, the median share of the output a folded run cut.
 
 ## Wrapping from guard
 

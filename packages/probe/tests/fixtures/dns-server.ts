@@ -1,6 +1,13 @@
 // A DNS server on a local UDP port answering from a table, so the real resolver client is tested without the network.
 
-type DnsRecord = { type: 'A', address: string } | { type: 'AAAA', address: string } | { type: 'CNAME' | 'NS', target: string }
+type DnsRecord
+  = | { type: 'A', address: string }
+    | { type: 'AAAA', address: string }
+    | { type: 'CNAME' | 'NS', target: string }
+    | { type: 'MX', priority: number, exchange: string }
+    | { type: 'TXT', entries: string[] }
+    | { type: 'SOA', nsname: string, hostmaster: string, serial: number, refresh: number, retry: number, expire: number, minttl: number }
+    | { type: 'CAA', critical: number, tag: 'issue' | 'issuewild' | 'iodef', value: string }
 
 interface Entry {
   records: (DnsRecord & { ttl: number })[]
@@ -8,7 +15,7 @@ interface Entry {
   missing?: boolean
 }
 
-const TYPES = { A: 1, NS: 2, CNAME: 5, AAAA: 28 } as const
+const TYPES = { A: 1, NS: 2, CNAME: 5, SOA: 6, MX: 15, TXT: 16, AAAA: 28, CAA: 257 } as const
 
 function encodeName(name: string): number[] {
   return [...name.split('.').filter(Boolean).flatMap(label => [label.length, ...new TextEncoder().encode(label)]), 0]
@@ -24,6 +31,27 @@ function rdataOf(record: DnsRecord): number[] {
     const words: number[] = [...groups(head), ...Array.from<number>({ length: 8 - groups(head).length - groups(tail).length }).fill(0), ...groups(tail)]
 
     return words.flatMap(word => [word >> 8, word & 0xFF])
+  }
+
+  if (record.type === 'MX')
+    return [...u16(record.priority), ...encodeName(record.exchange)]
+
+  if (record.type === 'TXT') {
+    return record.entries.flatMap((text) => {
+      const bytes = new TextEncoder().encode(text)
+
+      return [bytes.length, ...bytes]
+    })
+  }
+
+  if (record.type === 'SOA')
+    return [...encodeName(record.nsname), ...encodeName(record.hostmaster), ...u32(record.serial), ...u32(record.refresh), ...u32(record.retry), ...u32(record.expire), ...u32(record.minttl)]
+
+  if (record.type === 'CAA') {
+    const tag = new TextEncoder().encode(record.tag)
+    const value = new TextEncoder().encode(record.value)
+
+    return [record.critical, tag.length, ...tag, ...value]
   }
 
   return encodeName(record.target)

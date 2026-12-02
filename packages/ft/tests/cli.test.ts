@@ -34,12 +34,30 @@ describe('ft', () => {
     const heading = (name: string) => lines.findIndex(line => line === `${name}:`)
     const row = (name: string) => lines.findIndex(line => line.trimStart().startsWith(`${name} `))
 
-    expect(heading('CI and release')).toBeLessThan(row('ci'))
-    expect(row('ci')).toBeLessThan(heading('Pull requests'))
-    expect(heading('Pull requests')).toBeLessThan(row('pr'))
-    expect(row('pr')).toBeLessThan(heading('Issues and claims'))
-    expect(row('board')).toBeLessThan(heading('Repo'))
-    expect(row('milestones')).toBeGreaterThan(heading('Repo'))
+    expect(heading('CI & Runs')).toBeLessThan(row('ci'))
+    expect(row('ci')).toBeLessThan(heading('Pull Requests'))
+    expect(heading('Pull Requests')).toBeLessThan(row('pr'))
+    expect(row('pr')).toBeLessThan(heading('Issues & Claims'))
+    expect(row('board')).toBeLessThan(heading('Milestones & Plans'))
+    expect(row('milestones')).toBeGreaterThan(heading('Milestones & Plans'))
+    expect(heading('Milestones & Plans')).toBeLessThan(heading('Releases'))
+    expect(row('release')).toBeGreaterThan(heading('Releases'))
+  })
+
+  test('completes nested subcommands and prints --help=json for pr, milestone and release', () => {
+    expect(ft('__complete', 'pr', '').out).toContain('list\t')
+    expect(ft('__complete', 'pr', '').out).toContain('merge\t')
+    expect(ft('__complete', 'milestone', '').out).toContain('new\t')
+    expect(ft('__complete', 'milestone', '').out).toContain('close\t')
+    expect(ft('__complete', 'release', '').out).toContain('notes\t')
+    expect(ft('__complete', 'release', '').out).toContain('undo\t')
+
+    for (const group of ['pr', 'milestone', 'release']) {
+      const helpJson = ft(group, '--help=json')
+
+      expect(helpJson.code).toBe(0)
+      expect(() => JSON.parse(helpJson.out) as unknown).not.toThrow()
+    }
   })
 
   test('prints a command\'s help', () => {

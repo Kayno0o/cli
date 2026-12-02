@@ -1,11 +1,9 @@
 import type { ChangelogOptions } from './types'
 import { isSemver, parseSemver } from '@kaynooo/utils/semver'
 import { $ } from 'bun'
+import { parseRemote } from '../provider'
 
-const gitSuffixRE = /\.git$/
-const sshRegex = /(?:ssh:\/\/[^/]+\/|^(?:[^@/\s]+@)?[^:/\s]+:)(\w[\w.-]*)\/(\w[\w.-]*)$/i
 const regexSpecialRE = /[.*+?^${}()|[\]\\]/g
-const httpsRegex = /https?:\/\/[^/]+\/(\w[\w.-]*)\/(\w[\w.-]*)$/i
 const releaseVersionRE = /^[^.]*(?:\.[\d.]*|\d)$/
 const TAG_DECORATION = /tag: ([^,\n]+)/g
 const ORIGIN_HOST = /^(?:[a-z][a-z\d+.-]*:\/\/)?(?:[^@/]+@)?([^:/]+)/i
@@ -17,18 +15,18 @@ export async function getOriginHost(): Promise<string | undefined> {
   return ORIGIN_HOST.exec(url)?.[1]
 }
 
+export function parseRepoFromRemote(url: string): string | undefined {
+  return parseRemote(url)?.repo
+}
+
 export async function getGiteaRepo() {
   const url = await execCommand('git', ['config', '--get', 'remote.origin.url'])
-  const cleanUrl = url.replace(gitSuffixRE, '')
+  const repo = parseRepoFromRemote(url)
 
-  let match = sshRegex.exec(cleanUrl)
-
-  match ||= httpsRegex.exec(cleanUrl)
-
-  if (!match)
+  if (repo === undefined)
     throw new Error(`Can not parse Gitea repo from url ${url}`)
 
-  return `${match[1]}/${match[2]}`
+  return repo
 }
 
 export async function getCurrentGitBranch() {
@@ -55,12 +53,12 @@ export function getVersionString(template: string, tag: string): string {
 
 // Where a release ends: `to` when it names a commit, else HEAD, as the notes of a version not tagged yet run up to HEAD.
 async function tipOf(to: string): Promise<string> {
-  return (await $`git rev-parse --verify -q ${`${to}^{commit}`}`.quiet().nothrow()).exitCode === 0 ? to : 'HEAD'
+  return (await $`git rev-parse --verify -q --end-of-options ${`${to}^{commit}`}`.quiet().nothrow()).exitCode === 0 ? to : 'HEAD'
 }
 
 // The tags reachable from `to`, newest first, so a release's start is always one of its ancestors; every commit is walked, as --simplify-by-decoration hides a tag on an empty commit.
 export async function getGitTags(firstParent = false, to = 'HEAD') {
-  const output = await execCommand('git', ['log', ...firstParent ? ['--first-parent'] : [], '--decorate-refs=refs/tags/', '--format=%D', await tipOf(to), '--'])
+  const output = await execCommand('git', ['log', ...firstParent ? ['--first-parent'] : [], '--decorate-refs=refs/tags/', '--format=%D', '--end-of-options', await tipOf(to), '--'])
 
   return [...output.matchAll(TAG_DECORATION)].map(match => match[1]?.trim() ?? '').filter(tag => tag !== '')
 }
@@ -116,7 +114,7 @@ export async function isRefGitTag(to: string) {
   const ref = `refs/tags/${to}`
 
   try {
-    await $`git show-ref --verify ${ref}`.quiet()
+    await $`git show-ref --verify -- ${ref}`.quiet()
 
     return true
   }
@@ -126,23 +124,23 @@ export async function isRefGitTag(to: string) {
 }
 
 export async function getFirstGitCommit(firstParent = false, to = 'HEAD') {
-  return (await execCommand('git', ['rev-list', '--max-parents=0', ...firstParent ? ['--first-parent'] : [], await tipOf(to), '--'])).split('\n').at(-1) ?? ''
+  return (await execCommand('git', ['rev-list', '--max-parents=0', ...firstParent ? ['--first-parent'] : [], '--end-of-options', await tipOf(to), '--'])).split('\n').at(-1) ?? ''
 }
 
 export async function deleteLocalTag(tag: string) {
-  await $`git tag -d ${tag}`.quiet()
+  await $`git tag -d -- ${tag}`.quiet()
 }
 
 export async function hasRemoteGitTag(tag: string, remote = 'origin') {
-  return (await execCommand('git', ['ls-remote', '--tags', remote, `refs/tags/${tag}`])).length > 0
+  return (await execCommand('git', ['ls-remote', '--tags', '--', remote, `refs/tags/${tag}`])).length > 0
 }
 
 export async function deleteRemoteGitTag(tag: string, remote = 'origin') {
-  await $`git push ${remote} --delete ${tag}`.quiet()
+  await $`git push -- ${remote} ${`:refs/tags/${tag}`}`.quiet()
 }
 
 export async function getTagCommit(tag: string) {
-  return execCommand('git', ['rev-list', '-n', '1', tag])
+  return execCommand('git', ['rev-list', '-n', '1', '--end-of-options', tag, '--'])
 }
 
 export async function getHeadCommit() {
@@ -150,7 +148,7 @@ export async function getHeadCommit() {
 }
 
 export async function getCommitSubject(ref: string) {
-  return execCommand('git', ['log', '-1', '--format=%s', ref])
+  return execCommand('git', ['log', '-1', '--format=%s', '--end-of-options', ref, '--'])
 }
 
 export async function isHeadPushed(): Promise<boolean> {

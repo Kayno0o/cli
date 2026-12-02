@@ -99,4 +99,16 @@ describe('stats', () => {
     expect(summary.commands.find(each => each.command === 'bun run lint')?.medianCut).toBeUndefined()
     expect(renderSummary(summary, 'recorded')).toContain('(50%)')
   })
+
+  test('trims stats.jsonl to the newest half of lines once it exceeds maxBytes', async () => {
+    const path = join(dir, 'trim', 'stats.jsonl')
+
+    for (let i = 0; i < 10; i++)
+      record(entry(`cmd-${i}`, 1000, 1000, 100), path, 400)
+
+    const kept = await readEntries(path)
+
+    expect(kept.length).toBeLessThan(10)
+    expect(kept.at(-1)?.command).toBe('cmd-9')
+  })
 })

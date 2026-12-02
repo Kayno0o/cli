@@ -1,5 +1,7 @@
-import { describe, expect, test } from 'bun:test'
-import { ghLogins, glabLogins, originHost, parseRemote, parseRepoSpec, redactUrl, teaLogins } from '../src/provider'
+import { join } from 'node:path'
+import process from 'node:process'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { ghLogins, glabLogins, originHost, parseRemote, parseRepoSpec, redactUrl, resolveHostAlias, teaLogins } from '../src/provider'
 
 describe('parseRemote and originHost', () => {
   test('reads host and repo from scp, ssh, https, and nested GitLab groups', () => {
@@ -7,6 +9,8 @@ describe('parseRemote and originHost', () => {
     expect(originHost('ssh://git@git.kaynooo.fr:22022/kaynooo/cli.git')).toBe('git.kaynooo.fr')
     expect(originHost('https://GitLab.com/team/sub/app.git\n')).toBe('gitlab.com')
     expect(parseRemote('git@gitlab.com:team/sub/app.git')).toEqual({ host: 'gitlab.com', repo: 'team/sub/app' })
+    expect(parseRemote('git@git.example.com:22022:owner/repo.git')).toEqual({ host: 'git.example.com', repo: 'owner/repo' })
+    expect(parseRemote('git@gitlab.example.com:2222:team/sub/app.git')).toEqual({ host: 'gitlab.example.com', repo: 'team/sub/app' })
     expect(originHost('/srv/git/cli.git')).toBeUndefined()
   })
 
@@ -58,5 +62,30 @@ describe('config token parsers', () => {
 `
 
     expect(ghLogins(gh)).toEqual([{ host: 'github.com', token: 'gho_secret123' }])
+  })
+})
+
+describe('resolveHostAlias with forgeSsh', () => {
+  const configFile = join(process.env.XDG_CONFIG_HOME!, 'kaynooo-cli', 'config.json')
+
+  afterEach(async () => {
+    try {
+      await Bun.file(configFile).delete()
+    }
+    catch {}
+  })
+
+  test('resolves an SSH alias when forgeSsh is a string address', async () => {
+    await Bun.write(configFile, JSON.stringify({ forge: 'git.example.org', forgeSsh: 'ssh://git@git-alias:22022' }))
+
+    expect(resolveHostAlias('git-alias', [])).toBe('git.example.org')
+    expect(resolveHostAlias('other-host', [])).toBe('other-host')
+  })
+
+  test('resolves an SSH alias when forgeSsh is an object map in either direction', async () => {
+    await Bun.write(configFile, JSON.stringify({ forgeSsh: { 'git-alias': 'git.example.org', 'forge.pub': 'ssh://git@priv-ssh:2222' } }))
+
+    expect(resolveHostAlias('git-alias', [])).toBe('git.example.org')
+    expect(resolveHostAlias('priv-ssh', [])).toBe('forge.pub')
   })
 })

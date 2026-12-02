@@ -23,15 +23,52 @@ function out(...args: string[]) {
 }
 
 describe('out --copy', () => {
-  test('goes with --last', () => {
-    expect(out('--copy')).toMatchObject({ code: 2, err: expect.stringContaining('--copy goes with --last') })
+  test('is rejected outside out last', () => {
+    expect(out('--copy')).toMatchObject({ code: 2, err: expect.stringContaining('unknown option') })
   })
 })
 
 describe('out', () => {
-  test('prints its version and its help', () => {
+  test('prints its version, help, subcommand help, and completions', () => {
     expect(out('--version').out.trim()).toBe(version)
-    expect(out('--help').out).toContain('out [-n <lines>] [--fold] -- <command>')
+    expect(out('-v').out.trim()).toBe(version)
+
+    const help = out('--help').out
+
+    expect(help).toContain('logs')
+    expect(help).toContain('grep')
+    expect(help).toContain('show')
+    expect(help).toContain('errs')
+    expect(help).toContain('stats')
+
+    expect(out('run', '--help').out).toContain('out [-n <lines>] [--fold] -- <command>')
+    expect(out('grep', '--help').out).toContain('out grep [-i] [-C <n>]')
+    expect(out('show', '--help').out).toContain('out show [--log <name>]')
+    expect(out('errs', '--help').out).toContain('out errs [options]')
+    expect(out('logs', '--help').out).toContain('out logs [--json]')
+    expect(out('last', '--help').out).toContain('out last [--copy]')
+    expect(out('stats', '--help').out).toContain('out stats [--since <dur>]')
+
+    const complete = out('__complete', '')
+
+    expect(complete.code).toBe(0)
+    expect(complete.out).toContain('logs\t')
+    expect(complete.out).toContain('last\t')
+    expect(complete.out).toContain('grep\t')
+    expect(complete.out).toContain('show\t')
+    expect(complete.out).toContain('stats\t')
+    expect(complete.out).toContain('errs\t')
+  })
+
+  test('runs a command after -- without colliding with subcommands', () => {
+    const dir = temp('out-collide-')
+    const file = join(dir, 'haystack.txt')
+
+    writeFileSync(file, 'alpha\nfoo needle\nomega\n')
+
+    const ran = out('--', 'grep', 'foo', file)
+
+    expect(ran).toEqual({ code: 0, out: 'foo needle\n', err: '' })
   })
 
   test('records each run and --stats reads them back, a --was stage counting against what it would have printed', () => {
@@ -230,6 +267,19 @@ describe('cleanLogs', () => {
   test('ignores a folder that does not exist', async () => {
     await cleanLogs(join(tmpdir(), 'out-missing-folder'))
   })
+  test('Recorder.save() closes its file descriptor and allows subsequent discard()', () => {
+    const dir = temp('out-fd-')
+    const recorder = new Recorder(dir)
+
+    recorder.add({ stream: 'stdout', data: Buffer.from('hello\n') })
+
+    const path = recorder.save()
+
+    expect(existsSync(path)).toBe(true)
+    expect(readFileSync(path, 'utf8')).toBe('hello\n')
+    expect(() => recorder.discard()).not.toThrow()
+    expect(existsSync(path)).toBe(false)
+  })
 })
 
 describe('out --stats --json errors', () => {
@@ -239,7 +289,7 @@ describe('out --stats --json errors', () => {
 
     expect([extra.code, since.code]).toEqual([2, 2])
     expect(extra.out).toBe('')
-    expect(JSON.parse(extra.err)).toMatchObject({ error: '--last, --list, --grep, --show and --stats run no command' })
+    expect(JSON.parse(extra.err)).toMatchObject({ error: expect.stringContaining('unexpected argument') })
     expect(JSON.parse(since.err)).toMatchObject({ error: expect.stringContaining('--since') })
   })
 })

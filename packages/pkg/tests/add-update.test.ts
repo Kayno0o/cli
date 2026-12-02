@@ -2,6 +2,7 @@ import type { Fetcher } from '../src/registry'
 import { Buffer } from 'node:buffer'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { Exit } from '@kaynooo/cli-kit'
 import { parsePackageLock, parsePnpmLock, parseYarnLock } from '@kaynooo/cli-kit/audit'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
@@ -117,5 +118,96 @@ describe('pkg add', () => {
 
     expect(res.result).toBe(1)
     expect(commands).toEqual([])
+  })
+
+  test('fails cleanly instead of coercing composer, uv, or cargo repos to bun', async () => {
+    for (const [marker, expectedManager, expectedHint] of [
+      ['composer.json', 'composer', 'composer require'],
+      ['uv.lock', 'uv', 'uv add'],
+      ['Cargo.toml', 'cargo', 'cargo add'],
+    ] as const) {
+      const dir = temp(`pkg-add-${expectedManager}-`)
+
+      writeFileSync(join(dir, marker), '')
+
+      const commands: string[][] = []
+      let caught: unknown
+
+      try {
+        await add(['esbuild'], {
+          cwd: dir,
+          fetcher,
+          now: ESBUILD_LATEST + 3 * DAY,
+          run: async (argv) => {
+            await Promise.resolve()
+            commands.push(argv)
+
+            return { code: 0, stdout: '', text: '', chunks: [], output: Buffer.alloc(0), truncated: false, timedOut: false }
+          },
+        })
+      }
+      catch (error) {
+        caught = error
+      }
+
+      expect(caught).toBeInstanceOf(Exit)
+      expect((caught as Exit).code).toBe(2)
+      expect((caught as Exit).message).toContain(expectedManager)
+      expect((caught as Exit).hint).toContain(expectedHint)
+      expect(commands).toEqual([])
+    }
+  })
+
+  test('rejects conflicting dependency kind flags (-D, -O, --peer)', async () => {
+    const dir = temp('pkg-add-conflicts-')
+
+    for (const flags of [['-D', '-O'], ['-D', '--peer'], ['-O', '--peer']]) {
+      let caught: unknown
+
+      try {
+        await add(['esbuild', ...flags], { cwd: dir, fetcher, now: ESBUILD_LATEST + 3 * DAY })
+      }
+      catch (error) {
+        caught = error
+      }
+
+      expect(caught).toBeInstanceOf(Exit)
+      expect((caught as Exit).code).toBe(2)
+      expect((caught as Exit).message).toContain('cannot be used with')
+    }
+  })
+
+  test('supports --no-exact for range installs and documents it in --help', async () => {
+    const dir = temp('pkg-add-no-exact-')
+
+    writeFileSync(join(dir, 'bun.lock'), '')
+
+    const commands: string[][] = []
+    const res = await capture(async () => add(['esbuild', '--no-exact'], {
+      cwd: dir,
+      fetcher,
+      now: ESBUILD_LATEST + 3 * DAY,
+      run: async (argv) => {
+        await Promise.resolve()
+        commands.push(argv)
+
+        return { code: 0, stdout: '', text: '', chunks: [], output: Buffer.alloc(0), truncated: false, timedOut: false, signal: null }
+      },
+    }))
+
+    expect(res.result).toBe(0)
+    expect(commands).toEqual([['bun', 'add', '--no-cache', 'esbuild@^0.28.1']])
+
+    const help = await capture(async () => {
+      try {
+        return await add(['--help'], { cwd: dir })
+      }
+      catch {
+        return 0
+      }
+    })
+
+    expect(help.out).toContain('--no-exact')
+    expect(help.out).not.toContain('--exact')
   })
 })

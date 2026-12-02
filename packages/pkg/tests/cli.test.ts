@@ -25,4 +25,14 @@ describe('pkg', () => {
     expect(result.code).toBe(2)
     expect(result.err).toContain('a package name is needed')
   })
+
+  test('routes outdated through an alias to update without duplicating it in top-level help', () => {
+    const help = pkg('--help')
+    const outdatedHelp = pkg('outdated', '--help')
+
+    expect(help.out).toContain('  update ')
+    expect(help.out).not.toContain('  outdated ')
+    expect(outdatedHelp.code).toBe(0)
+    expect(outdatedHelp.out).toContain('--apply')
+  })
 })

@@ -2,22 +2,23 @@ import type { Advisory } from '../src/report'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { directDependenciesOf, fixedVersionFromRange, lockGraphFromBun, reachedFrom } from '@kaynooo/cli-kit/audit'
 import { afterAll, describe, expect, test } from 'bun:test'
-import { directDependencies, findingsOf, fixedAt, fixFor, lockGraph, parseAudit, reachedFrom, workspaceFolders } from '../src/report'
+import { findingsOf, fixFor, parseAudit } from '../src/report'
 
 const advisory = (severity: Advisory['severity'], range: string, title = 'a flaw'): Advisory => ({ id: 1, url: 'https://github.com/advisories/GHSA-x', title, severity, vulnerable_versions: range })
 
-describe('fixedAt', () => {
+describe('fixedVersionFromRange', () => {
   test('is the version a range ends below, the highest of several ranges', () => {
-    expect(fixedAt('<1.2.3')).toBe('1.2.3')
-    expect(fixedAt('>=2.0.0 <2.4.1')).toBe('2.4.1')
-    expect(fixedAt('>=2.0.0 <2.4.1 || <1.9.9')).toBe('2.4.1')
+    expect(fixedVersionFromRange('<1.2.3')).toBe('1.2.3')
+    expect(fixedVersionFromRange('>=2.0.0 <2.4.1')).toBe('2.4.1')
+    expect(fixedVersionFromRange('>=2.0.0 <2.4.1 || <1.9.9')).toBe('2.4.1')
   })
 
   test('is undefined for a range with no fixed version', () => {
-    expect(fixedAt('<=0.24.2')).toBeUndefined()
-    expect(fixedAt('>=3.0.0')).toBeUndefined()
-    expect(fixedAt('<1.0.0 || >=2.0.0')).toBeUndefined()
+    expect(fixedVersionFromRange('<=0.24.2')).toBeUndefined()
+    expect(fixedVersionFromRange('>=3.0.0')).toBeUndefined()
+    expect(fixedVersionFromRange('<1.0.0 || >=2.0.0')).toBeUndefined()
   })
 })
 
@@ -74,7 +75,7 @@ describe('findingsOf', () => {
   })
 })
 
-describe('directDependencies', () => {
+describe('directDependenciesOf', () => {
   const dir = mkdtempSync(join(tmpdir(), 'audit-'))
 
   afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -86,16 +87,15 @@ describe('directDependencies', () => {
     writeFileSync(join(dir, 'packages', 'a', 'package.json'), JSON.stringify({ dependencies: { zod: '1' } }))
     writeFileSync(join(dir, 'packages', 'b', 'package.json'), '{ broken')
 
-    const folders = workspaceFolders(dir, () => ['a', 'b'])
-
-    expect(folders).toEqual([join('packages', 'a'), join('packages', 'b')])
-    expect([...directDependencies(dir, folders)].toSorted()).toEqual(['eslint', 'lodash', 'zod'])
+    expect([...directDependenciesOf(dir, 'npm')].toSorted()).toEqual(['eslint', 'lodash', 'zod'])
   })
 
-  test('reads the packages form of the workspaces field and lists a plain folder as is', () => {
+  test('reads the packages form of the workspaces field and plain folders', () => {
+    mkdirSync(join(dir, 'tools'), { recursive: true })
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ workspaces: { packages: ['tools'] } }))
+    writeFileSync(join(dir, 'tools', 'package.json'), JSON.stringify({ dependencies: { chalk: '1' } }))
 
-    expect(workspaceFolders(dir, () => [])).toEqual(['tools'])
+    expect([...directDependenciesOf(dir, 'npm')]).toEqual(['chalk'])
   })
 })
 
@@ -112,12 +112,12 @@ describe('which direct dependency leads to a package', () => {
   }`
 
   test('reads the dependency names of every package', () => {
-    expect(lockGraph(lock).get('nuxt')).toEqual(['@nuxt/nitro-server', 'glob'])
-    expect(lockGraph('not json').size).toBe(0)
+    expect(lockGraphFromBun(lock).get('nuxt')).toEqual(['@nuxt/nitro-server', 'glob'])
+    expect(lockGraphFromBun('not json').size).toBe(0)
   })
 
   test('names the direct dependencies a vulnerable package is reached from, sorted', () => {
-    const from = reachedFrom(lockGraph(lock), new Set(['nuxt', 'eslint', 'lonely']), new Set(['minimatch', 'glob', 'lonely']))
+    const from = reachedFrom(lockGraphFromBun(lock), new Set(['nuxt', 'eslint', 'lonely']), new Set(['minimatch', 'glob', 'lonely']))
 
     expect(from.get('minimatch')).toEqual(['eslint', 'nuxt'])
     expect(from.get('glob')).toEqual(['nuxt'])

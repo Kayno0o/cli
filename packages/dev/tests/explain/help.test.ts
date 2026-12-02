@@ -5,6 +5,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { analyze } from '../../src/explain/analyze'
 
 const dir = mkdtempSync(join(tmpdir(), 'gloss-help-'))
+const DEV_CLI = new URL('../../src/cli.ts', import.meta.url).pathname
 
 function tool(name: string, body: string): void {
   const path = join(dir, name)
@@ -46,6 +47,7 @@ tool('zzkit', `if [ "$KIT_HELP" = json ]; then
 else
   echo "Usage: zzkit"
 fi`)
+tool('dev', `exec "${process.execPath}" "${DEV_CLI}" "$@"`)
 
 const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, MANPATH: '/nonexistent', XDG_CACHE_HOME: join(dir, 'cache') }
 
@@ -92,6 +94,29 @@ describe('--run-help', () => {
       ['option', '-o', 'output path'],
       ['value', 'file.txt', 'the OUT for -o'],
     ])
+
+    const [withPositional] = analyze('zzkit input.txt -d', { env, runHelp: true }).commands
+
+    expect(withPositional).toMatchObject({ name: 'zzkit', source: 'help' })
+    expect(withPositional?.notes.map(note => [note.kind, note.token])).toEqual([
+      ['argument', 'input.txt'],
+      ['option', '-d'],
+    ])
+  })
+
+  test('reads KIT_HELP=json from a real kit-built CLI with string, boolean and choices options', () => {
+    const [cidr] = analyze('dev cidr 10.0.0.0/8 --contains 10.1.2.3 --json', { env, runHelp: true }).commands
+
+    expect(cidr).toMatchObject({ name: 'dev cidr', source: 'help' })
+    expect(cidr?.notes.map(note => [note.kind, note.token])).toEqual([
+      ['argument', '10.0.0.0/8'],
+      ['option', '--contains'],
+      ['value', '10.1.2.3'],
+      ['option', '--json'],
+    ])
+    expect(cidr?.notes[1]?.text).toContain('falls inside <cidr>')
+    expect(cidr?.notes[2]?.text).toBe('the CONTAINS for --contains')
+    expect(cidr?.notes[3]?.text).toContain('print JSON')
   })
   test('reads the options of a command with no man page from its help', () => {
     const [gloss] = analyze('zzdemo -q -o out.txt in', { env, runHelp: true }).commands

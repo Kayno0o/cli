@@ -45,12 +45,10 @@ function parseAtom(token: string, min: number, max: number, names?: readonly str
     throw new Error(`invalid cron token '${token}'`)
 
   const value = Number(token)
+  const upperBound = wrapSunday ? 7 : max
 
-  if (wrapSunday && value === 7)
-    return 0
-
-  if (value < min || value > max)
-    throw new Error(`cron value ${value} out of range ${min}-${max}`)
+  if (value < min || value > upperBound)
+    throw new Error(`cron value ${value} out of range ${min}-${upperBound}`)
 
   return value
 }
@@ -78,7 +76,16 @@ function parseField(raw: string, min: number, max: number, names?: readonly stri
 
       if (dash === -1) {
         start = parseAtom(rangeRaw!, min, max, names, wrapSunday)
-        end = stepRaw === undefined ? start : max
+
+        if (stepRaw === undefined) {
+          end = start
+        }
+        else {
+          if (wrapSunday && start === 7)
+            start = 0
+
+          end = max
+        }
       }
       else {
         const left = rangeRaw!.slice(0, dash)
@@ -93,7 +100,7 @@ function parseField(raw: string, min: number, max: number, names?: readonly stri
     }
 
     for (let v = start; v <= end; v += step)
-      values.add(v)
+      values.add(wrapSunday && v === 7 ? 0 : v)
   }
 
   return { values, wildcard: raw === '*', raw }

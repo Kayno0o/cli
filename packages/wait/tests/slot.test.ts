@@ -68,9 +68,30 @@ afterEach(() => {
 })
 
 describe('slot', () => {
-  test('prints its version and its help', async () => {
+  test('prints its version, help, completions, and handles --color before command', async () => {
     expect((await finished(slot(['--version']))).out.trim()).toBe(version)
-    expect((await finished(slot(['--help']))).out).toContain('slot [options]')
+    expect((await finished(slot(['-v']))).out.trim()).toBe(version)
+
+    const help = (await finished(slot(['--help']))).out
+
+    expect(help).toContain('ls')
+    expect(help).toContain('run')
+    expect((await finished(slot(['run', '--help']))).out).toContain('slot [options]')
+    expect((await finished(slot(['ls', '--help']))).out).toContain('slot ls [options]')
+
+    const complete = await finished(slot(['__complete', '']))
+
+    expect(complete.code).toBe(0)
+    expect(complete.out).toContain('ls\t')
+
+    const colored = await finished(slot(['--color', 'always', 'ls', '-n', '2']))
+
+    expect(colored.code).toBe(0)
+    expect(colored.out).toContain('slots:')
+
+    const withColorBeforeCmd = await finished(slot(['-n', '2', '--color', 'never', 'echo', 'colored-ok']))
+
+    expect(withColorBeforeCmd).toEqual({ code: 0, out: 'colored-ok\n', err: '' })
   })
 
   test('runs the command and exits with its code', async () => {
@@ -122,13 +143,13 @@ describe('slot', () => {
     expect(await finished(nested)).toEqual({ code: 0, out: 'inner\n', err: '' })
   })
 
-  test('gives up with 2 on --timeout, naming what it waited on', async () => {
+  test('gives up with 124 on --timeout, naming what it waited on', async () => {
     slot(['-n', '1', ...sleeper('a.pid')])
     await until(async () => (await listed()).busy === 1)
 
     const { code, err } = await finished(slot(['-n', '1', '-t', '1s', '--', 'echo', 'never']))
 
-    expect(code).toBe(2)
+    expect(code).toBe(124)
     expect(err).toContain('slot: waiting for a slot')
     expect(err).toContain('gave up after 1.0s waiting for a slot')
   })
@@ -230,7 +251,7 @@ describe('slot', () => {
 
     const { code } = await finished(slot(['-n', '2', '-t', '400ms', '--', 'echo', 'blocked']))
 
-    expect(code).toBe(2)
+    expect(code).toBe(124)
     holder.kill('SIGKILL')
     await holder.exited
 

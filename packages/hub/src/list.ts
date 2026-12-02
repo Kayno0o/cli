@@ -13,6 +13,7 @@ export interface Listed extends Partial<Description> {
 }
 
 interface CachedEntry {
+  bin?: string
   mtimeMs: number
   size: number
   description: Description
@@ -61,7 +62,7 @@ export async function describeBin(host: Host, bin: string, name: string, cache?:
 
   if (described !== undefined) {
     if (own !== undefined && info !== undefined && cache !== undefined) {
-      cache.entries[own] = { mtimeMs: info.mtimeMs, size: info.size, description: described }
+      cache.entries[own] = { bin, mtimeMs: info.mtimeMs, size: info.size, description: described }
       cache.dirty = true
     }
 

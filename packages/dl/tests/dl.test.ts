@@ -643,7 +643,51 @@ describe('outdated and update', () => {
     expect(refused.code).toBe(1)
     expect(refused.err).toContain('mover: sha256 mismatch for moving.bin')
     expect(readFileSync(installed, 'utf8')).toBe('v2\n')
-    expect((await dl(['update', 'nothing'], dir)).code).toBe(2)
+    expect((await dl(['update', 'nothing'], dir)).code).toBe(1)
+    expect((await dl(['outdated', 'nothing'], dir)).code).toBe(1)
+    expect((await dl(['rm', 'nothing'], dir)).code).toBe(1)
+  })
+
+  test('update --json emits valid JSON when updates execute, including failures', async () => {
+    const dir = home()
+    const installed = join(dir, '.local', 'bin', 'mover')
+
+    Object.assign(moving, { body: 'v1\n', sums: 'v1\n', conditional: 0 })
+    expect((await dl([url('/moving.bin'), '--bin', 'mover', '--sums', url('/moving.sums')], dir)).code).toBe(0)
+
+    Object.assign(moving, { body: 'v2\n', sums: 'v2\n' })
+
+    const applied = await dl(['update', '--json'], dir)
+
+    expect(applied.code).toBe(0)
+    expect(JSON.parse(applied.out)).toEqual({
+      dryRun: false,
+      updates: [{ name: 'mover', kind: 'bin', from: sha256('v1\n').slice(0, 12), to: sha256('v2\n').slice(0, 12), updated: true }],
+    })
+    expect(readFileSync(installed, 'utf8')).toBe('v2\n')
+
+    moving.body = 'v3\n'
+
+    const failed = await dl(['update', '--json'], dir)
+
+    expect(failed.code).toBe(1)
+    expect(JSON.parse(failed.out)).toMatchObject({
+      dryRun: false,
+      updates: [{ name: 'mover', kind: 'bin', from: sha256('v2\n').slice(0, 12), to: sha256('v3\n').slice(0, 12), updated: false, error: expect.stringContaining('sha256 mismatch') }],
+    })
+
+    script = '#!/bin/sh\necho "noisy v1"\n'
+    expect((await dl([url('/install.sh'), '--exec', '--yes'], dir)).code).toBe(0)
+    script = '#!/bin/sh\necho "noisy v2"\n'
+
+    const scriptUpdated = await dl(['update', `${new URL(server.url).host}/install.sh`, '--yes', '--json'], dir)
+
+    script = SCRIPT_V1
+    expect(scriptUpdated.code).toBe(0)
+    expect(JSON.parse(scriptUpdated.out)).toEqual({
+      dryRun: false,
+      updates: [{ name: `${new URL(server.url).host}/install.sh`, kind: 'script', from: sha256('#!/bin/sh\necho "noisy v1"\n').slice(0, 12), to: sha256('#!/bin/sh\necho "noisy v2"\n').slice(0, 12), updated: true }],
+    })
   })
 
   test.skipIf(!hasGpg)('update checks a changed file against the signature and key it was installed with', async () => {
@@ -947,6 +991,29 @@ describe('running a script', () => {
     script = SCRIPT_V1
     expect(ran.code).toBe(1)
     expect(existsSync(join(dir, 'mark'))).toBe(false)
+  })
+
+  test('--exec --json keeps stdout valid JSON and captures script output', async () => {
+    const dir = home()
+
+    script = '#!/bin/sh\necho "hello from script"\necho "stderr note" >&2\n'
+
+    const ok = await dl([url('/install.sh'), '--exec', '--yes', '--json'], dir)
+
+    expect(ok.code).toBe(0)
+    expect(JSON.parse(ok.out)).toMatchObject({
+      exec: { code: 0, stdout: 'hello from script\n', stderr: 'stderr note\n' },
+    })
+
+    script = '#!/bin/sh\necho "before fail"\nexit 3\n'
+
+    const failed = await dl([url('/install.sh'), '--exec', '--yes', '--json'], dir)
+
+    script = SCRIPT_V1
+    expect(failed.code).toBe(1)
+    expect(JSON.parse(failed.out)).toMatchObject({
+      exec: { code: 3, stdout: 'before fail\n', stderr: '' },
+    })
   })
 })
 

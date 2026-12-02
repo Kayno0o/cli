@@ -185,4 +185,39 @@ describe('hotspots', () => {
     expect(hotspots(['--since', '2030-01-01']).code).toBe(1)
     expect(hotspots(['--limit', 'x']).code).toBe(2)
   })
+
+  test('prefers src config over legacy hotspots config and shows src hotspots in help', () => {
+    const xdg = temp('hotspots-xdg-')
+    const configFile = join(xdg, 'kaynooo-cli', 'config.json')
+
+    mkdirSync(join(xdg, 'kaynooo-cli'), { recursive: true })
+    writeFileSync(configFile, JSON.stringify({ hotspots: { since: '2019-01-01', limit: 1 } }))
+
+    const fromLegacy = Bun.spawnSync([process.execPath, ...CLI, '--json'], {
+      cwd: dir,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { ...process.env, XDG_CONFIG_HOME: xdg, NO_COLOR: '1' },
+    })
+
+    expect(fromLegacy.exitCode).toBe(0)
+    expect(JSON.parse(fromLegacy.stdout.toString())).toHaveLength(3)
+
+    writeFileSync(configFile, JSON.stringify({ hotspots: { since: '2019-01-01' }, src: { since: '2026-01-01' } }))
+
+    const fromSrc = Bun.spawnSync([process.execPath, ...CLI, '--json'], {
+      cwd: dir,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { ...process.env, XDG_CONFIG_HOME: xdg, NO_COLOR: '1' },
+    })
+
+    expect(fromSrc.exitCode).toBe(0)
+    expect(JSON.parse(fromSrc.stdout.toString())).toHaveLength(2)
+
+    const help = hotspots(['--help'])
+
+    expect(help.code).toBe(0)
+    expect(help.out).toContain('  src hotspots\n')
+  })
 })

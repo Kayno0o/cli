@@ -1,4 +1,5 @@
 import type { Milestone } from '../src/milestones'
+import { runCli } from '@kaynooo/cli-kit'
 import { capture } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 import { board } from '../src/commands/board'
@@ -7,6 +8,10 @@ import { milestone, milestones } from '../src/commands/milestone'
 import { settleMilestone } from '../src/commands/release'
 import { dueDate, dueOn, progress } from '../src/milestones'
 import { refusal, withFakeTea } from './fake-tea'
+
+async function runMilestone(args: string[]): Promise<number> {
+  return runCli({ name: 'ft', version: '0', about: '', usage: false, commands: { milestone } }, ['milestone', ...args])
+}
 
 const v1 = { id: 1, title: '1.0.0', state: 'open', due_on: '2026-12-01T00:00:00Z' }
 const v2 = { id: 2, title: '2.0.0', state: 'open', due_on: '9999-12-31T00:00:00Z' }
@@ -91,7 +96,7 @@ describe('--json with --limit', () => {
 
   test('ft milestone with no name lists them as ft milestones does', async () => {
     await withFakeTea({ issues: open, milestones: [v1, old] }, async () => {
-      expect((await capture(async () => milestone(['--json']))).out).toBe((await capture(async () => milestones(['--json']))).out)
+      expect((await capture(async () => runMilestone(['--json']))).out).toBe((await capture(async () => milestones(['--json']))).out)
     })
   })
 
@@ -112,8 +117,8 @@ describe('--json with --limit', () => {
 describe('ft milestone new', () => {
   test('creates one with no due_on unless --due is given', async () => {
     const state = await withFakeTea({ issues: [] }, async () => {
-      expect((await capture(async () => milestone(['new', '1.1.0', '-d', 'next']))).out).toBe('milestone 1 1.1.0\n')
-      expect((await capture(async () => milestone(['new', '1.2.0', '--due', '2026-12-24']))).out).toBe('milestone 2 1.2.0, due 2026-12-24\n')
+      expect((await capture(async () => runMilestone(['new', '1.1.0', '-d', 'next']))).out).toBe('milestone 1 1.1.0\n')
+      expect((await capture(async () => runMilestone(['new', '1.2.0', '--due', '2026-12-24']))).out).toBe('milestone 2 1.2.0, due 2026-12-24\n')
     })
     const posts = (state.calls ?? []).filter(call => call[0] === 'POST')
 
@@ -125,8 +130,8 @@ describe('ft milestone new', () => {
 
   test('refuses a zero date and a missing title before calling Forgejo', async () => {
     const state = await withFakeTea({ issues: [] }, async () => {
-      expect(await refusal(milestone(['new', 'x', '--due', '0001-01-01']))).toContain('YYYY-MM-DD')
-      expect(await refusal(milestone(['new']))).toContain('title')
+      expect((await capture(async () => runMilestone(['new', 'x', '--due', '0001-01-01']))).err).toContain('YYYY-MM-DD')
+      expect((await capture(async () => runMilestone(['new']))).err).toContain('title')
     })
 
     expect(state.calls ?? []).toEqual([])
@@ -138,17 +143,17 @@ describe('ft milestone <m>', () => {
     const issues = [issue(1, 'one', 'closed', inV1), issue(3, 'three', 'open', inV1), issue(4, 'elsewhere', 'open')]
 
     await withFakeTea({ issues, milestones: [v1] }, async () => {
-      const byTitle = (await capture(async () => milestone(['1.0.0']))).out
+      const byTitle = (await capture(async () => runMilestone(['1.0.0']))).out
 
       expect(byTitle).toStartWith('milestone 1.0.0 (open, 1 open, 1 closed, 50%, due 2026-12-01)\n')
       expect(byTitle).toContain('available (1)')
       expect(byTitle).toContain('#3')
       expect(byTitle).not.toContain('elsewhere')
-      expect((await capture(async () => milestone(['1']))).out).toBe(byTitle)
-      const shown = JSON.parse((await capture(async () => milestone(['1.0.0', '--json']))).out) as { issues: { number: number }[] }
+      expect((await capture(async () => runMilestone(['1']))).out).toBe(byTitle)
+      const shown = JSON.parse((await capture(async () => runMilestone(['1.0.0', '--json']))).out) as { issues: { number: number }[] }
 
       expect(shown.issues.map(each => each.number)).toEqual([3])
-      expect(await refusal(milestone(['9.9.9']))).toContain('no milestone 9.9.9')
+      expect((await capture(async () => runMilestone(['9.9.9']))).err).toContain('no milestone 9.9.9')
     })
   })
 })
@@ -192,12 +197,13 @@ describe('ft milestone close', () => {
 
   test('refuses while issues are open, naming them, and --force closes anyway', async () => {
     const state = await withFakeTea({ issues: open, milestones: [v1] }, async () => {
-      const message = await refusal(milestone(['close', '1.0.0']))
+      const refused = await capture(async () => runMilestone(['close', '1.0.0']))
 
-      expect(message).toContain('2 open issues')
-      expect(message).toContain('#3 still open')
-      expect(message).toContain('#4 also open')
-      await capture(async () => milestone(['close', '1.0.0', '--force']))
+      expect(refused.result).toBe(1)
+      expect(refused.err).toContain('2 open issues')
+      expect(refused.err).toContain('#3 still open')
+      expect(refused.err).toContain('#4 also open')
+      await capture(async () => runMilestone(['close', '1.0.0', '--force']))
     })
 
     expect(state.milestones?.[0]?.state).toBe('closed')
@@ -205,7 +211,7 @@ describe('ft milestone close', () => {
 
   test('closes one with none open', async () => {
     const state = await withFakeTea({ issues: [issue(1, 'done', 'closed', inV1)], milestones: [v1] }, async () => {
-      expect((await capture(async () => milestone(['close', '1']))).out).toBe('closed milestone 1.0.0\n')
+      expect((await capture(async () => runMilestone(['close', '1']))).out).toBe('closed milestone 1.0.0\n')
     })
 
     expect(state.milestones?.[0]?.state).toBe('closed')

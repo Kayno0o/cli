@@ -38,7 +38,7 @@ interface ListOptions extends GlobalOptions {
   json?: boolean
 }
 
-// The current project, null outside one, and what to list: it alone, or every project when asked to or, for a person, when outside one; JSON outside one lists nothing, the worktrees mod hiding there anyway.
+// The current project, null outside one, and what to list: it alone, or every project when asked to or when outside one.
 async function projectsToList(options: ListOptions): Promise<{ here: Project | null, projects: Project[] }> {
   let here: Project | null = null
 
@@ -51,7 +51,7 @@ async function projectsToList(options: ListOptions): Promise<{ here: Project | n
       throw error
   }
 
-  const everywhere = options.all === true || (!here && !options.json)
+  const everywhere = options.all === true || here === null
 
   return { here, projects: everywhere ? await loadProjects() : [here].filter(project => project !== null) }
 }

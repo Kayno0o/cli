@@ -147,7 +147,8 @@ function assertValid(project: Project): void {
   }
 }
 
-const COMPOSE_FILES = ['compose.yml', 'compose.yaml', 'docker-compose.yml', 'docker-compose.yaml']
+/** The file names compose looks for in a directory, in its order. */
+export const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']
 
 /** Whether a project uses Docker Compose / devproxy provisioning instead of lightweight git-only worktrees. */
 export function hasCompose(project: Pick<Project, 'root' | 'routes' | 'clone'>): boolean {

@@ -88,9 +88,22 @@ export async function bisect(argv: string[]): Promise<number> {
     let low = 0
     let high = commits.length - 1
 
-    // Verify endpoints: bad must fail.
-    if (await testAt(commits[high]!) === 0)
+    // Verify endpoints: bad must fail and good must pass.
+    const badCode = await testAt(commits[high]!)
+
+    if (signals.signal !== undefined)
+      return exitCodeOf(null, signals.signal)
+
+    if (badCode === 0)
       fail(`bad ref ${badSha.slice(0, 7)} already passes`, 1)
+
+    const goodCode = await testAt(goodSha)
+
+    if (signals.signal !== undefined)
+      return exitCodeOf(null, signals.signal)
+
+    if (goodCode !== 0)
+      fail(`good ref ${goodSha.slice(0, 7)} already fails`, 1)
 
     while (low < high && signals.signal === undefined) {
       const mid = Math.floor((low + high) / 2)

@@ -46,16 +46,17 @@ describe('dynamic candidates', () => {
     }
   })
 
-  test('dc offers subcommands and actions and guard hook offers hook events', () => {
+  test('dc offers subcommands and options and guard hook offers hook events', () => {
     const dc = Bun.spawnSync([process.execPath, sourceOf('dc'), '__complete', ''], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
-    const dcAction = Bun.spawnSync([process.execPath, sourceOf('dc'), '__complete', 'php', ''], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+    const dcLogs = Bun.spawnSync([process.execPath, sourceOf('dc'), '__complete', 'logs', '--'], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
     const guard = Bun.spawnSync([process.execPath, sourceOf('guard'), '__complete', 'hook', ''], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
 
     expect(dc.stdout.toString()).toContain('health')
     expect(dc.stdout.toString()).toContain('logs')
     expect(dc.stdout.toString()).toContain('port')
-    expect(dcAction.stdout.toString()).toContain('logs')
-    expect(dcAction.stdout.toString()).toContain('restart')
+    expect(dc.stdout.toString()).toContain('shell')
+    expect(dcLogs.stdout.toString()).toContain('--tail')
+    expect(dcLogs.stdout.toString()).toContain('--no-follow')
     expect(guard.stdout.toString()).toContain('pre-tool-use')
   })
 })

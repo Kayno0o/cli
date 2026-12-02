@@ -23,10 +23,10 @@ bun install -g @kaynooo/cli-docker
 | `dc <compose args>` | passes any other `docker compose` verb (`up`, `down`, `ps`, `restart`, `stop`, `build`, `config`...) to the nearest compose file (or `.env` setting `COMPOSE_FILE`) up to the repository root |
 | `dc <project> <compose args>` | the same on a stack that came up from other files (`-f docker-compose.prod.yaml --env-file .env.prod`), found through the labels compose put on its containers |
 
-With several stacks that only have containers here and no name, `dc` asks with `pick` when that is installed and a terminal is attached, and otherwise lists the projects. When it picked the stack through its containers it prints the compose command it stands for on stderr.
+With several stacks that only have containers here and no name, `dc` opens an interactive picker when a terminal is attached, and otherwise lists the projects. When it picked the stack through its containers it prints the compose command it stands for on stderr.
 
 Services are named `php` for this folder's stack, `api/php` for a child folder's and `<project>:php` for a stack found through its containers; a bare name also finds the same service in a child folder.
 
 ## Config
 
-`~/.config/kaynooo-cli/dlog.json` (`$XDG_CONFIG_HOME/kaynooo-cli/` when set) takes `tail` (500 by default, the log lines read per service) and `width` (220, the longest error line kept) as positive whole numbers.
+`~/.config/kaynooo-cli/dc.json` (`$XDG_CONFIG_HOME/kaynooo-cli/` when set, falling back to `dlog.json`) takes `tail` (500 by default, the log lines read per service) and `width` (220, the longest error line kept) as positive whole numbers.

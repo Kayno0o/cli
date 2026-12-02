@@ -1,16 +1,13 @@
 import type { ChangelogOptions, ResolvedChangelogOptions } from './types'
 import { join } from 'node:path'
 import process from 'node:process'
-import { configBase, configuredForge } from '@kaynooo/cli-kit'
-import { $ } from 'bun'
+import { configuredForge, readUserConfig } from '@kaynooo/cli-kit'
+import { ghKeyringToken, ghLogins, glabLogins, readGhConfig, readGlabConfig, readTeaConfig, resolveHostAlias, teaLogins } from '../provider'
 import { getCurrentGitBranch, getFirstGitCommit, getGiteaRepo, getLastMatchingTag, getOriginHost, getSafeTagTemplate, isPrerelease } from './git'
 
 const GITHUB = 'github.com'
 const GITLAB = 'gitlab.com'
-const QUOTES = /^["']|["']$/g
-const LOGIN_LINE = /^\s*(-\s+)?([a-z_]+):(.*)$/
-const HOST_HEADER = /^(\s*)([a-z0-9.-]+):$/i
-const KV_LINE = /^\s*([a-z_]+):(.*)$/i
+const TRAILING_SLASHES = /\/+$/
 
 export function defineConfig(config: ChangelogOptions) {
   return config
@@ -24,104 +21,25 @@ export function forgeName(config: ChangelogOptions): string {
   return config.provider === 'gitlab' ? 'GitLab' : 'Forgejo'
 }
 
-async function readText(path: string): Promise<string> {
-  try {
-    return await Bun.file(path).text()
-  }
-  catch {
-    return ''
-  }
-}
-
 // The first host a tea login answers to by URL or SSH host wins, then the default login.
 async function teaTokenFor(hosts: (string | undefined)[]): Promise<string | undefined> {
-  const raw = await readText(join(configBase(), 'tea', 'config.yml'))
-  let current: Record<string, string> | undefined
-  const logins: { url: string, sshHost?: string | undefined, token: string, isDefault: boolean }[] = []
-
-  const finish = () => {
-    if (current?.url !== undefined && current.token !== undefined && current.token !== '')
-      logins.push({ url: current.url, sshHost: current.ssh_host, token: current.token, isDefault: current.default === 'true' })
-  }
-
-  for (const line of raw.split('\n')) {
-    const entry = LOGIN_LINE.exec(line)
-
-    if (entry === null)
-      continue
-
-    if (entry[1] !== undefined) {
-      finish()
-      current = {}
-    }
-
-    if (current !== undefined)
-      current[entry[2]!] = (entry[3] ?? '').trim().replace(QUOTES, '')
-  }
-
-  finish()
-
-  const matches = (host: string) => logins.find(each => (URL.canParse(each.url) && new URL(each.url).hostname.toLowerCase() === host) || each.sshHost?.toLowerCase() === host)
+  const logins = teaLogins(await readTeaConfig())
+  const matches = (host: string) => logins.find(each => (URL.canParse(each.url) && new URL(each.url).hostname.toLowerCase() === host) || each.sshHost === host)
   const match = hosts.map(host => host === undefined ? undefined : matches(host.toLowerCase())).find(Boolean)
 
   return (match ?? logins.find(each => each.isDefault))?.token
 }
 
-async function hostYamlToken(path: string, underHosts: boolean, host: string, key: 'token' | 'oauth_token'): Promise<string | undefined> {
-  const raw = await readText(path)
-  let inHosts = !underHosts
-  let hostsIndent = -1
-  let currentHost: string | undefined
-  let hostIndent = -1
-  const map = new Map<string, Record<string, string>>()
+function envProvider(): 'github' | 'gitlab' | 'gitea' | undefined {
+  const raw = process.env.FORGE_PROVIDER?.trim().toLowerCase()
 
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim()
+  if (raw === 'github')
+    return 'github'
 
-    if (trimmed === '' || trimmed.startsWith('#'))
-      continue
+  if (raw === 'gitlab')
+    return 'gitlab'
 
-    const indent = line.length - line.trimStart().length
-
-    if (underHosts && trimmed === 'hosts:') {
-      inHosts = true
-      hostsIndent = indent
-      currentHost = undefined
-
-      continue
-    }
-
-    if (!inHosts)
-      continue
-
-    if (underHosts && indent <= hostsIndent) {
-      inHosts = false
-      currentHost = undefined
-
-      continue
-    }
-
-    const header = HOST_HEADER.exec(line)
-
-    if (header !== null && (currentHost === undefined || indent <= hostIndent)) {
-      currentHost = (header[2] ?? '').toLowerCase()
-      hostIndent = indent
-      map.set(currentHost, {})
-
-      continue
-    }
-
-    if (currentHost !== undefined && indent > hostIndent) {
-      const kv = KV_LINE.exec(line)
-
-      if (kv !== null)
-        map.get(currentHost)![kv[1]!.toLowerCase()] = (kv[2] ?? '').trim().replace(QUOTES, '')
-    }
-  }
-
-  const fields = map.get(host.toLowerCase())
-
-  return firstNonEmpty(fields?.[key], fields?.token)
+  return raw === 'forgejo' || raw === 'gitea' ? 'gitea' : undefined
 }
 
 const configFiles = ['ts', 'mts', 'js', 'mjs', 'json'].map(ext => `changelog.config.${ext}`)
@@ -184,16 +102,6 @@ async function loadConfigFile(cwd: string): Promise<ChangelogOptions> {
   return {}
 }
 
-// gh's own login, for a GitHub release given no token; undefined without gh or a login.
-async function ghToken(): Promise<string | undefined> {
-  if (Bun.which('gh') === null)
-    return undefined
-
-  const answer = await $`gh auth token`.quiet().nothrow()
-
-  return answer.exitCode === 0 && answer.text().trim() !== '' ? answer.text().trim() : undefined
-}
-
 async function loadPackageConfig(cwd: string): Promise<ChangelogOptions> {
   const file = Bun.file(join(cwd, 'package.json'))
 
@@ -227,30 +135,44 @@ function defaultApiUrl(provider: 'github' | 'gitlab' | 'gitea', baseUrl: string)
 
 export async function resolveConfig(options: ChangelogOptions) {
   const config = await loadConfig(options)
+  const apiOverride = process.env.FORGE_API_URL?.trim().replace(TRAILING_SLASHES, '')
+  const hasApiOverride = apiOverride !== undefined && apiOverride !== ''
 
   // origin may be the forge's private address, while the links want the public one config.json names.
-  const origin = config.baseUrl === undefined ? await getOriginHost() : undefined
+  const rawOrigin = config.baseUrl === undefined ? await getOriginHost() : undefined
+  const origin = rawOrigin === undefined ? undefined : resolveHostAlias(rawOrigin, [])
+  const overrideHost = hasApiOverride && URL.canParse(apiOverride) ? new URL(apiOverride).host : undefined
 
   const isGitlabHost = origin === GITLAB || (origin?.startsWith('gitlab.') ?? false)
-  const baseUrl = config.baseUrl ?? (origin === GITHUB || isGitlabHost ? origin : configuredForge()?.host ?? origin)
+  const baseUrl = config.baseUrl ?? overrideHost ?? (origin === GITHUB || isGitlabHost ? origin : configuredForge()?.host ?? origin)
 
   if (baseUrl === undefined || baseUrl === '')
     throw new Error('no forge to link the notes to: set baseUrl in the changelog config, forge in ~/.config/kaynooo-cli/config.json, or an origin remote')
 
   config.baseUrl = baseUrl
-  config.provider ??= defaultProvider(baseUrl)
-  config.baseUrlApi ??= defaultApiUrl(config.provider, baseUrl)
+  config.provider ??= envProvider() ?? defaultProvider(baseUrl)
+  config.baseUrlApi ??= hasApiOverride ? apiOverride : defaultApiUrl(config.provider, baseUrl)
 
   if ((config.token ?? '') === '') {
     let token: string | undefined
 
-    if (config.provider === 'github')
-      token = firstNonEmpty(process.env.GH_TOKEN, await hostYamlToken(join(configBase(), 'gh', 'hosts.yml'), false, baseUrl, 'oauth_token'), await ghToken())
-    else if (config.provider === 'gitlab')
-      token = firstNonEmpty(process.env.GITLAB_TOKEN, process.env.GL_TOKEN, await hostYamlToken(join(configBase(), 'glab-cli', 'config.yml'), true, baseUrl, 'token'))
-    else
+    if (config.provider === 'github') {
+      const ghs = ghLogins(await readGhConfig())
+
+      token = firstNonEmpty(process.env.FORGE_TOKEN, process.env.GITHUB_TOKEN, process.env.GH_TOKEN, ghs.find(each => each.host === baseUrl.toLowerCase())?.token, await ghKeyringToken())
+    }
+    else if (config.provider === 'gitlab') {
+      const glabs = glabLogins(await readGlabConfig())
+      const lower = baseUrl.toLowerCase()
+
+      token = firstNonEmpty(process.env.FORGE_TOKEN, process.env.GITLAB_TOKEN, process.env.GL_TOKEN, glabs.find(each => each.host === lower || each.apiHost === lower)?.token)
+    }
+    else {
       // A forge named by its public address keeps the tea login of the private one origin uses.
-      token = firstNonEmpty(process.env.FORGEJO_TOKEN, process.env.GITEA_TOKEN, await teaTokenFor([baseUrl, origin]))
+      const configToken = readUserConfig('forge').token
+
+      token = firstNonEmpty(process.env.FORGE_TOKEN, process.env.FORGEJO_TOKEN, process.env.GITEA_TOKEN, await teaTokenFor([baseUrl, origin, rawOrigin]), typeof configToken === 'string' ? configToken : undefined)
+    }
 
     if (token !== undefined)
       config.token = token
@@ -273,7 +195,7 @@ export async function resolveConfig(options: ChangelogOptions) {
   // The option names it had before Forgejo, still read from older configs.
   const legacy = config as ChangelogOptions & { gitea?: string, releaseGithub?: string }
 
-  config.repo ||= legacy.gitea ?? await getGiteaRepo()
+  config.repo ||= legacy.gitea ?? process.env.FORGE_REPO?.trim() ?? await getGiteaRepo()
   config.releaseRepo ||= legacy.releaseGithub ?? config.repo
   config.prerelease ??= isPrerelease(config.to)
   config.discordWebhook ??= process.env.DISCORD_WEBHOOK ?? ''

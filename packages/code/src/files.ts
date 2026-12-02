@@ -3,14 +3,18 @@ import { join, relative } from 'node:path'
 import { badUsage, formatSize, ignoredFolders, parseSize, runCommand } from '@kaynooo/cli-kit'
 
 // A file past this size is generated or data, never read unless --max-size raises it.
-let maxBytes = 2_000_000
+const DEFAULT_MAX_BYTES = 2_000_000
+let maxBytes = DEFAULT_MAX_BYTES
 
-export const MAX_SIZE_OPTION = { 'max-size': { type: 'string', description: 'the largest file read, 2000000 bytes by default, a size such as 10M' } } as const
+export const MAX_SIZE_OPTION = { 'max-size': { type: 'string', description: `the largest file read, ${DEFAULT_MAX_BYTES} bytes by default, a size such as 10M` } } as const
 
-// Sets the size limit of every read after it from `--max-size`; a usage error when it is no size.
+// Sets the size limit of every read after it from `--max-size`, resetting to the default when unset; a usage error when it is no size.
 export function useMaxSize(value: string | undefined): void {
-  if (value === undefined)
+  if (value === undefined) {
+    maxBytes = DEFAULT_MAX_BYTES
+
     return
+  }
 
   maxBytes = parseSize(value) ?? badUsage(`--max-size takes a size such as 500K or 10M, not '${value}'`)
 }

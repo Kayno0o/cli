@@ -192,10 +192,10 @@ export function checkDeadBins(host: Host): Result {
   }
 }
 
-// The system tools the installed packages need, besides tea: a missing one fails unless its alternative is installed.
+// The system tools the installed packages need: a missing one fails unless its alternative is installed.
 export function checkNeeds(host: Host): Result {
   const missing = Object.entries(NEEDS).flatMap(([name, needs]) => isInstalled(host, name)
-    ? needs.filter(need => need.bin !== 'tea' && host.which(need.bin) === null && (need.alternative === undefined || host.which(need.alternative) === null))
+    ? needs.filter(need => host.which(need.bin) === null && (need.alternative === undefined || host.which(need.alternative) === null))
     : [])
 
   if (missing.length > 0)

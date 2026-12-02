@@ -5,7 +5,7 @@ import process from 'node:process'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { $ } from 'bun'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
-import { generate, getCurrentGitBranch, getFirstGitCommit, getGiteaRepo, getLastMatchingTag, getVersionString, resolveConfig } from '../../src/changelog'
+import { generate, getCurrentGitBranch, getFirstGitCommit, getGiteaRepo, getLastMatchingTag, getVersionString, newReleaseUrl, parseRepoFromRemote, resolveConfig } from '../../src/changelog'
 import { inside, releasedRepo } from './fixture'
 
 const regexToFindAllUrls = /https:\/\/\S*/g
@@ -246,4 +246,41 @@ it('reads an owner and a repo of one character', async () => {
 
   await git('remote', 'set-url', 'origin', 'git@git.example.com:o/r.git')
   expect(await inside(dir, getGiteaRepo)).toBe('o/r')
+})
+
+it('parses GitLab nested subgroups and scp-with-port remotes', async () => {
+  const { dir, git } = await bareRepo()
+
+  expect(parseRepoFromRemote('https://gitlab.com/group/sub/repo.git')).toBe('group/sub/repo')
+  expect(parseRepoFromRemote('git@gitlab.com:group/sub/repo.git')).toBe('group/sub/repo')
+  expect(parseRepoFromRemote('git@host:22022:owner/repo.git')).toBe('owner/repo')
+  expect(parseRepoFromRemote('git@gitlab.example.com:22022:group/sub/repo.git')).toBe('group/sub/repo')
+
+  await git('remote', 'add', 'origin', 'git@gitlab.example.com:22022:group/sub/repo.git')
+  expect(await inside(dir, getGiteaRepo)).toBe('group/sub/repo')
+})
+
+it('uses GitLab commit and release URLs and reads glab YAML-tagged tokens', async () => {
+  const { dir, git } = await bareRepo()
+  const glab = join(process.env.XDG_CONFIG_HOME!, 'glab-cli', 'config.yml')
+
+  await git('remote', 'add', 'origin', 'git@gitlab.com:group/sub/repo.git')
+  await git('commit', '--allow-empty', '-m', 'feat: gitlab support')
+  await git('tag', 'v1.0.0')
+  await Bun.write(glab, 'hosts:\n  gitlab.com:\n    token: !!null glpat-tagged-token\n')
+
+  try {
+    const { config, md } = await inside(dir, async () => generate({ to: 'v1.0.0' }))
+
+    expect(config).toMatchObject({ provider: 'gitlab', repo: 'group/sub/repo', token: 'glpat-tagged-token' })
+    expect(md).toContain('https://gitlab.com/group/sub/repo/-/commit/')
+    expect(md).toContain('https://gitlab.com/group/sub/repo/-/compare/')
+    expect(newReleaseUrl(config)).toBe('https://gitlab.com/group/sub/repo/-/releases/new?tag_name=v1.0.0')
+  }
+  finally {
+    try {
+      await Bun.file(glab).delete()
+    }
+    catch {}
+  }
 })

@@ -22,7 +22,7 @@ export class Recorder {
   private headBytes = 0
   private tailBytes = 0
   private dropped = 0
-  private log: { path: string, fd: number } | undefined
+  private log: { path: string, fd: number | undefined } | undefined
   private logFailed = false
 
   constructor(private readonly dir: string) {}
@@ -54,7 +54,10 @@ export class Recorder {
       return
 
     try {
-      writeSync(this.startLog().fd, data)
+      const { fd } = this.startLog()
+
+      if (fd !== undefined)
+        writeSync(fd, data)
     }
     catch (error) {
       this.logFailed = true
@@ -63,14 +66,26 @@ export class Recorder {
   }
 
   // Opens the log when memory starts to be shed, giving it what is held so far.
-  private startLog(): { path: string, fd: number } {
+  private startLog(): { path: string, fd: number | undefined } {
     if (this.log !== undefined)
       return this.log
 
-    this.log = newLog(this.dir)
+    const created = newLog(this.dir)
 
-    for (const chunk of [...this.head, ...this.tail])
-      writeSync(this.log.fd, chunk.data)
+    try {
+      for (const chunk of [...this.head, ...this.tail])
+        writeSync(created.fd, chunk.data)
+    }
+    catch (error) {
+      try {
+        closeSync(created.fd)
+      }
+      catch {}
+
+      throw error
+    }
+
+    this.log = created
 
     return this.log
   }
@@ -87,9 +102,16 @@ export class Recorder {
     return [...this.head, ...this.tail]
   }
 
-  // The log's path, writing the held output to a new one when none was started.
+  // The log's path, writing the held output to a new one when none was started, and closing its descriptor.
   save(): string {
-    return this.startLog().path
+    const log = this.startLog()
+
+    if (log.fd !== undefined) {
+      closeSync(log.fd)
+      log.fd = undefined
+    }
+
+    return log.path
   }
 
   // Removes the log a fold opened, once the output is printed untouched after all.
@@ -97,7 +119,9 @@ export class Recorder {
     if (this.log === undefined)
       return
 
-    closeSync(this.log.fd)
+    if (this.log.fd !== undefined)
+      closeSync(this.log.fd)
+
     rmSync(this.log.path, { force: true })
     this.log = undefined
   }

@@ -36,7 +36,7 @@ describe('HACK, XXX and age', () => {
     expect(marksIn('// HACK: temporary\nx() // XXX revisit\n// the HACK word\n', 'a.ts').map(mark => [mark.line, mark.kind])).toEqual([[1, 'HACK'], [2, 'XXX']])
   })
 
-  test('--older keeps the comments whose line changed longer ago, and --json gives the age', () => {
+  test('--older and --blame date comments via git blame, while --json alone skips blame', () => {
     write('old.ts', '// HACK: old\n// XXX: older\n')
 
     const env = { ...process.env, GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z' }
@@ -49,10 +49,23 @@ describe('HACK, XXX and age', () => {
     expect(old.code).toBe(0)
     expect(old.out).toMatch(/^old\.ts:1: HACK: old \[\d+d\]\nold\.ts:2: XXX: older \[\d+d\]\n$/)
 
-    const rows = JSON.parse(scan(['--json']).out) as { path: string, age?: number }[]
+    const plainJson = JSON.parse(scan(['--json']).out) as { path: string, age?: number }[]
 
-    expect(rows.find(row => row.path === 'old.ts')?.age).toBeGreaterThan(2000)
-    expect(rows.find(row => row.path === 'src/a.ts')?.age).toBeUndefined()
+    expect(plainJson.find(row => row.path === 'old.ts')?.age).toBeUndefined()
+
+    const blamedJson = JSON.parse(scan(['--blame', '--json']).out) as { path: string, age?: number }[]
+
+    expect(blamedJson.find(row => row.path === 'old.ts')?.age).toBeGreaterThan(2000)
+    expect(blamedJson.find(row => row.path === 'src/a.ts')?.age).toBeUndefined()
+
+    const olderJson = JSON.parse(scan(['--older', '30d', '--json']).out) as { path: string, age?: number }[]
+
+    expect(olderJson.find(row => row.path === 'old.ts')?.age).toBeGreaterThan(2000)
+
+    const blamedText = scan(['--blame'])
+
+    expect(blamedText.code).toBe(0)
+    expect(blamedText.out).toMatch(/old\.ts:1: HACK: old \[\d+d\]/)
     expect(scan(['--older', 'soon']).code).toBe(2)
   })
 })

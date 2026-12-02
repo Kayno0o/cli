@@ -1,7 +1,7 @@
 import { parseCommand, splitCommand, tokenize } from '@kaynooo/cli-kit/shell'
 import { subcommandOf } from './git'
 
-const SHELL_PROGRAMS = new Set(['ssh', 'scp', 'sftp', 'mosh', 'mosh-client', 'autossh'])
+const SHELL_PROGRAMS = new Set(['ssh', 'sftp', 'mosh', 'mosh-client', 'autossh'])
 // Programs opening a socket to whatever host they are given.
 const SOCKET_PROGRAMS = new Set(['nc', 'ncat', 'netcat', 'telnet', 'socat'])
 // Programs whose ssh:// URL, or whose option, points them at a remote machine.
@@ -13,6 +13,12 @@ const RSYNC_REMOTE = /^(?:[\w.-]+@)?[\w.-]+:/
 const SCP_ADDRESS = /^[^/:\s-][^/:\s]*:(?!\/\/)/
 // The same with a user or a dotted host, which tells it from a `branch:branch` refspec.
 const SCP_HOST_ADDRESS = /^(?:[\w.-]+@[\w.-]+|[\w-]+(?:\.[\w-]+)+):(?!\/\/)/
+// Remote URL scheme accepted by ssh/sftp/scp operands.
+const REMOTE_SCHEME = /^(?:ssh|sftp|scp):\/\//
+// Short options of ssh/sftp/scp/mosh/autossh that consume the next argument (or attached value).
+const SSH_VALUE_FLAGS = new Set(['B', 'b', 'c', 'D', 'E', 'e', 'F', 'I', 'i', 'J', 'L', 'l', 'M', 'm', 'O', 'o', 'P', 'p', 'Q', 'R', 'S', 'W', 'w', 'X'])
+const MOSH_LONG_VALUE_OPTIONS = new Set(['--ssh', '--port', '--bind-server', '--client', '--server', '--predict', '--family'])
+const SOCKET_VALUE_OPTIONS = new Set(['-p', '-s', '-w', '-i', '-I', '-O', '-T', '-x', '-X', '-q', '-e', '-c'])
 const GIT_TRANSPORTS = new Set(['clone', 'fetch', 'pull', 'push', 'ls-remote'])
 // The transport commands' own options taking the next word as their value.
 const TRANSPORT_VALUE_OPTIONS = new Set(['--depth', '-b', '--branch', '-o', '--origin', '--push-option', '-c', '--config', '--reference', '--separate-git-dir', '--template', '-j', '--jobs', '--filter', '--shallow-since', '--shallow-exclude', '-u', '--upload-pack', '--receive-pack', '--exec', '--server-option', '--repo', '--deepen'])
@@ -98,49 +104,152 @@ function firstOperand(args: readonly string[]): string | undefined {
   return undefined
 }
 
-// Whether a git command names a repository in scp style (`user@host:path`), which git reaches over ssh.
-function isScpAddress(args: readonly string[]): boolean {
+// The scp-style repository (`user@host:path`) a git transport command reaches over ssh, or undefined when none is named.
+function scpAddressOf(args: readonly string[]): string | undefined {
   const { name, rest } = subcommandOf(args)
 
   if (!GIT_TRANSPORTS.has(name))
-    return false
+    return undefined
 
   const address = name === 'clone' || name === 'ls-remote' ? SCP_ADDRESS : SCP_HOST_ADDRESS
   const repository = firstOperand(rest)
 
-  return repository !== undefined && address.test(repository)
+  return repository !== undefined && address.test(repository) ? repository : undefined
 }
 
-function hostAllowed(args: readonly string[], allowed: ReadonlySet<string>): boolean {
-  if (allowed.size === 0)
+// Non-flag operands of ssh/sftp/scp/mosh/autossh, skipping short flags that take a value (attached or next word) and mosh long value flags.
+function sshOperands(args: readonly string[]): { operands: string[], loginUser?: string } {
+  const operands: string[] = []
+  let loginUser: string | undefined
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+
+    if (arg === '--') {
+      operands.push(...args.slice(i + 1))
+
+      break
+    }
+
+    if (arg.startsWith('--')) {
+      if (!arg.includes('=') && MOSH_LONG_VALUE_OPTIONS.has(arg))
+        i++
+
+      continue
+    }
+
+    if (arg.startsWith('-') && arg.length > 1) {
+      for (let j = 1; j < arg.length; j++) {
+        const flag = arg[j]!
+
+        if (!SSH_VALUE_FLAGS.has(flag))
+          continue
+
+        const attached = arg.slice(j + 1)
+        const value = attached === '' ? args[++i] : attached
+
+        if (flag === 'l' && value !== undefined)
+          loginUser = value
+
+        break
+      }
+
+      continue
+    }
+
+    operands.push(arg)
+  }
+
+  return loginUser === undefined ? { operands } : { operands, loginUser }
+}
+
+function rsyncOperands(args: readonly string[]): string[] {
+  const operands: string[] = []
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+
+    if (arg === '--') {
+      operands.push(...args.slice(i + 1))
+
+      break
+    }
+
+    if (!arg.startsWith('-'))
+      operands.push(arg)
+  }
+
+  return operands
+}
+
+function firstSocketOperand(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+
+    if (arg === '--')
+      return args[i + 1]
+
+    if (SOCKET_VALUE_OPTIONS.has(arg))
+      i++
+    else if (!arg.startsWith('-'))
+      return arg
+  }
+
+  return undefined
+}
+
+function hostAllowed(target: string | undefined, allowed: ReadonlySet<string>): boolean {
+  if (target === undefined || target === '' || allowed.size === 0)
     return false
 
-  return args.some((arg) => {
-    if (arg.startsWith('-'))
+  if (REMOTE_SCHEME.test(target)) {
+    try {
+      const url = new URL(target)
+      const userHost = url.username !== '' ? `${url.username}@${url.hostname}` : url.hostname
+
+      return allowed.has(target) || allowed.has(url.hostname) || allowed.has(userHost)
+    }
+    catch {
       return false
+    }
+  }
 
-    const host = arg.includes('@') ? arg.slice(arg.indexOf('@') + 1) : arg
-    const bare = host.includes(':') ? host.slice(0, host.indexOf(':')) : host
+  const beforePath = target.includes(':') ? target.slice(0, target.indexOf(':')) : target
+  const bare = beforePath.includes('@') ? beforePath.slice(beforePath.indexOf('@') + 1) : beforePath
 
-    return allowed.has(arg) || allowed.has(host) || allowed.has(bare)
-  })
+  return allowed.has(target) || allowed.has(beforePath) || allowed.has(bare)
 }
 
 function isRemote(text: string, allowed: ReadonlySet<string>): boolean {
   const { program, args, assignments } = parseCommand(text)
   const declared = DECLARERS.has(program) ? args : []
 
-  if (SHELL_PROGRAMS.has(program))
-    return !hostAllowed(args, allowed)
+  if (SHELL_PROGRAMS.has(program)) {
+    const { operands, loginUser } = sshOperands(args)
+    const target = operands[0]
+
+    return !hostAllowed(target, allowed) && !(loginUser !== undefined && target !== undefined && !target.includes('@') && hostAllowed(`${loginUser}@${target}`, allowed))
+  }
+
+  if (program === 'scp') {
+    const { operands } = sshOperands(args)
+    const remotes = operands.filter(arg => REMOTE_SCHEME.test(arg) || SCP_ADDRESS.test(arg))
+
+    return remotes.length === 0 || remotes.some(target => !hostAllowed(target, allowed))
+  }
 
   if (SOCKET_PROGRAMS.has(program))
-    return isSocketRemote(args) && !hostAllowed(args, allowed)
+    return isSocketRemote(args) && !hostAllowed(program === 'socat' ? undefined : firstSocketOperand(args), allowed)
 
   if (program === 'rsync')
-    return args.some(arg => !arg.startsWith('-') && RSYNC_REMOTE.test(arg) && !hostAllowed([arg], allowed))
+    return rsyncOperands(args).some(arg => RSYNC_REMOTE.test(arg) && !hostAllowed(arg, allowed))
 
-  if (program === 'git' && isScpAddress(args))
-    return !hostAllowed(args, allowed)
+  if (program === 'git') {
+    const scpRepo = scpAddressOf(args)
+
+    if (scpRepo !== undefined)
+      return !hostAllowed(scpRepo, allowed)
+  }
 
   if (program === 'kubectl')
     return args.some(arg => KUBECTL_SERVER.test(arg))

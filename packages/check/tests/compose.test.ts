@@ -1,10 +1,10 @@
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
+import { place } from '@kaynooo/cli-kit/compose'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 import { check } from '../src/check'
-import { place } from '../src/compose'
 import { discover, discoverProjects } from '../src/steps'
 
 const temp = tempDirs()

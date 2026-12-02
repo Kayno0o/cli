@@ -26,7 +26,7 @@ runs the repo's typecheck, lint, fmt and test steps (`check --fix` to auto-fix a
 Instead of: chaining docker compose exec <service> bun run check | tail, lint and test by hand, or bun run check && bun run lint && bun run test read through tail, and with --fix each fixer and formatter run by hand
 
 ```sh
-check [path|workspace...] [--only <steps>] [--changed [--base <ref>]] [--failed] [--fail-fast] [--retry <n>] [--watch] [--quiet] [--timeout <duration>] [--slot | --no-slot] [--lock <name>] [--parallel] [--in <service> | --host] [--list]
+check [path|workspace...] [--only <steps>] [--changed [--base <ref>]] [--failed] [--fail-fast] [--retry <n>] [--watch] [--quiet] [--timeout <duration>] [--slot | --no-slot] [--lock <name>] [--parallel | --no-parallel] [--in <service> | --host] [--list]
 check
 check packages/kit --only lint,test  # one workspace, two steps
 check --changed --base main -x  # narrowed to branch diff, fail fast
@@ -69,11 +69,11 @@ db explain "select * from users where email = 'a'"  # the plan, nothing executed
 
 unified Docker Compose CLI — service picker/listing, health & error summary, redacted logs, masked env, resource stats, shell/exec, deterministic ports, and compose passthrough. Package `docker`.
 
-Instead of: docker compose -f ..., docker compose ps/logs/exec, dlog, dx, and stack port
+Instead of: docker compose -f ..., docker compose ps/logs/exec, and hand-rolled container inspection
 
 ```sh
-dc
-dc
+dc <command> [options]
+dc  # pick a compose service (TTY) or list services (non-TTY)
 dc health  # every service state, health and recent errors
 dc logs api --tail 50 --no-follow  # redacted logs for api
 dc env api --grep ^DB_  # masked environment variables of api matching ^DB_
@@ -199,7 +199,7 @@ without a name, picks a recipe, script or task of this folder, its parents and i
 Instead of: reading the Justfile, Makefile, package.json scripts or composer scripts to find what to run, then retyping it
 
 ```sh
-j [name] [args...] [--in <service> | --host]
+j [name] [args...] [--in <service> | --host] [--list] [--json]
 j
 j test  # run the test recipe, script or task
 j --in app test  # run inside the app compose service
@@ -215,10 +215,10 @@ runs the command and shortens its output when it is long, exiting with its code.
 Instead of: piping a noisy command through tail or head, or reading raw compiler and test logs
 
 ```sh
-out [-n <lines>] [--fold] -- <command> [args...]
+out <command> [options]
 out -- bun install
 out -n 300 -- bun run build  # up to 300 lines left untouched
-bun run build 2>&1 | out  # what is piped in
+bun run build 2>&1 | out  # shorten output piped on stdin
 out errs -- bun run check  # extract file:line:col errors from a command or log
 out logs  # list saved logs from out, check and errs
 out show 1-40  # inspect lines 1-40 of the latest log
@@ -305,11 +305,11 @@ waits in FIFO order for free machine-wide slots, then runs the command and exits
 Instead of: flock wrappers, hand-written heavy.sh queues and parallel runs fighting over one test database
 
 ```sh
-slot [options] -- <cmd>...
+slot <command> [options]
 slot -- bunx vue-tsc  # wait for a free slot, then type-check
 slot --lock shop-test-db -- vendor/bin/phpunit  # one phpunit at a time on the shared test database
 slot -w 2 -- bun test  # reserve 2 slots for a heavy test run
-slot ls
+slot ls  # list active holders and waiters
 ```
 
 ## src
@@ -362,11 +362,12 @@ waits until a file shows a line or goes idle, a port listens or frees up, a URL 
 Instead of: sleep loops, tail -f and until ! pgrep -f
 
 ```sh
-waitfor [options]
+waitfor <command> [options]
 waitfor --file dev.log --from-end --until "ready in" --fail error  # a dev server up from new log lines, or its first error
 waitfor --port 5432 --while-pid 1234 -t 2m  # Postgres accepting connections while its launcher is alive
 waitfor --port-free 8000  # old server has released port 8000
 waitfor --file out.bin --idle 2s  # file finished writing and stayed unchanged for 2s
+waitfor task b92stimuo  # wait for a Claude Code background Bash task to finish
 ```
 
 ## ws

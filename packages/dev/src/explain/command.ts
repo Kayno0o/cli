@@ -18,9 +18,10 @@ const OPTIONS = {
   'json': jsonOption('{line, commands: [{name, page, source, summary, wrappers?, notes, redirects, substitutions, next}]}'),
 } as const
 
-const OWN_FLAGS = new Set(['--run-help', '--json', '--plain', '--no-color', '--agent', '--human', '-h', '--help', '--help=json', '-v', '--version'])
+const OWN_BOOL_FLAGS = new Set(['--run-help', '--json', '--plain', '-h', '--help', '--help=json'])
+const OWN_VALUE_FLAGS = new Set(['--color'])
 
-// Allows bare commands like `dev explain tar -xzf a.tgz` or `dev explain slot -- tar -xzf a.tgz` without a leading `--`, while rejecting unknown leading flags (`dev explain --bogus`) via `parse`.
+// Allows bare commands like `dev explain tar -xzf a.tgz` or `dev explain curl -v` without a leading `--`, while keeping own flags before the command and rejecting unknown leading flags (`dev explain --bogus`) via `parse`.
 function normalizeArgs(args: string[]): string[] {
   let firstPositional = -1
 
@@ -32,10 +33,21 @@ function normalizeArgs(args: string[]): string[] {
       return args
 
     if (token.startsWith('-') && token !== '-') {
-      if (!OWN_FLAGS.has(token))
-        return args
+      if (OWN_BOOL_FLAGS.has(token))
+        continue
 
-      continue
+      if (OWN_VALUE_FLAGS.has(token)) {
+        i++
+
+        continue
+      }
+
+      const eq = token.indexOf('=')
+
+      if (eq !== -1 && OWN_VALUE_FLAGS.has(token.slice(0, eq)))
+        continue
+
+      return args
     }
 
     firstPositional = i
@@ -43,15 +55,7 @@ function normalizeArgs(args: string[]): string[] {
     break
   }
 
-  if (firstPositional === -1)
-    return args
-
-  const tail = args.slice(firstPositional + 1)
-
-  if (tail.every(token => OWN_FLAGS.has(token)))
-    return args
-
-  return [...args.slice(0, firstPositional), '--', ...args.slice(firstPositional)]
+  return firstPositional === -1 ? args : [...args.slice(0, firstPositional), '--', ...args.slice(firstPositional)]
 }
 
 export async function explain(args: string[]): Promise<number> {

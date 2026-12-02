@@ -1,9 +1,11 @@
 import type { AuthorInfo, ChangelogOptions, Commit } from './types'
 import path from 'node:path'
-import { writeErr } from '@kaynooo/cli-kit'
-import { err, out } from './ui'
+import process from 'node:process'
+import { fail, paint, writeErr } from '@kaynooo/cli-kit'
 
 const REQUEST_MS = 60_000
+const SCHEME_RE = /^https?:\/\//i
+const TRAILING_SLASHES = /\/+$/
 
 interface GiteaRelease {
   id: number
@@ -23,6 +25,12 @@ function onGithub(options: ChangelogOptions): boolean {
 
 function onGitlab(options: ChangelogOptions): boolean {
   return options.provider === 'gitlab'
+}
+
+function apiOrigin(baseUrlApi: string | undefined): string {
+  const raw = (baseUrlApi ?? '').replace(TRAILING_SLASHES, '')
+
+  return SCHEME_RE.test(raw) ? raw : `https://${raw}`
 }
 
 function gitlabProject(repo: string | undefined): string {
@@ -53,22 +61,24 @@ async function api<T = unknown>(url: string, init?: RequestInit): Promise<T> {
 export async function sendRelease(
   options: ChangelogOptions,
   content: string,
+  log?: (line: string) => void,
 ) {
   const headers = getHeaders(options)
+  const origin = apiOrigin(options.baseUrlApi)
 
   if (onGitlab(options)) {
     const tag = options.to ?? ''
     const project = gitlabProject(options.releaseRepo)
     const exists = await getRelease(options, tag)
     const url = exists !== null
-      ? `https://${options.baseUrlApi}/${project}/releases/${encodeURIComponent(tag)}`
-      : `https://${options.baseUrlApi}/${project}/releases`
+      ? `${origin}/${project}/releases/${encodeURIComponent(tag)}`
+      : `${origin}/${project}/releases`
     const method = exists !== null ? 'PUT' : 'POST'
     const body = exists !== null
       ? { name: options.name ?? tag, description: content }
       : { tag_name: tag, name: options.name ?? tag, description: content }
 
-    console.log(out().cyan(method === 'POST' ? 'Creating release notes...' : 'Updating release notes...'))
+    log?.(method === 'POST' ? 'Creating release notes...' : 'Updating release notes...')
     const res = await api<{ _links?: { self?: string } }>(url, {
       method,
       body: JSON.stringify(body),
@@ -76,16 +86,16 @@ export async function sendRelease(
     })
     const releaseUrl = res._links?.self ?? `https://${options.baseUrl}/${options.releaseRepo}/-/releases/${encodeURIComponent(tag)}`
 
-    console.log(out().green(`Released on ${releaseUrl}`))
+    log?.(`Released on ${releaseUrl}`)
 
     return releaseUrl
   }
 
-  let url = `https://${options.baseUrlApi}/repos/${options.releaseRepo}/releases`
+  let url = `${origin}/repos/${options.releaseRepo}/releases`
   let method = 'POST'
 
   try {
-    const exists = await api<GiteaRelease>(`https://${options.baseUrlApi}/repos/${options.releaseRepo}/releases/tags/${encodeURIComponent(options.to ?? '')}`, {
+    const exists = await api<GiteaRelease>(`${origin}/repos/${options.releaseRepo}/releases/tags/${encodeURIComponent(options.to ?? '')}`, {
       headers,
     })
 
@@ -105,32 +115,31 @@ export async function sendRelease(
     tag_name: options.to,
   }
 
-  console.log(out().cyan(method === 'POST'
-    ? 'Creating release notes...'
-    : 'Updating release notes...'),
-  )
+  log?.(method === 'POST' ? 'Creating release notes...' : 'Updating release notes...')
   const res = await api<GiteaRelease>(url, {
     method,
     body: JSON.stringify(body),
     headers: { ...headers, 'content-type': 'application/json' },
   })
 
-  console.log(out().green(`Released on ${res.html_url}`))
+  log?.(`Released on ${res.html_url}`)
 
   return res.html_url
 }
 
 export async function getRelease(options: ChangelogOptions, tag: string) {
+  const origin = apiOrigin(options.baseUrlApi)
+
   try {
     if (onGitlab(options)) {
-      const data = await api<{ tag_name: string, name?: string, _links?: { self?: string } }>(`https://${options.baseUrlApi}/${gitlabProject(options.releaseRepo)}/releases/${encodeURIComponent(tag)}`, {
+      const data = await api<{ tag_name: string, name?: string, _links?: { self?: string } }>(`${origin}/${gitlabProject(options.releaseRepo)}/releases/${encodeURIComponent(tag)}`, {
         headers: getHeaders(options),
       })
 
       return { id: 0, name: data.name ?? data.tag_name, url: data._links?.self ?? '', html_url: data._links?.self ?? '' }
     }
 
-    return await api<GiteaRelease>(`https://${options.baseUrlApi}/repos/${options.releaseRepo}/releases/tags/${encodeURIComponent(tag)}`, {
+    return await api<GiteaRelease>(`${origin}/repos/${options.releaseRepo}/releases/tags/${encodeURIComponent(tag)}`, {
       headers: getHeaders(options),
     })
   }
@@ -140,8 +149,10 @@ export async function getRelease(options: ChangelogOptions, tag: string) {
 }
 
 export async function deleteRelease(options: ChangelogOptions, releaseId: number, tag?: string) {
+  const origin = apiOrigin(options.baseUrlApi)
+
   if (onGitlab(options)) {
-    await request(`https://${options.baseUrlApi}/${gitlabProject(options.releaseRepo)}/releases/${encodeURIComponent(tag ?? options.to ?? '')}`, {
+    await request(`${origin}/${gitlabProject(options.releaseRepo)}/releases/${encodeURIComponent(tag ?? options.to ?? '')}`, {
       method: 'DELETE',
       headers: getHeaders(options),
     })
@@ -149,7 +160,7 @@ export async function deleteRelease(options: ChangelogOptions, releaseId: number
     return
   }
 
-  await request(`https://${options.baseUrlApi}/repos/${options.releaseRepo}/releases/${releaseId}`, {
+  await request(`${origin}/repos/${options.releaseRepo}/releases/${releaseId}`, {
     method: 'DELETE',
     headers: getHeaders(options),
   })
@@ -157,7 +168,7 @@ export async function deleteRelease(options: ChangelogOptions, releaseId: number
 
 export async function hasRemoteTag(options: ChangelogOptions, tag: string) {
   try {
-    await api(`https://${options.baseUrlApi}/${tagPath(options, options.releaseRepo, tag)}`, {
+    await api(`${apiOrigin(options.baseUrlApi)}/${tagPath(options, options.releaseRepo, tag)}`, {
       headers: getHeaders(options),
     })
 
@@ -169,7 +180,7 @@ export async function hasRemoteTag(options: ChangelogOptions, tag: string) {
 }
 
 export async function deleteRemoteTag(options: ChangelogOptions, tag: string) {
-  await request(`https://${options.baseUrlApi}/${tagPath(options, options.releaseRepo, tag, true)}`, {
+  await request(`${apiOrigin(options.baseUrlApi)}/${tagPath(options, options.releaseRepo, tag, true)}`, {
     method: 'DELETE',
     headers: getHeaders(options),
   })
@@ -202,10 +213,12 @@ export async function resolveAuthorInfo(options: ChangelogOptions, info: AuthorI
   if ((options.token ?? '') === '')
     return info
 
+  const origin = apiOrigin(options.baseUrlApi)
+
   // A commit names its author's account exactly, so only an author with no commit of their own, a co-author, is searched by email.
   if (info.commits.length) {
     try {
-      const data = await api<GiteaCommit>(`https://${options.baseUrlApi}/repos/${options.repo}/${onGithub(options) ? 'commits' : 'git/commits'}/${info.commits[0]}`, {
+      const data = await api<GiteaCommit>(`${origin}/repos/${options.repo}/${onGithub(options) ? 'commits' : 'git/commits'}/${info.commits[0]}`, {
         headers: getHeaders(options),
       })
 
@@ -223,7 +236,7 @@ export async function resolveAuthorInfo(options: ChangelogOptions, info: AuthorI
 
   try {
     // Forgejo matches the keyword inside a public email only, so the account whose email is exactly this one is picked.
-    const data = await api<{ data: { login: string, email: string, avatar_url?: string }[] }>(`https://${options.baseUrlApi}/users/search?q=${encodeURIComponent(info.email)}`, {
+    const data = await api<{ data: { login: string, email: string, avatar_url?: string }[] }>(`${origin}/users/search?q=${encodeURIComponent(info.email)}`, {
       headers: getHeaders(options),
     })
 
@@ -286,9 +299,8 @@ export async function resolveAuthors(commits: Commit[], options: ChangelogOption
 
 export async function hasTagOnGitea(tag: string, options: ChangelogOptions) {
   try {
-    const url = `https://${options.baseUrlApi}/${tagPath(options, options.repo, tag)}`
+    const url = `${apiOrigin(options.baseUrlApi)}/${tagPath(options, options.releaseRepo ?? options.repo, tag)}`
 
-    console.log(`checking if tag exists on ${url}`)
     await api(url, {
       headers: getHeaders(options),
     })
@@ -301,8 +313,13 @@ export async function hasTagOnGitea(tag: string, options: ChangelogOptions) {
 }
 
 // Returns how many assets could not be uploaded.
-export async function uploadAssets(options: ChangelogOptions, assets: string | string[]): Promise<number> {
+export async function uploadAssets(options: ChangelogOptions, assets: string | string[], log?: (line: string) => void): Promise<number> {
+  if (onGitlab(options))
+    fail('uploading release assets is not supported on GitLab (use GitLab package registry or release asset links)', 2)
+
   const headers = getHeaders(options)
+  const origin = apiOrigin(options.baseUrlApi)
+  const errColors = paint(process.stderr)
   let assetList: string[] = []
 
   if (typeof assets === 'string') {
@@ -332,14 +349,14 @@ export async function uploadAssets(options: ChangelogOptions, assets: string | s
       }
     }
     catch (error) {
-      writeErr(err().red(`Failed to process glob pattern "${pattern}": ${String(error)}`))
+      writeErr(errColors.red(`Failed to process glob pattern "${pattern}": ${String(error)}`))
       // Keep the original pattern as fallback
       expandedAssets.push(pattern)
     }
   }
 
   // Get the release by tag to obtain its id
-  const release = await api<GiteaRelease>(`https://${options.baseUrlApi}/repos/${options.releaseRepo}/releases/tags/${encodeURIComponent(options.to ?? '')}`, {
+  const release = await api<GiteaRelease>(`${origin}/repos/${options.releaseRepo}/releases/tags/${encodeURIComponent(options.to ?? '')}`, {
     headers,
   })
   let failed = 0
@@ -349,7 +366,7 @@ export async function uploadAssets(options: ChangelogOptions, assets: string | s
     const file = Bun.file(filePath)
 
     if (!await file.exists()) {
-      writeErr(err().red(`Failed to read file ${filePath}: file does not exist`))
+      writeErr(errColors.red(`Failed to read file ${filePath}: file does not exist`))
       failed++
 
       continue
@@ -358,7 +375,7 @@ export async function uploadAssets(options: ChangelogOptions, assets: string | s
     const fileName = path.basename(filePath)
     const assetsPath = `repos/${options.releaseRepo}/releases/${release.id}/assets?name=${encodeURIComponent(fileName)}`
 
-    console.log(out().cyan(`Uploading ${fileName}...`))
+    log?.(`Uploading ${fileName}...`)
 
     try {
       if (onGithub(options)) {
@@ -369,13 +386,13 @@ export async function uploadAssets(options: ChangelogOptions, assets: string | s
         const form = new FormData()
 
         form.append('attachment', file, fileName)
-        await request(`https://${options.baseUrlApi}/${assetsPath}`, { method: 'POST', headers, body: form })
+        await request(`${origin}/${assetsPath}`, { method: 'POST', headers, body: form })
       }
 
-      console.log(out().green(`Uploaded ${fileName} successfully.`))
+      log?.(`Uploaded ${fileName} successfully.`)
     }
     catch (error) {
-      writeErr(err().red(`Failed to upload ${fileName}: ${String(error)}`))
+      writeErr(errColors.red(`Failed to upload ${fileName}: ${String(error)}`))
       failed++
     }
   }

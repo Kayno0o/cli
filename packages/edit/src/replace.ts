@@ -16,7 +16,7 @@ export interface Pair {
 
 export interface LineRange {
   from: number
-  to: number
+  to?: number
 }
 
 export interface Applied {
@@ -125,14 +125,14 @@ export function applyPairs(original: string, pairs: Pair[], range?: LineRange): 
   if (range !== undefined) {
     const parts = original.match(LINE_PARTS) ?? []
 
-    if (range.from < 1 || range.to < range.from)
-      return { text: original, lines: [], problems: [`invalid line range ${range.from}-${range.to}`], matched: 0 }
+    if (range.from < 1 || (range.to !== undefined && range.to < range.from))
+      return { text: original, lines: [], problems: [`invalid line range ${range.from}-${range.to ?? ''}`], matched: 0 }
 
     if (range.from > parts.length)
-      return { text: original, lines: [], problems: [`line range ${range.from}-${range.to} starts past end of file (${parts.length} lines)`], matched: 0 }
+      return { text: original, lines: [], problems: [`line range ${range.from}-${range.to ?? ''} starts past end of file (${parts.length} lines)`], matched: 0 }
 
     const startIdx = range.from - 1
-    const endIdx = Math.min(range.to, parts.length)
+    const endIdx = range.to === undefined ? parts.length : Math.min(range.to, parts.length)
     const beforeSlice = parts.slice(0, startIdx).join('')
     const targetSlice = parts.slice(startIdx, endIdx).join('')
     const afterSlice = parts.slice(endIdx).join('')

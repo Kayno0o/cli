@@ -100,9 +100,21 @@ export function plan(host: Host, picked: readonly Candidate[], force: boolean): 
   return { packages, plugin: picked.some(each => each.id === HOOKS) && !guardBlocked, blocked, warnings }
 }
 
+// Completion candidates for `cli add` (uninstalled packages + `all` + `hooks`) and `cli remove` (installed packages + `hooks`).
+export function packageCandidates(host: Host, mode: 'add' | 'remove'): [string, string][] {
+  const allNames = Object.keys(TOOLS)
+  const filtered = allNames.filter(name => mode === 'add' ? !isInstalled(host, name) : isInstalled(host, name))
+  const list = filtered.length > 0 ? filtered : allNames
+  const rows: [string, string][] = list.map(name => [shortName(name), ABOUT[name] ?? ''])
+
+  rows.push([HOOKS, `the Claude Code plugin running guard on every tool call`])
+
+  return mode === 'add' ? [['all', 'every @kaynooo/cli-* package'], ...rows] : rows
+}
+
 // The names of the checks that follow what was installed.
 function checksFor(packages: readonly string[], plugin: boolean): string[] {
-  return [...packages.map(name => name.slice(name.indexOf('/') + 1)), ...plugin ? ['hooks'] : [], 'needs', 'completions', ...packages.includes('@kaynooo/cli-forge') ? ['tea'] : []]
+  return [...packages.map(name => name.slice(name.indexOf('/') + 1)), ...plugin ? ['hooks'] : [], 'needs', 'completions', ...packages.includes('@kaynooo/cli-forge') ? ['forge'] : []]
 }
 
 // Every candidate in a checklist with the installed ones checked: what is checked and was not gets installed, what was checked and is not any more gets removed. Undefined once cancelled.

@@ -44,6 +44,28 @@ describe('remoteViolation', () => {
   ])('lets %p through', (command) => {
     expect(remoteViolation(command)).toBeNull()
   })
+
+  test('allowHosts inspects only target host operands, never trailing command args or partial remote lists', () => {
+    const allow = ['staging']
+
+    expect(remoteViolation('ssh evil.com echo staging', allow)).toBe(REMOTE)
+    expect(remoteViolation('ssh -p 2222 staging ls', allow)).toBeNull()
+    expect(remoteViolation('ssh -p2222 -i ~/.ssh/id -o StrictHostKeyChecking=no staging uptime', allow)).toBeNull()
+    expect(remoteViolation('ssh -l deploy staging ls', ['deploy@staging'])).toBeNull()
+    expect(remoteViolation('ssh -l deploy evil.com echo staging', ['deploy@staging'])).toBe(REMOTE)
+    expect(remoteViolation('sftp -P 2222 staging', allow)).toBeNull()
+    expect(remoteViolation('sftp evil.com staging', allow)).toBe(REMOTE)
+    expect(remoteViolation('mosh --port 60000 staging', allow)).toBeNull()
+    expect(remoteViolation('mosh evil.com staging', allow)).toBe(REMOTE)
+    expect(remoteViolation('scp a staging:/tmp evil:/tmp', allow)).toBe(REMOTE)
+    expect(remoteViolation('scp -P 2222 a staging:/tmp', allow)).toBeNull()
+    expect(remoteViolation('rsync -az staging:/a evil:/b', allow)).toBe(REMOTE)
+    expect(remoteViolation('rsync -az dist/ staging:/srv', allow)).toBeNull()
+    expect(remoteViolation('git clone evil.com:repo staging', allow)).toBe(REMOTE)
+    expect(remoteViolation('git clone staging:repo local', allow)).toBeNull()
+    expect(remoteViolation('nc evil.com 80 staging', allow)).toBe(REMOTE)
+    expect(remoteViolation('nc -w 5 staging 80', allow)).toBeNull()
+  })
 })
 
 describe('gitViolation', () => {

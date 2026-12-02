@@ -1,5 +1,5 @@
 import { fail, jsonOption } from '@kaynooo/cli-kit'
-import { placeOptions } from './compose'
+import { placeOptions } from '@kaynooo/cli-kit/compose'
 import { STEP_NAMES } from './steps'
 
 export const options = {
@@ -17,9 +17,8 @@ export const options = {
   'retry': { type: 'string', description: 'retry a failing step up to N times before reporting failure' },
   'lock': { type: 'string', description: 'named slot lock to hold alongside the slot (visible in slot ls); refused without the slot bin' },
   'watch': { type: 'boolean', short: 'w', description: 'watch project files and re-run on changes' },
-  'slot': { type: 'boolean', description: 'run each step through slot, queued behind the machine-wide slots of the other sessions, as it does by default when the slot bin is installed; without the bin it warns and runs unqueued' },
-  'no-slot': { type: 'boolean', description: 'run the steps at once, without queueing behind the other sessions\' slots' },
-  'parallel': { type: 'boolean', description: 'run the steps at the same time, printing each one\'s output in step order' },
+  'slot': { type: 'boolean', description: 'run each step through slot, queued behind the machine-wide slots of the other sessions, as it does by default when the slot bin is installed; without the bin it warns and runs unqueued', negative: 'run the steps at once, without queueing behind the other sessions\' slots' },
+  'parallel': { type: 'boolean', description: 'run the steps at the same time, printing each one\'s output in step order', negative: 'run the steps one at a time, overriding parallel in .checkrc.json' },
 } as const
 
 const COMMA = /\s*,\s*/

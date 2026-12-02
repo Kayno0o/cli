@@ -4,11 +4,12 @@ import type { ExitRow } from '@kaynooo/cli-kit'
 import type { Diff } from './diff'
 import type { LineRange, Pair } from './replace'
 import type { WalkFilter } from './walk'
+import { randomUUID } from 'node:crypto'
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve } from 'node:path'
 import process from 'node:process'
-import { Exit, fail, jsonOption, parse, printJson, readInput, role, runMain, wholeNumber, writeErr, xdgFolder } from '@kaynooo/cli-kit'
+import { badUsage, Exit, fail, jsonOption, parse, parseFileSpan, printJson, readInput, role, runMain, UsageError, wholeNumber, writeErr, xdgFolder } from '@kaynooo/cli-kit'
 import { counted, plural } from '@kaynooo/utils/text'
 import { parseBlocks } from './blocks'
 import { diffTexts } from './diff'
@@ -46,7 +47,7 @@ const OPTIONS = {
   'glob': { type: 'string', multiple: true, description: 'when walking folders, keep only files matching this glob, repeatable' },
   'ext': { type: 'string', multiple: true, description: 'when walking folders, keep only these extensions (comma-separated, e.g. ts,tsx), repeatable' },
   'exclude': { type: 'string', multiple: true, description: 'when walking folders, skip files matching this glob, repeatable' },
-  'undo': { type: 'boolean', description: 'restore the files modified by the last sub run in this directory' },
+  'undo': { type: 'boolean', conflicts: ['from', 'to', 'count', 'all', 'word', 'skip-missing', 'regex', 'ignore-case', 'dotall', 'pairs', 'glob', 'ext', 'exclude'], description: 'restore the files modified by the last sub run in this directory' },
   'diff': { type: 'boolean', short: 'd', description: 'print each file\'s unified diff' },
   'dry-run': { type: 'boolean', description: 'show what would change without writing' },
   'quiet': { type: 'boolean', short: 'q', description: 'print nothing on success, the diff aside' },
@@ -63,7 +64,6 @@ interface Defaults {
 }
 
 const PAIR_KEYS = ['from', 'to', 'count', 'all', 'word', 'regex', 'ignoreCase', 'dotAll']
-const FILE_RANGE = /^(.+?):(\d+)(?:-(\d+))?$/
 const LEADING_DOT = /^\./
 
 interface UndoEntry {
@@ -90,6 +90,24 @@ function loadUndoMap(): Record<string, UndoEntry> {
   }
 }
 
+function writeUndoMap(map: Record<string, UndoEntry>): void {
+  const file = undoFile()
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`
+
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+
+  try {
+    writeFileSync(temp, JSON.stringify(map), { mode: 0o600 })
+    chmodSync(temp, 0o600)
+    renameSync(temp, file)
+  }
+  catch (error) {
+    rmSync(temp, { force: true })
+
+    throw error
+  }
+}
+
 function saveUndo(cwd: string, files: { path: string, before: string, after: string }[]): void {
   if (files.length === 0)
     return
@@ -106,10 +124,8 @@ function saveUndo(cwd: string, files: { path: string, before: string, after: str
 
     // Keep at most 20 recent directories.
     const entries = Object.entries(map).sort(([, a], [, b]) => b.at.localeCompare(a.at)).slice(0, 20)
-    const file = undoFile()
 
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify(Object.fromEntries(entries)))
+    writeUndoMap(Object.fromEntries(entries))
   }
   catch {
     // Best-effort undo persistence; read-only state dirs never fail an edit.
@@ -161,7 +177,7 @@ function runUndo(dryRun: boolean, showDiff: boolean, quiet: boolean, json: boole
       return nothingWritten([failed], json)
 
     delete map[key]
-    writeFileSync(undoFile(), JSON.stringify(map))
+    writeUndoMap(map)
   }
 
   const done = restores.map(({ path, diff }) => ({ path, replacements: 1, lines: [], added: diff.added, removed: diff.removed, ...(showDiff ? { diff: diff.unified } : {}) }))
@@ -359,30 +375,39 @@ async function blocksOnStdin(files: string[]): Promise<string> {
   const hint = `${strings}give --from and --to, or pipe SEARCH/REPLACE blocks on stdin from a heredoc\n\n${USAGE}`
 
   if (process.stdin.isTTY)
-    fail(hint)
+    badUsage(hint)
 
-  return new Promise<string>((resolve) => {
+  return new Promise<string>((resolve, reject) => {
     const chunks: Buffer[] = []
-    // fail() would only throw into a timer, so the usage error is printed and the process ended here, with its exit code.
-    const timer = setTimeout(() => {
-      writeErr(`error: sub: ${hint}`)
-      process.exit(2)
-    }, STDIN_SILENCE_MS)
-
-    process.stdin.on('data', (chunk: Buffer) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const onData = (chunk: Buffer) => {
       clearTimeout(timer)
       chunks.push(chunk)
-    })
-    process.stdin.on('end', () => {
+    }
+    const onEnd = () => {
       clearTimeout(timer)
+      process.stdin.off('data', onData)
+      process.stdin.pause()
 
       if (chunks.length === 0 && extra.length > 0) {
-        writeErr(`error: sub: ${hint}`)
-        process.exit(2)
+        reject(new UsageError(hint))
+
+        return
       }
 
       resolve(Buffer.concat(chunks).toString('utf8'))
-    })
+    }
+
+    timer = setTimeout(() => {
+      process.stdin.off('data', onData)
+      process.stdin.off('end', onEnd)
+      process.stdin.pause()
+      process.stdin.unref?.()
+      reject(new UsageError(hint))
+    }, STDIN_SILENCE_MS)
+
+    process.stdin.on('data', onData)
+    process.stdin.once('end', onEnd)
   })
 }
 
@@ -453,8 +478,12 @@ async function main(argv: string[]): Promise<number> {
 
   const { values, positionals } = parsed
 
-  if (values.undo === true)
+  if (values.undo === true) {
+    if (positionals.length > 0)
+      badUsage('--undo takes no file arguments')
+
     return runUndo(values['dry-run'] === true, values.diff === true, values.quiet === true, values.json === true)
+  }
 
   const exts = (values.ext ?? []).flatMap(item => item.split(',').map(ext => ext.trim().replace(LEADING_DOT, '').toLowerCase()).filter(Boolean))
   const walkFilter: WalkFilter | undefined = (values.glob?.length ?? 0) > 0 || exts.length > 0 || (values.exclude?.length ?? 0) > 0
@@ -463,18 +492,14 @@ async function main(argv: string[]): Promise<number> {
   const walked = new Set<string>()
   const ranges = new Map<string, LineRange>()
   const given = await Promise.all(positionals.map(async (rawPath) => {
-    if (!existsSync(rawPath)) {
-      const rangeMatch = FILE_RANGE.exec(rawPath)
+    const span = parseFileSpan(rawPath)
 
-      if (rangeMatch !== null && existsSync(rangeMatch[1]!)) {
-        const clean = normalize(rangeMatch[1]!)
-        const from = Number(rangeMatch[2])
-        const to = Number(rangeMatch[3] ?? rangeMatch[2])
+    if (span.start !== undefined) {
+      const clean = normalize(span.path)
 
-        ranges.set(canonical(clean), { from, to })
+      ranges.set(canonical(clean), { from: span.start, ...span.end === undefined ? {} : { to: span.end } })
 
-        return [clean]
-      }
+      return [clean]
     }
 
     if (statSync(rawPath, { throwIfNoEntry: false })?.isDirectory() !== true)

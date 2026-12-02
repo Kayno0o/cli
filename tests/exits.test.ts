@@ -12,6 +12,8 @@ const SPAWNS = 8
 
 // Bins whose commands hand the arguments to another program, which answers the unknown option.
 const PASS_THROUGH = new Set(['dc'])
+// Commands whose contract forbids exit 2 (Claude Code treats exit 2 from a hook as a blocking denial).
+const NO_EXIT_TWO = new Set(['guard hook'])
 // Every `runCli` group help ends on `Run <prefix> <command> --help for its options.`; a leaf command never does.
 const GROUP_HELP = /<command> --help for its options\./
 
@@ -88,7 +90,12 @@ describe('every command states its exit codes', () => {
     })
 
     test(`${bin} answers --help with 0 and an unknown option with 2`, () => {
-      const wrong = leaves.flatMap(({ path, help, unknown }) => help.code === 0 && unknown === 2 ? [] : [`${[bin, ...path].join(' ')}: --help ${help.code}, unknown option ${unknown}`])
+      const wrong = leaves.flatMap(({ path, help, unknown }) => {
+        const name = [bin, ...path].join(' ')
+        const expected = NO_EXIT_TWO.has(name) ? 1 : 2
+
+        return help.code === 0 && unknown === expected ? [] : [`${name}: --help ${help.code}, unknown option ${unknown}`]
+      })
 
       expect(wrong).toEqual([])
     })

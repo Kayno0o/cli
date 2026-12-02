@@ -5,14 +5,15 @@ import { loadKnown } from '@kaynooo/cli-env/files'
 import { Redactor } from '@kaynooo/cli-env/redactor'
 import { closest, fail, isInteractive, jsonOption, paint, parse, printHeader, printJson, table, wholeNumber } from '@kaynooo/cli-kit'
 import { byRecency, record, runs } from '@kaynooo/cli-kit/picker'
+import { serviceCandidates, streamFiltered } from './helpers'
 import { KEY_LABELS, KEYS, pickService } from './picker'
 import { ACTIONS, allServices, commandFor, defaultAction, key, LOGS_TAIL, logsOf, serviceNamed, stateColor } from './stack'
 
-const usage = `dx [service] [action]
-dx -
+const usage = `dc list [service] [action]
+dc -
 
 Picks a compose service on a terminal to open its shell, follow its logs, restart, stop or rebuild it; without a terminal (a script, a pipe, an agent) it lists the services with their state, ports and image, the form to use there.
-\`dx -\` does the last action again, \`dx <service> [action]\` acts without the picker: \`shell\`, \`logs\` (the last ${LOGS_TAIL} lines), \`restart\`, \`up\`, \`stop\` or \`build\`.
+\`dc -\` does the last action again, \`dc list <service> [action]\` acts without the picker: \`shell\`, \`logs\` (the last ${LOGS_TAIL} lines), \`restart\`, \`up\`, \`stop\` or \`build\`.
 The services are the stack of this folder or its nearest parent, the child folders' (keyed \`api/php\`) and stacks found only through their containers (keyed \`<project>:php\`).`
 
 const EXITS: ExitRow[] = [['the code of the command it ran', 'a listing, a shell, logs, restart, up, stop or build'], [0, 'it listed the services'], [1, 'no compose service here or none by that name'], [2, 'a usage error']]
@@ -41,9 +42,15 @@ function find(services: Service[], named: string): Service {
   return fail(`no service named ${named}${nearest === undefined ? '' : `, did you mean ${nearest}?`}`, 1)
 }
 
+function recentRuns() {
+  const current = runs('dc')
+
+  return current.length > 0 ? current : runs('dx')
+}
+
 // The rows term lists in place of the picker: what it types back for enter and for each key.
 function listed(services: Service[]): unknown[] {
-  return byRecency(services, runs('dx'), key).map(service => ({
+  return byRecency(services, recentRuns(), key).map(service => ({
     label: key(service),
     hint: [service.state, service.ports, service.image].filter(Boolean).join(' · '),
     typed: key(service),
@@ -96,25 +103,15 @@ export function followOrNot(follow: boolean | undefined, stdout: { isTTY?: boole
 }
 
 export async function followMasked(command: string[]): Promise<number> {
-  const redactor = new Redactor(await loadKnown())
-  const decoder = new TextDecoder()
-  const proc = Bun.spawn(command, { stdio: ['inherit', 'pipe', 'inherit'] })
+  const known = await loadKnown()
+  const proc = Bun.spawn(command, { stdio: ['inherit', 'pipe', 'pipe'] })
 
-  for await (const chunk of proc.stdout)
-    process.stdout.write(redactor.push(decoder.decode(chunk, { stream: true })))
-
-  process.stdout.write(redactor.end())
+  await Promise.all([
+    streamFiltered(proc.stdout, process.stdout, new Redactor(known)),
+    streamFiltered(proc.stderr, process.stderr, new Redactor(known)),
+  ])
 
   return proc.exited
-}
-
-async function serviceCandidates(): Promise<[string, string][]> {
-  try {
-    return (await allServices()).map(service => [key(service), service.state])
-  }
-  catch {
-    return []
-  }
 }
 
 export async function dx(args: string[]): Promise<number> {
@@ -134,7 +131,7 @@ export async function dx(args: string[]): Promise<number> {
 
   // The protocol the tmux picker reads instead of running the command: its mode, the words typed back, and the command's words.
   const emit = flag === '--emit'
-  const parsed = parse(emit ? args.slice(1) : args, usage, options, { positionals: ['[service]', '[action]'], candidates: { '[service]': serviceCandidates, '[action]': () => [...ACTIONS] }, allowNegative: true, exits: EXITS, replaces: 'docker compose exec <service> bash, logs -f and restart typed per service', examples: ['dx', ['dx php', 'a shell in php, or php brought up when stopped'], ['dx php logs', 'follow its logs on a terminal, print them once without one'], ['dx php logs --tail 50 --no-follow', 'the last 50 lines, then exit'], ['dx -', 'the last action again']] })
+  const parsed = parse(emit ? args.slice(1) : args, usage, options, { positionals: ['[service]', '[action]'], candidates: { '[service]': serviceCandidates, '[action]': () => [...ACTIONS] }, allowNegative: true, exits: EXITS, replaces: 'docker compose exec <service> bash, logs -f and restart typed per service', examples: ['dc', ['dc list --json', 'all services as JSON'], ['dc list php', 'a shell in php, or php brought up when stopped'], ['dc list php logs --tail 50 --no-follow', 'the last 50 lines, then exit'], ['dc -', 'the last action again']] })
   const [named, asked] = parsed.positionals
   const services = await allServices()
 
@@ -155,14 +152,14 @@ export async function dx(args: string[]): Promise<number> {
         printJson(services.map(each => ({ key: key(each), project: each.project, name: each.name, state: each.state, status: each.status, ports: each.ports, image: each.image })))
       }
       else {
-        printHeader('dx', `${services.length} ${services.length === 1 ? 'service' : 'services'}`)
+        printHeader('dc', `${services.length} ${services.length === 1 ? 'service' : 'services'}`)
         console.log(serviceTable(services))
       }
 
       return 0
     }
 
-    const picked = await pickService(byRecency(services, runs('dx'), key))
+    const picked = await pickService(byRecency(services, recentRuns(), key))
 
     if (picked === undefined)
       return 1
@@ -171,7 +168,7 @@ export async function dx(args: string[]): Promise<number> {
     action = KEYS[picked.key]
   }
   else if (named === '-') {
-    const last = runs('dx')[0]
+    const last = recentRuns()[0]
 
     service = last && services.find(candidate => key(candidate) === last.id)
 
@@ -193,11 +190,11 @@ export async function dx(args: string[]): Promise<number> {
   const { tail, follow } = parsed.values
 
   if ((tail !== undefined || follow !== undefined) && chosen !== 'logs')
-    fail('--tail and --no-follow apply to the logs action: dx <service> logs')
+    fail('--tail and --no-follow apply to the logs action: dc list <service> logs')
 
   const command = await commandFor(service, chosen, { tail: tail === undefined ? undefined : wholeNumber(tail, 'tail', LOGS_TAIL, 0), follow: followOrNot(follow) })
 
-  record('dx', { id: key(service), args: [chosen] })
+  record('dc', { id: key(service), args: [chosen] })
 
   if (emit) {
     console.log(['run', action === undefined ? key(service) : `${key(service)} ${action}`, '', ...(chosen === 'logs' ? maskedLogs(command) : command).map(word => `=${word}`)].join('\n'))

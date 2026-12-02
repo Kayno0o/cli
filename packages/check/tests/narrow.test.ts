@@ -68,7 +68,8 @@ describe('narrow', () => {
   test('lint takes the changed source files of a bare linter script', async () => {
     const dir = repo({ lint: 'keslint --cache' })
 
-    expect(await narrow(step('lint'), dir, ['src/a.ts', 'README.md'])).toEqual({ command: 'bun run lint -- \'src/a.ts\'', note: '1 changed file' })
+    expect(await narrow(step('lint'), dir, ['src/a.ts', 'README.md'])).toEqual({ command: 'bun run lint -- src/a.ts', note: '1 changed file' })
+    expect(await narrow(step('lint'), dir, ['src/my file.ts'])).toEqual({ command: 'bun run lint -- \'src/my file.ts\'', note: '1 changed file' })
     expect(await narrow(step('lint'), dir, ['README.md'])).toEqual({ command: 'true', note: 'nothing changed to lint' })
   })
 
@@ -81,7 +82,7 @@ describe('narrow', () => {
   test('test takes the changed tests and those next to the changed sources', async () => {
     const dir = repo({ test: 'bun test --parallel' })
 
-    expect(await narrow(step('test'), dir, ['src/a.ts'])).toEqual({ command: 'bun run test -- \'./tests/a.test.ts\'', note: '1 test file' })
+    expect(await narrow(step('test'), dir, ['src/a.ts'])).toEqual({ command: 'bun run test -- ./tests/a.test.ts', note: '1 test file' })
     expect((await narrow(step('test'), dir, ['tests/a.test.ts', 'src/a.ts'])).note).toBe('1 test file')
   })
 
@@ -107,7 +108,7 @@ describe('check --changed', () => {
     const { out } = await capture(async () => check(['--changed', '--list', '--json'], dir))
     const steps = JSON.parse(out) as { name: string, command: string }[]
 
-    expect(steps.map(each => each.command)).toEqual(['bun run lint -- \'src/a.ts\'', 'bun run test -- \'./tests/a.test.ts\''])
+    expect(steps.map(each => each.command)).toEqual(['bun run lint -- src/a.ts', 'bun run test -- ./tests/a.test.ts'])
   })
 
   test('refuses outside a repository', async () => {
@@ -128,19 +129,19 @@ describe('check --changed', () => {
     git(dir, 'commit', '-qm', 'add consumer')
 
     expect(await narrow({ name: 'lint', command: 'bun run lint', source: 'package.json' }, dir, ['src/b.ts'])).toEqual({
-      command: 'bunx eslint --cache \'src/b.ts\'',
+      command: 'bunx eslint --cache src/b.ts',
       note: '1 changed file',
     })
     expect(await narrow({ name: 'test', command: 'bun run test', source: 'package.json' }, dir, ['src/b.ts'])).toEqual({
-      command: 'bun run test -- \'./tests/consumer.test.ts\'',
+      command: 'bun run test -- ./tests/consumer.test.ts',
       note: '1 test file',
     })
     expect(await narrow({ name: 'lint', command: 'uv run ruff check .', source: 'pyproject.toml' }, dir, ['app/x.py'])).toEqual({
-      command: 'uv run ruff check \'app/x.py\'',
+      command: 'uv run ruff check app/x.py',
       note: '1 changed file',
     })
     expect(await narrow({ name: 'test', command: 'go test ./...', source: 'go.mod' }, dir, ['pkg/api/handler.go'])).toEqual({
-      command: 'go test \'./pkg/api\'',
+      command: 'go test ./pkg/api',
       note: '1 Go package',
     })
 
@@ -148,6 +149,6 @@ describe('check --changed', () => {
 
     const fixed = JSON.parse((await capture(async () => check(['--fix', '--changed', '--list', '--json'], dir))).out) as { name: string, command: string, source: string }[]
 
-    expect(fixed).toEqual([{ name: 'lint:fix', command: 'eslint --fix \'src/b.ts\'', source: 'package.json' }])
+    expect(fixed).toEqual([{ name: 'lint:fix', command: 'eslint --fix src/b.ts', source: 'package.json' }])
   })
 })

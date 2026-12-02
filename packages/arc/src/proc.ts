@@ -1,7 +1,8 @@
 import type { FileSink } from 'bun'
+import { accessSync, constants } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import process from 'node:process'
-import { fail, formatSize, marked, writeErr } from '@kaynooo/cli-kit'
+import { fail, formatSize, isInteractive, marked, writeErr } from '@kaynooo/cli-kit'
 
 // tar's flags for a faithful copy: numeric owners, ACLs and extended attributes.
 export const TAR_FIDELITY = ['--numeric-owner', '--acls', '--xattrs']
@@ -226,9 +227,23 @@ export async function interactive(argv: string[], cwd = process.cwd()): Promise<
   return Bun.spawn(argv, { cwd, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).exited
 }
 
-// Validates sudo credentials interactively before any live progress bar takes over the terminal.
+// Validates sudo credentials before any live progress bar takes over; off an interactive terminal, only accepts passwordless/cached sudo without prompting.
 export async function ensureSudo(): Promise<boolean> {
-  return await interactive(['sudo', '-v']) === 0
+  if (Bun.which('sudo') === null)
+    return false
+
+  return isInteractive() ? await interactive(['sudo', '-v']) === 0 : (await probe(['sudo', '-n', 'true'])).code === 0
+}
+
+export function isWritable(dir: string): boolean {
+  try {
+    accessSync(dir, constants.W_OK)
+
+    return true
+  }
+  catch {
+    return false
+  }
 }
 
 export function lines(text: string): string[] {

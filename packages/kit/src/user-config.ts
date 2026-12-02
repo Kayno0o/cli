@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import process from 'node:process'
+import { patchJsonc } from './jsonc'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -210,18 +211,23 @@ export function unsetConfigKey(obj: Record<string, unknown>, keyPath: string): b
   return true
 }
 
-// Reads the unified main config with JSONC, applies `mutate`, and writes it back; returns false without writing if an existing file does not parse as an object.
+// Reads the unified main config with JSONC, applies `mutate`, and writes it back while preserving existing comments; returns false without writing if an existing file does not parse as an object.
 export function updateMainConfig(mutate: (config: Record<string, unknown>) => void, where: UserConfigLocation = {}): boolean {
   const path = mainConfigPath(where)
+  let source: string | undefined
+  let before: Record<string, unknown> = {}
   let current: Record<string, unknown> = {}
 
   if (existsSync(path)) {
     try {
-      const parsed: unknown = Bun.JSONC.parse(readFileSync(path, 'utf8'))
+      source = readFileSync(path, 'utf8')
+
+      const parsed: unknown = Bun.JSONC.parse(source)
 
       if (!isRecord(parsed))
         return false
 
+      before = parsed
       current = structuredClone(parsed)
     }
     catch {
@@ -231,7 +237,7 @@ export function updateMainConfig(mutate: (config: Record<string, unknown>) => vo
 
   mutate(current)
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(current, undefined, 2)}\n`)
+  writeFileSync(path, source === undefined ? `${JSON.stringify(current, undefined, 2)}\n` : patchJsonc(source, before, current))
   FILE_CACHE.delete(path)
 
   return true

@@ -5,9 +5,26 @@ import { waitforHarness } from './waitfor'
 const { waitfor } = waitforHarness()
 
 describe('waitfor usage', () => {
-  test('prints its version and its help', async () => {
+  test('prints its version, help, completions, and handles --plain task', async () => {
     expect((await waitfor(['--version'])).out.trim()).toBe(version)
-    expect((await waitfor(['--help'])).out).toContain('waitfor [options]')
+    expect((await waitfor(['-v'])).out.trim()).toBe(version)
+
+    const help = (await waitfor(['--help'])).out
+
+    expect(help).toContain('wait')
+    expect(help).toContain('task')
+    expect((await waitfor(['wait', '--help'])).out).toContain('waitfor [options]')
+    expect((await waitfor(['task', '--help'])).out).toContain('waitfor task [options]')
+
+    const complete = await waitfor(['__complete', ''])
+
+    expect(complete.code).toBe(0)
+    expect(complete.out).toContain('task\t')
+
+    const plainTask = await waitfor(['--plain', 'task', '--help'])
+
+    expect(plainTask.code).toBe(0)
+    expect(plainTask.out).toContain('waitfor task [options]')
   })
 
   test('refuses what cannot be waited for', async () => {

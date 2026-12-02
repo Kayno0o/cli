@@ -1,11 +1,13 @@
+import type { Ran } from '@kaynooo/cli-kit'
 import type { Fetcher } from '../src/registry'
+import { Buffer } from 'node:buffer'
 import { join } from 'node:path'
+import { parseBunLock } from '@kaynooo/cli-kit/audit'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 import { wanted } from '../src/commands/check'
 import { outdated, outdatedCommand } from '../src/commands/outdated'
 import { registryDependencies } from '../src/consumers'
-import { parseBunLock } from '../src/lockfile'
 
 const temp = tempDirs()
 const DAY = 86_400_000
@@ -89,5 +91,114 @@ describe('outdatedCommand folder lookup', () => {
     expect(result).toBe(0)
     expect(err).toBe('')
     expect(JSON.parse(out)).toEqual([])
+  })
+})
+
+describe('outdatedCommand --apply', () => {
+  const OLD = '2026-01-01T00:00:00.000Z'
+  const NOW = Date.parse('2026-09-01T00:00:00Z')
+  const packument = (name: string, versions: string[]) => ({
+    'name': name,
+    'dist-tags': { latest: versions.at(-1) },
+    'time': Object.fromEntries(versions.map(v => [v, OLD])),
+    'versions': Object.fromEntries(versions.map(v => [v, { version: v, license: 'MIT' }])),
+  })
+  const multiFetcher: Fetcher = async (url) => {
+    if (url.includes('advisories/bulk'))
+      return Response.json({})
+
+    const map: Record<string, unknown> = {
+      'https://registry.npmjs.org/dep-a': packument('dep-a', ['1.0.0', '1.2.0']),
+      'https://registry.npmjs.org/dep-b': packument('dep-b', ['1.0.0', '1.3.0']),
+      'https://registry.npmjs.org/dev-a': packument('dev-a', ['2.0.0', '2.1.0']),
+      'https://registry.npmjs.org/dev-b': packument('dev-b', ['2.0.0', '2.4.0']),
+    }
+
+    return url in map ? Response.json(map[url]) : new Response('{}', { status: 404 })
+  }
+  const makeRan = (code: number, text = ''): Ran => ({ code, stdout: '', text, chunks: [], output: Buffer.alloc(0), truncated: false, timedOut: false })
+
+  test('batches installs per workspace and dependency kind', async () => {
+    const root = temp('pkg-update-batch-')
+
+    await Bun.write(join(root, 'bun.lock'), JSON.stringify({
+      lockfileVersion: 1,
+      workspaces: { '': {} },
+      packages: {
+        'dep-a': ['dep-a@1.0.0', '', {}, 'x'],
+        'dep-b': ['dep-b@1.0.0', '', {}, 'x'],
+        'dev-a': ['dev-a@2.0.0', '', {}, 'x'],
+        'dev-b': ['dev-b@2.0.0', '', {}, 'x'],
+      },
+    }))
+    await Bun.write(join(root, 'package.json'), JSON.stringify({
+      workspaces: ['packages/*'],
+      dependencies: { 'dep-a': '^1.0.0', 'dep-b': '^1.0.0' },
+      devDependencies: { 'dev-a': '^2.0.0', 'dev-b': '^2.0.0' },
+    }))
+    await Bun.write(join(root, 'packages/web/package.json'), JSON.stringify({
+      dependencies: { 'dep-a': '^1.0.0', 'dep-b': '^1.0.0' },
+    }))
+
+    const calls: [string[], string][] = []
+    const { result, out } = await capture(async () => outdatedCommand([root, '--apply', '--yes', '--json'], {
+      fetcher: multiFetcher,
+      now: NOW,
+      run: async (argv, cwd) => {
+        await Promise.resolve()
+        calls.push([argv, cwd])
+
+        return makeRan(0)
+      },
+    }))
+
+    expect(result).toBe(0)
+    expect(calls).toEqual([
+      [['bun', 'add', '--exact', '--no-cache', 'dep-a@1.2.0', 'dep-b@1.3.0'], root],
+      [['bun', 'add', '--dev', '--exact', '--no-cache', 'dev-a@2.1.0', 'dev-b@2.4.0'], root],
+      [['bun', 'add', '--exact', '--no-cache', 'dep-a@1.2.0', 'dep-b@1.3.0'], join(root, 'packages/web')],
+    ])
+
+    const parsed = JSON.parse(out) as { name: string, workspace?: string, ok: boolean }[]
+
+    expect(parsed).toHaveLength(6)
+    expect(parsed.every(row => row.ok)).toBe(true)
+  })
+
+  test('records structured ok/error in --apply --json without corrupting JSON or emitting human problem lines', async () => {
+    const root = temp('pkg-update-json-fail-')
+
+    await Bun.write(join(root, 'bun.lock'), JSON.stringify({
+      lockfileVersion: 1,
+      workspaces: { '': {} },
+      packages: {
+        'dep-a': ['dep-a@1.0.0', '', {}, 'x'],
+        'dev-a': ['dev-a@2.0.0', '', {}, 'x'],
+      },
+    }))
+    await Bun.write(join(root, 'package.json'), JSON.stringify({
+      dependencies: { 'dep-a': '^1.0.0' },
+      devDependencies: { 'dev-a': '^2.0.0' },
+    }))
+
+    const { result, out, err } = await capture(async () => outdatedCommand([root, '--apply', '--yes', '--json'], {
+      fetcher: multiFetcher,
+      now: NOW,
+      run: async (argv) => {
+        await Promise.resolve()
+
+        return argv.includes('--dev') ? makeRan(1, 'error: network timeout\n') : makeRan(0)
+      },
+    }))
+
+    expect(result).toBe(1)
+    expect(err).toBe('')
+
+    const parsed = JSON.parse(out) as { name: string, ok: boolean, error?: string }[]
+
+    expect(parsed.find(row => row.name === 'dep-a')).toMatchObject({ name: 'dep-a', ok: true })
+    expect(parsed.find(row => row.name === 'dep-a')?.error).toBeUndefined()
+    expect(parsed.find(row => row.name === 'dev-a')).toMatchObject({ name: 'dev-a', ok: false })
+    expect(parsed.find(row => row.name === 'dev-a')?.error).toContain('exited 1: error: network timeout')
   })
 })

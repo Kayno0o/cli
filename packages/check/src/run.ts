@@ -1,10 +1,10 @@
 import type { HeldSignals } from '@kaynooo/cli-kit'
-import type { ToolError } from './output'
+import type { ToolError } from '@kaynooo/cli-kit/errors'
 import { mkdir, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import process from 'node:process'
 import { failureExcerpt, formatDuration, paint, privateLogDirectory, role, runCommand, stripAnsi, sweepLogs } from '@kaynooo/cli-kit'
-import { formatError, parseErrors } from './output'
+import { formatError, parseErrors } from '@kaynooo/cli-kit/errors'
 
 export interface Outcome { ok: boolean, ms: number, output: string, timedOut?: boolean }
 
@@ -120,7 +120,8 @@ export function outcomeJson(name: string, command: string, logFile: string, outc
 }
 
 // One line for a passing step; for a failing one its command, then structured errors (or excerpt), indented.
-export function printOutcome(name: string, width: number, command: string, logFile: string, outcome: Outcome, cwd = process.cwd()): void {
+// Pass `failed` from `outcomeJson` when already computed so `parseErrors` is never run twice.
+export function printOutcome(name: string, width: number, command: string, logFile: string, outcome: Outcome, cwd = process.cwd(), failed?: string): void {
   const colors = paint(process.stdout)
   const path = role('path', process.stdout)
   const took = colors.dim(formatDuration(outcome.ms))
@@ -138,5 +139,7 @@ export function printOutcome(name: string, width: number, command: string, logFi
   if (outcome.timedOut === true)
     console.log(colors.yellow(`  timed out after ${formatDuration(outcome.ms)}, the step and what it started were ended`))
 
-  console.log(formattedFailure(outcome.output, cwd).text.split('\n').map(line => `  ${line}`.trimEnd()).join('\n'))
+  const failureText = failed ?? formattedFailure(outcome.output, cwd).text
+
+  console.log(failureText.split('\n').map(line => `  ${line}`.trimEnd()).join('\n'))
 }

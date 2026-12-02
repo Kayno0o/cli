@@ -1,7 +1,8 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
+import { Buffer } from 'node:buffer'
 import { relative } from 'node:path'
 import process from 'node:process'
-import { configuredNumber, fail, jsonOption, marked, parse, pool, printJson, role, runCommand, wholeNumber } from '@kaynooo/cli-kit'
+import { badUsage, configuredNumber, jsonOption, marked, parse, pool, printJson, role, runCommand, wholeNumber } from '@kaynooo/cli-kit'
 import { progressLine } from '@kaynooo/cli-kit/progress'
 import { CONCURRENCY, fastForward, fastForwardDirty, findRepos, inspect, pullBlocker, pushRepo, REASONS, reasonsOf, skipped } from './repos-scan'
 import { baseOf, rootsOf, scanRoots } from './roots'
@@ -17,7 +18,7 @@ const PULL_OPTIONS = {
   'prune': { type: 'boolean', short: 'p', description: 'pass --prune to git fetch' },
   'dirty': { type: 'boolean', description: 'also fast-forward dirty behind repos via temporary stash/pop' },
   'dry-run': { type: 'boolean', description: 'fetch and show what would be pulled without changing branches' },
-  'json': jsonOption('[{repo, path, action (pulled|skipped|failed|up-to-date), detail}]'),
+  'json': jsonOption('[{repo, path, action (pulled|would-pull|skipped|failed|up-to-date), detail}]'),
 } as const
 
 export async function pull(args: string[]): Promise<number> {
@@ -39,7 +40,7 @@ export async function pull(args: string[]): Promise<number> {
     progress.stop()
   }
 
-  const results: { repo: string, path: string, action: 'pulled' | 'skipped' | 'failed' | 'up-to-date', detail: string }[] = []
+  const results: { repo: string, path: string, action: 'pulled' | 'would-pull' | 'skipped' | 'failed' | 'up-to-date', detail: string }[] = []
   let failed = 0
 
   for (const repo of states) {
@@ -66,7 +67,7 @@ export async function pull(args: string[]): Promise<number> {
     if (values['dry-run'] === true) {
       const detail = `${repo.behind} ${repo.behind === 1 ? 'commit' : 'commits'}${dirtyOnly ? ' (with autostash)' : ''}`
 
-      results.push({ repo: shown, path: repo.path, action: 'pulled', detail: `would pull ${detail}` })
+      results.push({ repo: shown, path: repo.path, action: 'would-pull', detail })
 
       if (values.json !== true)
         console.log(marked('note', `${shown} would pull`, process.stdout, detail))
@@ -109,7 +110,7 @@ const PUSH_EXITS: ExitRow[] = [[0, 'pushed or nothing ahead'], [1, 'a push faile
 
 const PUSH_OPTIONS = {
   'dry-run': { type: 'boolean', description: 'list the repositories that would be pushed without pushing' },
-  'json': jsonOption('[{repo, path, action (pushed|skipped|failed), detail}]'),
+  'json': jsonOption('[{repo, path, action (pushed|would-push|skipped|failed), detail}]'),
 } as const
 
 export async function push(args: string[]): Promise<number> {
@@ -120,7 +121,7 @@ export async function push(args: string[]): Promise<number> {
   const paths = await scanRoots(roots, async root => findRepos(root, await skipped()))
   const states = await pool(paths, configuredNumber('repos', 'concurrency', CONCURRENCY), async path => inspect(path, false))
   const aheadRepos = states.filter(repo => (repo.ahead ?? 0) > 0)
-  const results: { repo: string, path: string, action: 'pushed' | 'skipped' | 'failed', detail: string }[] = []
+  const results: { repo: string, path: string, action: 'pushed' | 'would-push' | 'skipped' | 'failed', detail: string }[] = []
   let failed = 0
 
   for (const repo of aheadRepos) {
@@ -144,7 +145,7 @@ export async function push(args: string[]): Promise<number> {
     if (values['dry-run'] === true) {
       const detail = `${repo.ahead} ${repo.ahead === 1 ? 'commit' : 'commits'} to ${repo.upstream}`
 
-      results.push({ repo: shown, path: repo.path, action: 'pushed', detail: `would push ${detail}` })
+      results.push({ repo: shown, path: repo.path, action: 'would-push', detail })
 
       if (values.json !== true)
         console.log(marked('note', `${shown} would push`, process.stdout, detail))
@@ -190,13 +191,10 @@ const EXEC_OPTIONS = {
 } as const
 
 export async function exec(args: string[]): Promise<number> {
-  const sep = args.indexOf('--')
-  const ownArgs = sep === -1 ? args : args.slice(0, sep)
-  const cmd = sep === -1 ? [] : args.slice(sep + 1)
-  const { values, positionals } = parse(ownArgs, EXEC_USAGE, EXEC_OPTIONS, { positionals: ['[root...]'], exits: EXEC_EXITS })
+  const { values, positionals, rest = [] } = parse(args, EXEC_USAGE, EXEC_OPTIONS, { positionals: ['[root...]'], rest: true, exits: EXEC_EXITS })
 
-  if (cmd.length === 0)
-    fail(`a command is needed after --\n\n${EXEC_USAGE}`, 2)
+  if (rest.length === 0)
+    badUsage('a command is needed after --')
 
   const roots = rootsOf(positionals)
   const base = baseOf(roots)
@@ -212,13 +210,14 @@ export async function exec(args: string[]): Promise<number> {
   }
 
   const results = await pool(paths, concurrency, async (path) => {
-    const ran = await runCommand(cmd, { cwd: path })
+    const ran = await runCommand(rest, { cwd: path })
+    const stderr = Buffer.concat(ran.chunks.filter(chunk => chunk.stream === 'stderr').map(chunk => chunk.data)).toString('utf8')
 
-    return { repo: relative(base, path) || path, path, code: ran.code, stdout: ran.stdout, output: ran.text }
+    return { repo: relative(base, path) || path, path, code: ran.code, stdout: ran.stdout, stderr, output: ran.text }
   })
 
   if (values.json === true) {
-    printJson(results)
+    printJson(results.map(({ repo, path, code, stdout, stderr }) => ({ repo, path, code, stdout, stderr })))
   }
   else {
     const label = role('path', process.stdout)

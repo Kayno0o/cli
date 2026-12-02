@@ -242,12 +242,18 @@ describe('dev url', () => {
 })
 
 describe('dev hash', () => {
-  test('stdin and a file give the known digests', () => {
+  test('stdin, "-" and a file give the known digests', () => {
     const dir = temp('dev-')
 
     writeFileSync(join(dir, 'abc.txt'), 'abc')
 
     expect(dev(['hash', 'sha256', join(dir, 'abc.txt')]).out).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n')
+    expect(dev(['hash', 'sha256', '-'], 'abc').out).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n')
+    expect(JSON.parse(dev(['hash', 'sha256', '-', '--json'], 'abc').out)).toEqual({
+      algorithm: 'sha256',
+      hash: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      bytes: 3,
+    })
     expect(dev(['hash', 'sha1'], 'abc').out).toBe('a9993e364706816aba3e25717850c26c9cd0d89d\n')
     expect(JSON.parse(dev(['hash', 'md5', '--json'], 'abc').out)).toMatchObject({ hash: '900150983cd24fb0d6963f7d28e17f72' })
   })
@@ -256,6 +262,7 @@ describe('dev hash', () => {
     expect(dev(['hash', 'sha256', '/nonexistent']).code).toBe(1)
     expect(dev(['hash', 'crc32']).code).toBe(2)
     expect(dev(['hash', 'sha256']).code).toBe(2)
+    expect(dev(['hash', 'sha256', '-']).code).toBe(2)
   })
 })
 
@@ -411,6 +418,19 @@ describe('dev regex', () => {
     expect(JSON.parse(miss.out)).toMatchObject({ matched: false, count: 0, matches: [] })
     expect(dev(['regex', '[unclosed', 'abc']).code).toBe(2)
     expect(dev(['regex', 'abc']).code).toBe(2)
+  })
+})
+
+describe('dev --help', () => {
+  test('groups commands under clear headings', () => {
+    const { code, out } = dev(['--help'])
+
+    expect(code).toBe(0)
+    expect(out).toContain('Crypto & Auth:')
+    expect(out).toContain('Encoding & Data:')
+    expect(out).toContain('Time:')
+    expect(out).toContain('Network & Text:')
+    expect(out).toContain('Shell:')
   })
 })
 

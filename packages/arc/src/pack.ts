@@ -1,9 +1,10 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import { existsSync, lstatSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { badUsage, fail, parse, wholeNumber } from '@kaynooo/cli-kit'
+import process from 'node:process'
+import { badUsage, fail, jsonOption, parse, printJson, wholeNumber } from '@kaynooo/cli-kit'
 import { progressLine } from '@kaynooo/cli-kit/progress'
-import { byteProgress, DEFAULT_LEVEL, defaultThreads, ensureSudo, feedPipeline, lines, need, niced, pipeline, probe, ratioSummary, run, say, TAR_FIDELITY, ZSTD_DECODE_LONG } from './proc'
+import { byteProgress, DEFAULT_LEVEL, defaultThreads, ensureSudo, feedPipeline, isWritable, lines, need, niced, pipeline, probe, ratioSummary, run, say, TAR_FIDELITY, ZSTD_DECODE_LONG } from './proc'
 
 const USAGE = `arc pack [options] <folder|file> [dest dir]: packs a folder or a file into <dest dir>/<name>.tar.zst (the current folder by default), checks every file against it and keeps the source unless --delete
 
@@ -43,6 +44,7 @@ export async function pack(args: string[]): Promise<number> {
     exclude: { type: 'string', short: 'e', multiple: true, description: 'exclude matching files or folders (repeatable)' },
     level: { type: 'string', short: 'l', description: `zstd compression level 1..${MAX_LEVEL} (default ${DEFAULT_LEVEL})` },
     threads: { type: 'string', short: 'T', description: `zstd worker threads (default ${defaultThreads()})` },
+    json: jsonOption('{source, archive, entries, sourceBytes, archiveBytes, deleted}'),
   }, {
     exits: EXITS,
     positionals: ['<folder|file>', '[dest dir]'],
@@ -100,11 +102,12 @@ export async function pack(args: string[]): Promise<number> {
     return fail(`a file system is mounted inside '${source}', refused`, 1)
 
   // Write permission on the folder and its parent is only needed when --delete will remove it.
+  const json = values.json === true
   const willDelete = values.delete === true
   const permCheck = willDelete
     ? ['find', source, '-xdev', '!', '-type', 'l', '(', '!', '-readable', '-o', '-type', 'd', '(', '!', '-writable', '-o', '!', '-executable', ')', ')', '-print', '-quit']
     : ['find', source, '-xdev', '!', '-type', 'l', '(', '!', '-readable', '-o', '-type', 'd', '!', '-executable', ')', '-print', '-quit']
-  const needsRoot = (willDelete && !await writable(parent)) || (await probe(permCheck)).stdout.trim() !== ''
+  const needsRoot = (willDelete && !isWritable(parent)) || (await probe(permCheck)).stdout.trim() !== ''
   const as = needsRoot ? ['sudo'] : []
 
   if (needsRoot && !await ensureSudo())
@@ -115,7 +118,8 @@ export async function pack(args: string[]): Promise<number> {
   if (Number.isNaN(size))
     return fail(`could not read the size of '${source}'`, 1)
 
-  say(`packing ${source} -> ${out}`)
+  if (!json)
+    say(`packing ${source} -> ${out}`)
 
   const progress = progressLine()
   let stepStart = performance.now()
@@ -209,7 +213,13 @@ export async function pack(args: string[]): Promise<number> {
     const summary = `${out} (${inArchive} entries, ${ratioSummary(size, archiveSize)})`
 
     if (!willDelete) {
-      progress.done(`${summary}, '${source}' kept`)
+      if (json) {
+        progress.stop()
+        printJson({ source, archive: out, entries: inArchive, sourceBytes: size, archiveBytes: archiveSize, deleted: false })
+      }
+      else {
+        progress.done(`${summary}, '${source}' kept`)
+      }
 
       return 0
     }
@@ -221,7 +231,13 @@ export async function pack(args: string[]): Promise<number> {
     if (removed.code !== 0)
       return failWith(`could not delete '${source}', the archive '${out}' is complete`, removed.stderr)
 
-    progress.done(`${summary}, '${source}' deleted`)
+    if (json) {
+      progress.stop()
+      printJson({ source, archive: out, entries: inArchive, sourceBytes: size, archiveBytes: archiveSize, deleted: true })
+    }
+    else {
+      progress.done(`${summary}, '${source}' deleted`)
+    }
 
     return 0
   }
@@ -230,10 +246,6 @@ export async function pack(args: string[]): Promise<number> {
 
     throw error
   }
-}
-
-async function writable(dir: string): Promise<boolean> {
-  return (await probe(['test', '-w', dir])).code === 0
 }
 
 // A rename that leaves an existing file alone, as `mv -n` does.

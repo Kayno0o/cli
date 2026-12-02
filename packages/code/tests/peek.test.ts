@@ -145,6 +145,48 @@ describe('peek', () => {
     expect(json.references[0]).toEqual({ path: 'src/a.ts', line: 4, text: 'export function addOne(value: number): number {' })
   })
 
+  test('--refs --defs-first falls back to showing references when no local declaration exists', () => {
+    const srcCli = new URL('../src/cli.ts', import.meta.url).pathname
+    const runSrc = (...args: string[]) => {
+      const res = Bun.spawnSync([process.execPath, srcCli, ...args], { cwd: dir, stdout: 'pipe', stderr: 'pipe' })
+
+      return { code: res.exitCode, out: res.stdout.toString(), err: res.stderr.toString() }
+    }
+
+    // `src/b.ts` references `addOne` without declaring it locally.
+    const refsRes = runSrc('refs', 'addOne', '--defs-first', 'src/b.ts')
+
+    expect(refsRes.code).toBe(0)
+    expect(refsRes.out).toBe('src/b.ts\n1  import { addOne } from \'./a\'\n3  console.log(addOne(2))\n')
+
+    const refsJson = runSrc('refs', 'addOne', '--defs-first', '--json', 'src/b.ts')
+
+    expect(refsJson.code).toBe(0)
+    expect(JSON.parse(refsJson.out)).toEqual({
+      definitions: [],
+      references: [
+        { path: 'src/b.ts', line: 1, text: 'import { addOne } from \'./a\'' },
+        { path: 'src/b.ts', line: 3, text: 'console.log(addOne(2))' },
+      ],
+    })
+
+    // Same via `src peek --refs --defs-first` for an external symbol (`console`).
+    const peekRes = peek('--refs', 'console', '--defs-first')
+
+    expect(peekRes.code).toBe(0)
+    expect(peekRes.out).toContain('console.log(addOne(2))')
+  })
+
+  test('src around reports invalid regex against around, not --around', () => {
+    const srcCli = new URL('../src/cli.ts', import.meta.url).pathname
+    const res = Bun.spawnSync([process.execPath, srcCli, 'around', '[unclosed'], { cwd: dir, stdout: 'pipe', stderr: 'pipe' })
+    const err = res.stderr.toString()
+
+    expect(res.exitCode).toBe(2)
+    expect(err).toContain('around is no valid regular expression')
+    expect(err).not.toContain('--around')
+  })
+
   test('--around cuts to --limit spans and counts the rest', () => {
     const out = peek('--around', 'count', '-C', '0', '--limit', '2', 'src/a.ts').out
 

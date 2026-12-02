@@ -27,7 +27,7 @@ bun add -g @kaynooo/cli-probe
 
 ## JSON output
 
-One HTTP target prints one object, `{target, url, version, status, chain, timings, addresses, tls, certificate, headers, securityHeaders, cookies, cdn, offers, httpRedirect, failedHop, warnings}`, unchanged by the display options (`--json` is always the full report). Several targets print an array of those in the order given, an unreachable one being `{target, error}`.
+One HTTP target prints one object, `{target, url, version, status, chain, timings, addresses, tls, certificate, headers, securityHeaders, cookies, cdn, offers, httpRedirect, failedHop, warnings}`, unchanged by the display options (`--json` is always the full report); an unreachable single target prints `{target, error}` and exits 1. Several targets print an array of those in the order given, an unreachable one being `{target, error}`.
 
 Redirects are followed hop by hop, at most 10; a redirect to a target that does not answer is kept as `failedHop`, `{url, error}`, with a warning. The HTTP version and timings come from `curl --write-out '%{json}'`, the certificate from `node:tls`, which Bun's fetch exposes neither of. HTTP/3 is spoken only when `curl --version` lists it, otherwise h3 is reported from `alt-svc` alone.
 
@@ -35,7 +35,7 @@ Redirects are followed hop by hop, at most 10; a redirect to a target that does 
 
 When the final HTTP response sends one or more `Set-Cookie` headers, each cookie is audited (without exposing its value) for missing `HttpOnly`, missing `Secure` (when served over HTTPS), and missing `SameSite` (or `SameSite=None` without `Secure`). Findings are reported in `cookies` (`{name, httpOnly, secure, sameSite, issues}`), shown on a `cookies` row in detailed text output, and appended to `warnings`. When a response sets no cookies, the `cookies` row is omitted and `cookies` is `[]`.
 
-Warnings: a certificate with fewer than 14 days left, expired or not trusted, an `http://` twin that does not redirect to https (checked for a bare domain or an https URL on the default port), more than 10 redirects, a site not served over https, and `Set-Cookie` security issues. Pass `--fail-on-warn` on `probe http`, `probe tls`, or `probe dns` to exit 1 when any target reports a warning.
+Warnings: a certificate with fewer than 14 days left, expired or not trusted, an `http://` twin that does not redirect to https (checked for a bare domain or an https URL on the default port), more than 10 redirects, a site not served over https, and `Set-Cookie` security issues. Pass `--fail-on-warn` on `probe http`, `probe tls`, `probe cors`, or `probe dns` to exit 1 when any target reports a warning.
 
 ## DNS comparison
 

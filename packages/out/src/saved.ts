@@ -63,7 +63,7 @@ export async function pickLog(name: string | undefined): Promise<SavedLog> {
   const found = name === undefined ? logs[0] : logs.find(log => log.path === name || basename(log.path) === name)
 
   if (found === undefined)
-    fail(name === undefined ? 'no saved log (a run saves one only when its output is folded, and logs older than a day are removed)' : `${name} is not a saved log, \`out --list\` names them`)
+    fail(name === undefined ? 'no saved log (a run saves one only when its output is folded, and logs older than a day are removed)' : `${name} is not a saved log, \`out logs\` names them`)
 
   return found
 }
@@ -113,7 +113,7 @@ export async function grepLog(source: string, name: string | undefined, options:
     pattern = new RegExp(source, options.ignoreCase === true ? 'i' : '')
   }
   catch (error) {
-    return badUsage(`--grep is no valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
+    return badUsage(`grep pattern is no valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
   }
 
   const log = await pickLog(name)
@@ -154,7 +154,7 @@ export async function showLog(span: string, name: string | undefined, json = fal
   const match = LINE_SPAN.exec(span.trim())
 
   if (match === null)
-    badUsage(`--show takes <line> or <from>-<to>, not ${span}`)
+    badUsage(`show takes <line> or <from>-<to>, not ${span}`)
 
   const from = Number(match[1])
   const to = match[2] === undefined ? from : Number(match[2])

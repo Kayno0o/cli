@@ -168,12 +168,12 @@ async function* sources(paths: readonly string[], filter?: { patterns: readonly 
   }
 }
 
-function regex(source: string): RegExp {
+function regex(source: string, label = '--around'): RegExp {
   try {
     return new RegExp(source)
   }
   catch (error) {
-    return badUsage(`--around is no valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
+    return badUsage(`${label} is no valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
@@ -192,6 +192,89 @@ async function definitionsOf(symbols: readonly string[], paths: readonly string[
     fail(`no declaration of ${missing.join(', ')} found`, 1)
 
   return [...found.values()].flat()
+}
+
+async function runDefs(symbols: readonly string[], paths: readonly string[], json: boolean): Promise<number> {
+  await printSpans(await definitionsOf(symbols, paths), json)
+
+  return 0
+}
+
+async function runRefs(
+  symbol: string,
+  paths: readonly string[],
+  options: { defsFirst: boolean, json: boolean, limit: number },
+): Promise<number> {
+  const rows: { path: string, line: number, text: string }[] = []
+  const defSpans: Span[] = []
+
+  for await (const { path, text } of sources(paths, { patterns: [symbol], fixed: true })) {
+    const lines = text.split('\n')
+
+    rows.push(...usages(text, symbol, path).map(line => ({ path, line, text: (lines[line - 1] ?? '').trim() })))
+
+    if (options.defsFirst)
+      defSpans.push(...definitions(text, path, symbol))
+  }
+
+  if (rows.length === 0)
+    fail(`nothing names ${symbol}`, 1)
+
+  const { shown, footer } = capped(rows, options.limit)
+  const defs = options.defsFirst && defSpans.length > 0 ? await readSpans(defSpans) : []
+
+  if (options.json) {
+    printJson(options.defsFirst ? { definitions: defs, references: shown } : shown)
+  }
+  else {
+    if (defs.length > 0)
+      console.log(`${formatSpans(defs)}\n`)
+
+    printByFile(shown.map(row => ({ ...row, text: cut(row.text) })))
+
+    if (footer !== undefined)
+      console.log(footer)
+  }
+
+  return 0
+}
+
+async function runOutline(paths: readonly string[], json: boolean): Promise<number> {
+  if (paths.length === 0)
+    badUsage('give the files to outline')
+
+  const rows: { path: string, line: number, depth: number, text: string }[] = []
+
+  for (const path of paths)
+    rows.push(...outline(await textOf(path), path).map(entry => ({ path, ...entry })))
+
+  if (json)
+    printJson(rows)
+  else
+    printByFile(rows.map(row => ({ ...row, text: `${'  '.repeat(row.depth)}${row.text}` })))
+
+  return 0
+}
+
+async function runAround(
+  rawPattern: string,
+  paths: readonly string[],
+  options: { context: number, json: boolean, limit: number, label: string },
+): Promise<number> {
+  const pattern = regex(rawPattern, options.label)
+  const spans: Span[] = []
+
+  for await (const { path, text } of sources(paths, { patterns: [rawPattern], fixed: false }))
+    spans.push(...around(text, path, pattern, options.context))
+
+  if (spans.length === 0)
+    fail(`no line matches ${rawPattern}`, 1)
+
+  const { shown, footer } = capped(spans, options.limit)
+
+  await printSpans(shown, options.json, footer)
+
+  return 0
 }
 
 export async function peek(args: string[]): Promise<number> {
@@ -223,79 +306,17 @@ export async function peek(args: string[]): Promise<number> {
     return 0
   }
 
-  if (values.def !== undefined && values.def.length > 0) {
-    const spans = await definitionsOf(values.def, positionals)
+  if (values.def !== undefined && values.def.length > 0)
+    return runDefs(values.def, positionals, json)
 
-    await printSpans(spans, json)
+  if (values.refs !== undefined)
+    return runRefs(values.refs, positionals, { defsFirst: values['defs-first'] === true, json, limit: limitOf({ ...values, json }, REFS_LIMIT) })
 
-    return 0
-  }
+  if (values.outline === true)
+    return runOutline(positionals, json)
 
-  if (values.refs !== undefined) {
-    const rows: { path: string, line: number, text: string }[] = []
-
-    for await (const { path, text } of sources(positionals, { patterns: [values.refs], fixed: true })) {
-      const lines = text.split('\n')
-
-      rows.push(...usages(text, values.refs, path).map(line => ({ path, line, text: (lines[line - 1] ?? '').trim() })))
-    }
-
-    if (rows.length === 0)
-      fail(`nothing names ${values.refs}`, 1)
-
-    const { shown, footer } = capped(rows, limitOf({ ...values, json }, REFS_LIMIT))
-    const defs = values['defs-first'] === true ? await readSpans(await definitionsOf([values.refs], positionals)) : []
-
-    if (json) {
-      printJson(values['defs-first'] === true ? { definitions: defs, references: shown } : shown)
-    }
-    else {
-      if (defs.length > 0)
-        console.log(`${formatSpans(defs)}\n`)
-
-      printByFile(shown.map(row => ({ ...row, text: cut(row.text) })))
-
-      if (footer !== undefined)
-        console.log(footer)
-    }
-
-    return 0
-  }
-
-  if (values.outline === true) {
-    if (positionals.length === 0)
-      badUsage('give the files to outline')
-
-    const rows: { path: string, line: number, depth: number, text: string }[] = []
-
-    for (const path of positionals)
-      rows.push(...outline(await textOf(path), path).map(entry => ({ path, ...entry })))
-
-    if (json)
-      printJson(rows)
-    else
-      printByFile(rows.map(row => ({ ...row, text: `${'  '.repeat(row.depth)}${row.text}` })))
-
-    return 0
-  }
-
-  if (values.around !== undefined) {
-    const pattern = regex(values.around)
-    const context = wholeNumber(values.context, 'context', 3, 0)
-    const spans: Span[] = []
-
-    for await (const { path, text } of sources(positionals, { patterns: [values.around], fixed: false }))
-      spans.push(...around(text, path, pattern, context))
-
-    if (spans.length === 0)
-      fail(`no line matches ${values.around}`, 1)
-
-    const { shown, footer } = capped(spans, limitOf({ ...values, json }, AROUND_LIMIT))
-
-    await printSpans(shown, json, footer)
-
-    return 0
-  }
+  if (values.around !== undefined)
+    return runAround(values.around, positionals, { context: wholeNumber(values.context, 'context', 3, 0), json, limit: limitOf({ ...values, json }, AROUND_LIMIT), label: '--around' })
 
   if (positionals.length === 0)
     badUsage('give the files or spans to print')
@@ -320,11 +341,8 @@ export async function defCmd(args: string[]): Promise<number> {
   useMaxSize(values['max-size'])
 
   const [symbol, ...paths] = positionals
-  const symbols = [symbol, ...(values.def ?? [])]
 
-  await printSpans(await definitionsOf(symbols, paths), values.json === true)
-
-  return 0
+  return runDefs([symbol, ...(values.def ?? [])], paths, values.json === true)
 }
 
 export async function refsCmd(args: string[]): Promise<number> {
@@ -339,34 +357,8 @@ export async function refsCmd(args: string[]): Promise<number> {
 
   const [symbol, ...paths] = positionals
   const json = values.json === true
-  const rows: { path: string, line: number, text: string }[] = []
 
-  for await (const { path, text } of sources(paths, { patterns: [symbol], fixed: true })) {
-    const lines = text.split('\n')
-
-    rows.push(...usages(text, symbol, path).map(line => ({ path, line, text: (lines[line - 1] ?? '').trim() })))
-  }
-
-  if (rows.length === 0)
-    fail(`nothing names ${symbol}`, 1)
-
-  const { shown, footer } = capped(rows, limitOf({ ...values, json }, REFS_LIMIT))
-  const defs = values['defs-first'] === true ? await readSpans(await definitionsOf([symbol], paths)) : []
-
-  if (json) {
-    printJson(values['defs-first'] === true ? { definitions: defs, references: shown } : shown)
-  }
-  else {
-    if (defs.length > 0)
-      console.log(`${formatSpans(defs)}\n`)
-
-    printByFile(shown.map(row => ({ ...row, text: cut(row.text) })))
-
-    if (footer !== undefined)
-      console.log(footer)
-  }
-
-  return 0
+  return runRefs(symbol, paths, { defsFirst: values['defs-first'] === true, json, limit: limitOf({ ...values, json }, REFS_LIMIT) })
 }
 
 export async function outlineCmd(args: string[]): Promise<number> {
@@ -376,17 +368,8 @@ export async function outlineCmd(args: string[]): Promise<number> {
   }, { exits: EXITS, positionals: ['<file>...'], examples: [['src outline packages/code/src/source.ts', 'declarations and class members']] })
 
   useMaxSize(values['max-size'])
-  const rows: { path: string, line: number, depth: number, text: string }[] = []
 
-  for (const path of positionals)
-    rows.push(...outline(await textOf(path), path).map(entry => ({ path, ...entry })))
-
-  if (values.json === true)
-    printJson(rows)
-  else
-    printByFile(rows.map(row => ({ ...row, text: `${'  '.repeat(row.depth)}${row.text}` })))
-
-  return 0
+  return runOutline(positionals, values.json === true)
 }
 
 export async function aroundCmd(args: string[]): Promise<number> {
@@ -400,20 +383,7 @@ export async function aroundCmd(args: string[]): Promise<number> {
   useMaxSize(values['max-size'])
 
   const [rawPattern, ...paths] = positionals
-  const pattern = regex(rawPattern)
-  const context = wholeNumber(values.context, 'context', 3, 0)
   const json = values.json === true
-  const spans: Span[] = []
 
-  for await (const { path, text } of sources(paths, { patterns: [rawPattern], fixed: false }))
-    spans.push(...around(text, path, pattern, context))
-
-  if (spans.length === 0)
-    fail(`no line matches ${rawPattern}`, 1)
-
-  const { shown, footer } = capped(spans, limitOf({ ...values, json }, AROUND_LIMIT))
-
-  await printSpans(shown, json, footer)
-
-  return 0
+  return runAround(rawPattern, paths, { context: wholeNumber(values.context, 'context', 3, 0), json, limit: limitOf({ ...values, json }, AROUND_LIMIT), label: 'around' })
 }

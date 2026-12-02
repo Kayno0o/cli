@@ -44,7 +44,7 @@ export const ABOUT: Record<string, string> = {
   '@kaynooo/cli-out': 'out: shortens noisy command output, folds long logs, extracts file:line:col errors (out errs), and inspects saved logs.',
   '@kaynooo/cli-page': 'page: shoots HTML files or URLs at several widths in a local Chromium and reports their layout defects one line each, or diffs a built page against its mockup.',
   '@kaynooo/cli-pick': 'pick: a themed fuzzy selector, lines on stdin, the chosen one on stdout.',
-  '@kaynooo/cli-pkg': 'pkg: check an npm package before it is added, for a guessed name, a version under two weeks old and install scripts.',
+  '@kaynooo/cli-pkg': 'pkg: checks, adds, audits, updates and bumps packages safely across bun, pnpm, yarn, npm, composer, cargo and uv.',
   '@kaynooo/cli-probe': 'probe: a site\'s HTTP version, redirect chain, timings, addresses, TLS certificate and notable headers in one call, with warnings.',
   '@kaynooo/cli-proc': 'proc: one process inspected, who listens on a port, and leftover or heavy dev processes cleaned, read straight from /proc (Linux).',
   '@kaynooo/cli-view': 'view: markdown files and git diffs shown in the colours of the other @kaynooo CLIs, paged when long.',

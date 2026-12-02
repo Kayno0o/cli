@@ -1,14 +1,14 @@
 import type { FixAction, Host, Result } from './check-tools'
 import { HOOKS_REQUIRES } from './catalog'
-import { checkDlBins, checkTea } from './check-forge'
+import { checkDlBins, checkForge } from './check-forge'
 import { checkCompletions, checkHooks, checkWorkspace, hooksWiring, MARKETPLACE } from './check-host'
 import { binDir, checkBun, checkDeadBins, checkNeeds, checkTool, deadBins, declaredBins, firstLine, INFO_AT_ONCE, isInstalled, NETWORK_ERROR, ownBin, readJsonText, TOOLS } from './check-tools'
 
-export { binDir, checkBun, checkCompletions, checkDeadBins, checkDlBins, checkHooks, checkNeeds, checkTea, checkTool, checkWorkspace, deadBins, declaredBins, firstLine, hooksWiring, isInstalled, MARKETPLACE, ownBin, readJsonText, TOOLS }
+export { binDir, checkBun, checkCompletions, checkDeadBins, checkDlBins, checkForge, checkHooks, checkNeeds, checkTool, checkWorkspace, deadBins, declaredBins, firstLine, hooksWiring, isInstalled, MARKETPLACE, ownBin, readJsonText, TOOLS }
 export type { FixAction, Host, Result }
 
 const toolCheck = (name: string) => name.slice(name.indexOf('/') + 1)
-const OTHER_CHECKS = ['tea', 'hooks', 'needs', 'bun', 'completions', 'dead-bins', 'workspace', 'dl-bins']
+const OTHER_CHECKS = ['forge', 'hooks', 'needs', 'bun', 'completions', 'dead-bins', 'workspace', 'dl-bins']
 const FORGE = '@kaynooo/cli-forge'
 const DL = '@kaynooo/cli-dl'
 const WORKSPACE = '@kaynooo/cli-workspace'
@@ -41,7 +41,7 @@ export async function runChecks(host: Host, only: readonly string[] = [], { offl
 
   return [
     ...tools,
-    ...wanted('tea') && (only.length > 0 || isInstalled(host, FORGE)) ? [await checkTea(host)] : [],
+    ...wanted('forge') && (only.length > 0 || isInstalled(host, FORGE)) ? [checkForge(host)] : [],
     ...wanted('hooks') && hooks ? [checkHooks(host)] : [],
     ...wanted('needs') ? [checkNeeds(host)] : [],
     ...wanted('bun') ? [checkBun(host)] : [],

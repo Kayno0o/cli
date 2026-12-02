@@ -518,8 +518,13 @@ describe('cd, url and tasks', () => {
     const { sandbox, wt, dirOf } = env
     const help = (await wt('--help')).out
 
+    for (const heading of ['Worktrees:', 'Stack and run:', 'Inspect and navigate:', 'Setup:'])
+      expect(help).toContain(heading)
+
     for (const command of ['cd', 'url', 'tasks'])
       expect(help).toMatch(new RegExp(`^\\s+${command}\\s`, 'm'))
+
+    expect((await wt('add', '--help')).out).toContain('Exit codes:')
 
     expect(await wt('tasks')).toMatchObject({ code: 0, out: '' })
     expect((await wt('add', 'planning')).code).toBe(0)
@@ -1144,6 +1149,23 @@ describe('wt run', () => {
     expect((await wt('run', 'planning', '--', 'check')).code).toBe(0)
     expect(configReads()).toBe(before + 1)
   }, 30_000)
+
+  test('runs directly in run.dir without starting Postgres when .env exists without DATABASE_URL', async () => {
+    const { sandbox, wt, dirOf } = env
+    const manifest = join(sandbox.home, '.config', 'wt', 'projects', 'notes.ts')
+
+    writeFileSync(manifest, `export default ${JSON.stringify({ ...MANIFEST, run: { service: 'api-php', dir: 'api', provision: ['true'], env: { APP_ENV: 'test' } } })}\n`)
+    expect((await wt('add', 'planning')).code).toBe(0)
+    writeFileSync(join(dirOf('planning'), 'api', '.env'), 'APP_DEBUG=1\n')
+
+    const before = sandbox.dockerCalls().length
+    const ran = await wt('run', 'planning', '--', 'sh', '-c', 'printf "%s:%s" "$PWD" "$APP_ENV"')
+
+    expect(ran.err).toBe('')
+    expect(ran.code).toBe(0)
+    expect(ran.out).toBe(`${join(dirOf('planning'), 'api')}:test`)
+    expect(sandbox.dockerCalls().slice(before)).toEqual([])
+  }, 30_000)
 })
 
 describe('a wt config that does not load', () => {
@@ -1571,5 +1593,26 @@ describe('wt ls --json', () => {
 
     expect(run.code).toBe(0)
     expect((JSON.parse(run.out) as { checkouts: { task: string, running: boolean }[] }).checkouts).toMatchObject([{ task: 'main', running: true }])
+  }, 30_000)
+
+  test('lists all projects outside any project, matching human wt ls', async () => {
+    const { sandbox, wt } = env
+    const otherRoot = join(sandbox.home, 'Elsewhere', 'other')
+
+    mkdirSync(otherRoot, { recursive: true })
+    await $`git init -q -b main && git commit -q --allow-empty -m init`.cwd(otherRoot).env({ ...sandbox.env, ...IDENTITY })
+    writeFileSync(join(sandbox.home, '.config', 'wt', 'projects', 'other.ts'), `export default ${JSON.stringify({ ...MANIFEST, root: '~/Elsewhere/other' })}\n`)
+
+    expect((await wt('add', 'planning')).code).toBe(0)
+
+    const outside = await spawn([process.execPath, '--no-env-file', CLI, 'ls', '--json'], sandbox.home, sandbox)
+
+    expect(outside.err).toBe('')
+    expect(outside.code).toBe(0)
+
+    const parsed = JSON.parse(outside.out) as { project: string | null, checkouts: { project: string, task: string }[] }
+
+    expect(parsed.project).toBeNull()
+    expect(parsed.checkouts.map(checkout => `${checkout.project}/${checkout.task}`).sort()).toEqual(['notes/main', 'notes/planning', 'other/main'])
   }, 30_000)
 })

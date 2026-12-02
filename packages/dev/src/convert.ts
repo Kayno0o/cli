@@ -52,7 +52,7 @@ function tomlValue(value: unknown): string {
   throw new Error(`TOML cannot represent ${value === null ? 'null' : typeof value}`)
 }
 
-function emitTomlTable(obj: Record<string, unknown>, prefix: string[], lines: string[]): void {
+function emitTomlTable(obj: Record<string, unknown>, prefix: string[], lines: string[], emitHeader = true): void {
   const scalars: [string, unknown][] = []
   const tables: [string, Record<string, unknown>][] = []
   const tableArrays: [string, Record<string, unknown>[]][] = []
@@ -69,7 +69,7 @@ function emitTomlTable(obj: Record<string, unknown>, prefix: string[], lines: st
       scalars.push([key, value])
   }
 
-  if (prefix.length > 0 && (scalars.length > 0 || (tables.length === 0 && tableArrays.length === 0))) {
+  if (emitHeader && prefix.length > 0 && (scalars.length > 0 || (tables.length === 0 && tableArrays.length === 0))) {
     if (lines.length > 0)
       lines.push('')
 
@@ -83,14 +83,15 @@ function emitTomlTable(obj: Record<string, unknown>, prefix: string[], lines: st
     emitTomlTable(table, [...prefix, key], lines)
 
   for (const [key, items] of tableArrays) {
-    const header = [...prefix, key].map(tomlKey).join('.')
+    const itemPrefix = [...prefix, key]
+    const header = itemPrefix.map(tomlKey).join('.')
 
     for (const item of items) {
       if (lines.length > 0)
         lines.push('')
 
       lines.push(`[[${header}]]`)
-      emitTomlTable(item, [], lines)
+      emitTomlTable(item, itemPrefix, lines, false)
     }
   }
 }

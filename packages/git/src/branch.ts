@@ -42,7 +42,7 @@ const options = {
   'delete': { type: 'boolean', short: 'd', description: 'delete the local branch with git branch -d', conflicts: ['create', 'force-delete', 'rename'] },
   'force-delete': { type: 'boolean', short: 'D', description: 'force-delete the local branch with git branch -D', conflicts: ['create', 'delete', 'rename'] },
   'rename': { type: 'boolean', short: 'm', description: 'rename the current branch (gb -m <new>) or another branch (gb -m <old> <new>)', conflicts: ['create', 'delete', 'force-delete'] },
-  'json': jsonOption('[{ name, current, remote, worktree, when, subject, date, upstream, track, merged }]'),
+  'json': jsonOption('[{ name, current, remote, worktree, when, subject, date, upstream, track, merged }], or { action, branch?, from?, to?, force?, path?, alreadyCurrent? } for mutations'),
 } as const
 
 const FIELDS = ['%(refname)', '%(refname:short)', '%(committerdate:unix)', '%(subject)', '%(worktreepath)', '%(upstream:short)', '%(upstream:track,nobracket)']
@@ -340,19 +340,28 @@ export async function gb(args: string[]): Promise<number> {
 
   let typed: string
   let command: Arg[]
+  let jsonResult: (() => Record<string, unknown>) | undefined
+  const json = parsed.values.json === true
 
   if (parsed.values.create === true) {
     const name = parsed.positionals.join(' ')
 
     command = create(name)
     typed = `-c ${name}`
+    jsonResult = () => ({ action: 'create', branch: name })
   }
   else if (parsed.values.rename === true) {
-    ({ command, typed } = rename(parsed.positionals))
+    const beforeCurrent = read(['branch', '--show-current'])
+    const from = parsed.positionals.length === 2 ? parsed.positionals[0]! : beforeCurrent
+    const to = parsed.positionals.at(-1) ?? ''
+
+    ;({ command, typed } = rename(parsed.positionals))
+    jsonResult = () => ({ action: 'rename', from, to })
   }
   else if (named === '-' && parsed.values.delete !== true && parsed.values['force-delete'] !== true) {
     command = ['git', 'switch', '-']
     typed = '-'
+    jsonResult = () => ({ action: 'switch', branch: read(['branch', '--show-current']) })
   }
   else {
     const { found, current, all } = load()
@@ -362,13 +371,13 @@ export async function gb(args: string[]): Promise<number> {
     let key = ''
 
     if (named === undefined) {
-      const interactive = isInteractive() && parsed.values.json !== true
+      const interactive = isInteractive() && !json
 
       if (!interactive) {
         if (emitting)
           fail('the picker needs a terminal', 1)
 
-        if (parsed.values.json === true) {
+        if (json) {
           const here = found.find(candidate => !candidate.remote && candidate.name === current)
           const withCurrent = [
             ...(here === undefined ? [] : [{ ...here, current: true }]),
@@ -396,7 +405,7 @@ export async function gb(args: string[]): Promise<number> {
       if (picked?.key === 'ctrl-n') {
         const name = picked.query.trim()
 
-        return finish(create(name), `-c ${name}`, emitting)
+        return finish(create(name), `-c ${name}`, emitting, false)
       }
 
       // Read again, a ctrl-r having maybe brought a branch the first list did not hold.
@@ -411,7 +420,10 @@ export async function gb(args: string[]): Promise<number> {
       return fail(`${forceDelete ? '-D' : '-d'} takes a branch name, not -`, 1)
     }
     else if (!deleting && isCurrent(named, current, found)) {
-      writeErr(`already on ${current}`)
+      if (json)
+        printJson({ action: 'switch', branch: current, alreadyCurrent: true })
+      else
+        writeErr(`already on ${current}`)
 
       return 0
     }
@@ -429,18 +441,22 @@ export async function gb(args: string[]): Promise<number> {
     if (deleting || key === 'ctrl-d') {
       command = remove(branch, forceDelete)
       typed = `${forceDelete ? '-D' : '-d'} ${branch.name}`
+      const targetName = branch.name
+
+      jsonResult = () => ({ action: 'delete', branch: targetName, force: forceDelete })
     }
     else {
       command = goTo(branch)
       typed = branch.name
+      jsonResult = () => ({ action: 'switch', branch: read(['branch', '--show-current']) })
     }
   }
 
-  return finish(command, typed, emitting)
+  return finish(command, typed, emitting, json, jsonResult)
 }
 
 // Emits the command for the wrapper reading it, or runs it; a `cd` cannot be run from here, so the folder is printed for the shell to go to.
-async function finish(command: Arg[], typed: string, emitting: boolean): Promise<number> {
+async function finish(command: Arg[], typed: string, emitting: boolean, json = false, jsonResult?: () => Record<string, unknown>): Promise<number> {
   if (emitting) {
     emit('run', typed, '', command)
 
@@ -450,8 +466,24 @@ async function finish(command: Arg[], typed: string, emitting: boolean): Promise
   const words = command as string[]
 
   if (words[0] === 'cd') {
-    console.log(words[1])
-    writeErr(`checked out in another worktree: cd ${words[1]}`)
+    if (json) {
+      printJson({ action: 'worktree', branch: typed, path: words[1] })
+    }
+    else {
+      console.log(words[1])
+      writeErr(`checked out in another worktree: cd ${words[1]}`)
+    }
+
+    return 0
+  }
+
+  if (json) {
+    const ran = await git(words.slice(1))
+
+    if (ran.code !== 0)
+      fail((ran.stderr || ran.stdout).trim() || `git ${words[1] ?? ''} failed`, ran.code)
+
+    printJson(jsonResult?.() ?? { action: 'ok', branch: typed })
 
     return 0
   }

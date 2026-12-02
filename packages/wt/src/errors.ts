@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { uptime } from 'node:os'
 import { fail } from '@kaynooo/cli-kit'
 import { $ } from 'bun'
 
@@ -13,9 +14,22 @@ const BOOT_TIME_LINE = /^btime (\d+)$/m
 
 let bootedAt: number | undefined
 
+/** Reads the boot timestamp in ms from `/proc/stat`, falling back to `Date.now() - os.uptime()` on platforms without it (macOS). */
+export function readBootTime(procStat = '/proc/stat'): number {
+  try {
+    const seconds = Number(BOOT_TIME_LINE.exec(readFileSync(procStat, 'utf8'))?.[1])
+
+    if (seconds > 0)
+      return seconds * 1000
+  }
+  catch {}
+
+  return Date.now() - Math.floor(uptime() * 1000)
+}
+
 /** When this machine booted, in ms: lock and ticket files outlive a reboot, and a pid written before it may name an unrelated process since. */
 export function bootTime(): number {
-  bootedAt ??= Number(readFileSync('/proc/stat', 'utf8').match(BOOT_TIME_LINE)?.[1] ?? 0) * 1000
+  bootedAt ??= readBootTime()
 
   return bootedAt
 }

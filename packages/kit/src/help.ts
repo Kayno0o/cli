@@ -68,7 +68,7 @@ export interface Description {
   examples: { line: string, note?: string }[]
   exits?: { code: number | string, meaning: string }[]
   // The flags of a command with no subcommands, for a test comparing them with what a README documents.
-  options?: { name: string, short?: string, description?: string }[]
+  options?: { name: string, type: 'boolean' | 'string', short?: string, description?: string, choices?: readonly string[], multiple?: boolean }[]
 }
 
 export function wantsHelpJson(env: Record<string, string | undefined> = process.env, argv?: readonly string[]): boolean {
@@ -87,6 +87,17 @@ export function wantsHelpJson(env: Record<string, string | undefined> = process.
   return (own.includes('--help') || own.includes('-h') || own[0] === 'help') && own.includes('--json')
 }
 
+function describeOptions(options: Options): NonNullable<Description['options']> {
+  return Object.entries(options).map(([name, { type, short, description: text, choices, multiple }]) => ({
+    name,
+    type,
+    ...short === undefined ? {} : { short },
+    ...text === undefined ? {} : { description: text },
+    ...choices === undefined ? {} : { choices: [...choices] },
+    ...multiple === true ? { multiple: true } : {},
+  }))
+}
+
 // The synopsis and the summary a usage's first line splits into at its first `: `, else the first line after the synopses as the summary, with the examples spelled out.
 export function description(usage: string, { examples = [], replaces, exits }: Described = {}, options?: Options): Description {
   const lines = usage.replace(USAGE_PREFIX, '').split('\n')
@@ -101,7 +112,7 @@ export function description(usage: string, { examples = [], replaces, exits }: D
     ...replaces === undefined ? {} : { replaces },
     examples: examples.map(example => typeof example === 'string' ? { line: example } : { line: example[0], note: example[1] }),
     ...exits === undefined ? {} : { exits: exits.map(([code, meaning]) => ({ code, meaning })) },
-    ...options === undefined ? {} : { options: Object.entries(options).map(([name, { short, description }]) => ({ name, ...short === undefined ? {} : { short }, ...description === undefined ? {} : { description } })) },
+    ...options === undefined ? {} : { options: describeOptions(options) },
   }
 }
 

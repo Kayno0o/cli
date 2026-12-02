@@ -3,7 +3,7 @@ import type { PlaceSettings } from '@kaynooo/cli-kit/compose'
 import type { ToolError } from '@kaynooo/cli-kit/errors'
 import { relative } from 'node:path'
 import process from 'node:process'
-import { fail, holdSignals, jsonOption, paint, parse, printJson, readInput as readText, role, runCommand, stripAnsi, warn } from '@kaynooo/cli-kit'
+import { badUsage, fail, holdSignals, jsonOption, paint, parse, printJson, readInput as readText, role, runCommand, stripAnsi, warn } from '@kaynooo/cli-kit'
 import { argvIn, place, placeOptions, placeSettings, Stack } from '@kaynooo/cli-kit/compose'
 import { formatError, parseErrors } from '@kaynooo/cli-kit/errors'
 import { saveErrsLog } from './logs'
@@ -23,8 +23,8 @@ const EXITS: ExitRow[] = [[0, 'no error was found and the command, if any, passe
 const options = {
   ...placeOptions,
   'severity': { type: 'string', choices: ['error', 'warning'] as const, description: 'show only errors or only warnings' },
-  'group-by': { type: 'string', choices: ['file', 'rule'] as const, description: 'group diagnostics by file or rule' },
-  'summary': { type: 'boolean', description: 'print counts by severity, file and rule instead of every line' },
+  'group-by': { type: 'string', choices: ['file', 'rule'] as const, conflicts: ['summary'], description: 'group diagnostics by file or rule' },
+  'summary': { type: 'boolean', conflicts: ['group-by'], description: 'print counts by severity, file and rule instead of every line' },
   'unrecognised': { type: 'boolean', short: 'u', description: 'also print lines no parser recognised' },
   'json': jsonOption('{errors: [{tool, file, line, column, rule, severity, message, test?}], unrecognised, unrecognisedLines?, log?, code?}'),
 } as const
@@ -116,15 +116,15 @@ async function readInput(command: string[], run: boolean, settings: PlaceSetting
 
 // Parses the log or command output into error lines; returns 1 when it found errors or the command failed.
 export async function errs(args: string[], cwd = process.cwd()): Promise<number> {
-  // Bun drops a leading `--` before the script sees it, so a first word that is an executable on PATH (not a missing log filename) starts a bare command.
-  const first = args[0]
-  const bare = first !== undefined && !first.startsWith('-') && !await Bun.file(first).exists() && Bun.which(first) !== null
-  const parsed = parse(bare ? [] : args, usage, options, { exits: EXITS, rest: true, replaces: 'reading raw tsc, eslint, phpunit, phpstan or playwright logs, or grepping a test summary out of them', examples: [['out errs -- bun run check', 'the type errors of a run'], ['bun test 2>&1 | out errs', 'the failed tests from stdin'], ['out errs -- vendor/bin/phpunit', 'each failed PHP test with its file and line']] })
+  const parsed = parse(args, usage, options, { exits: EXITS, rest: true, replaces: 'reading raw tsc, eslint, phpunit, phpstan or playwright logs, or grepping a test summary out of them', examples: [['out errs -- bun run check', 'the type errors of a run'], ['bun test 2>&1 | out errs', 'the failed tests from stdin'], ['out errs -- vendor/bin/phpunit', 'each failed PHP test with its file and line']] })
+
+  if (parsed.rest !== undefined && parsed.positionals.length > 0)
+    badUsage('give either a log or a command after --, not both')
 
   if (parsed.positionals.length > 1)
-    fail(`give one log, or a command after --\n\n${usage}`)
+    badUsage('give one log, or a command after --')
 
-  const input = await readInput(bare ? args : parsed.rest ?? parsed.positionals, bare || parsed.rest !== undefined, placeSettings(parsed.values), cwd)
+  const input = await readInput(parsed.rest ?? parsed.positionals, parsed.rest !== undefined, placeSettings(parsed.values), cwd)
   const { errors: allErrors, unrecognised, unrecognisedLines } = parseErrors(input.text)
   const errors = parsed.values.severity === undefined ? allErrors : allErrors.filter(error => error.severity === parsed.values.severity)
 

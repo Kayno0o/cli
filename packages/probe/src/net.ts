@@ -4,7 +4,8 @@ import { isIP } from 'node:net'
 import { connect } from 'node:tls'
 import { certInfo, parseCurl, WRITE_OUT } from './analyze'
 
-const CONNECT_TIMEOUT = 10
+export const DEFAULT_TLS_TIMEOUT_S = 10
+const CONNECT_TIMEOUT = DEFAULT_TLS_TIMEOUT_S
 const MAX_TIME = 20
 const HTTP3_FEATURE = /^Features:.*\bHTTP3\b/m
 const BRACKETS = /^\[|\]$/g
@@ -64,8 +65,10 @@ function curlResolve(url: string, resolve: ReadonlyMap<string, string> | undefin
   return ['--resolve', `${parsed.hostname}:${portOf(parsed)}:${isIP(address) === 6 ? `[${address}]` : address}`]
 }
 
-async function runCurl(url: string, { http3: wantsH3, insecure, get, method, headers = [], resolve, timeoutS = MAX_TIME }: HopOptions): Promise<CurlResult> {
-  const args = ['-sS', '-o', '/dev/null', '--connect-timeout', String(Math.min(CONNECT_TIMEOUT, timeoutS)), '--max-time', String(timeoutS), '--write-out', WRITE_OUT, ...curlResolve(url, resolve)]
+async function runCurl(url: string, { http3: wantsH3, insecure, get, method, headers = [], resolve, timeoutS }: HopOptions): Promise<CurlResult> {
+  const maxTime = timeoutS ?? MAX_TIME
+  const connectTimeout = timeoutS ?? CONNECT_TIMEOUT
+  const args = ['-sS', '-o', '/dev/null', '--connect-timeout', String(connectTimeout), '--max-time', String(maxTime), '--write-out', WRITE_OUT, ...curlResolve(url, resolve)]
 
   for (const header of headers)
     args.push('-H', header)
@@ -142,17 +145,52 @@ export interface TlsInfo {
   cert: CertInfo | undefined
 }
 
+export type TlsResult = TlsInfo | { error: string }
+
+export function tlsTimeoutMs(timeoutS = CONNECT_TIMEOUT): number {
+  return Math.round(timeoutS * 1000)
+}
+
+function socketError(error: Error & { code?: string }): string {
+  const { code, message } = error
+
+  if (code === undefined)
+    return message === '' ? 'unknown TLS error' : message
+
+  if (message === '')
+    return code
+
+  return message.includes(code) ? message : `${code}: ${message}`
+}
+
 // A handshake offering h2 and http/1.1 to read the certificate and what was negotiated; an untrusted certificate is reported, not rejected. `address` connects there instead of to the host, which still names the certificate asked for.
-export async function tlsInfo(host: string, port: number, { address, timeoutS = CONNECT_TIMEOUT }: { address?: string | undefined, timeoutS?: number } = {}): Promise<TlsInfo | undefined> {
+export async function tlsInfo(host: string, port: number, { address, timeoutS = CONNECT_TIMEOUT }: { address?: string | undefined, timeoutS?: number } = {}): Promise<TlsResult> {
   const bare = host.replace(BRACKETS, '')
+  const timeoutMs = tlsTimeoutMs(timeoutS)
 
   return new Promise((resolve) => {
-    const socket = connect({ host: address ?? bare, port, servername: isIP(bare) === 0 ? bare : '', ALPNProtocols: ['h2', 'http/1.1'], rejectUnauthorized: false, timeout: Math.min(CONNECT_TIMEOUT, timeoutS) * 1000 })
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const socket = connect({ host: address ?? bare, port, servername: isIP(bare) === 0 ? bare : '', ALPNProtocols: ['h2', 'http/1.1'], rejectUnauthorized: false, timeout: timeoutMs })
+
+    const finish = (result: TlsResult): void => {
+      if (settled)
+        return
+
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+
+    timer = setTimeout(() => {
+      socket.destroy()
+      finish({ error: `timed out after ${timeoutMs}ms` })
+    }, timeoutMs)
 
     socket.on('secureConnect', () => {
       const error: unknown = socket.authorizationError
 
-      resolve({
+      finish({
         protocol: socket.getProtocol() ?? '',
         cipher: socket.getCipher().name,
         alpn: typeof socket.alpnProtocol === 'string' ? socket.alpnProtocol : undefined,
@@ -161,10 +199,15 @@ export async function tlsInfo(host: string, port: number, { address, timeoutS = 
       })
       socket.end()
     })
-    socket.on('error', () => resolve(undefined))
+    socket.on('error', (error: Error & { code?: string }) => {
+      finish({ error: socketError(error) })
+    })
     socket.on('timeout', () => {
       socket.destroy()
-      resolve(undefined)
+      finish({ error: `timed out after ${timeoutMs}ms` })
+    })
+    socket.on('close', () => {
+      finish({ error: 'connection closed before TLS handshake completed' })
     })
   })
 }

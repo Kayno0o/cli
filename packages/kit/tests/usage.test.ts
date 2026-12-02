@@ -142,9 +142,32 @@ describe('runCli', () => {
       await runCli({ name: 'demo', version: '1.0.0', about: 'x', commands: { go: { summary: 'go', run: async () => Promise.resolve(0) } } }, ['--help'])
       await runCli({ name: 'demo', version: '1.0.0', about: 'x', commands: { go: { summary: 'go', run: async () => Promise.resolve(0) } } }, ['--version'])
       expect(await readUsage(usagePath({ XDG_STATE_HOME: state }))).toHaveLength(1)
+
+      // Skips `--color` value, resolves nested group, defaultCommand, and lazy commands.
+      const rich = {
+        name: 'demo',
+        version: '1.0.0',
+        about: 'x',
+        defaultCommand: 'query',
+        runBare: true,
+        commands: {
+          query: { summary: 'query', run: async () => Promise.resolve(0) },
+          plan: { summary: 'plan', commands: { add: { summary: 'add', run: async () => Promise.resolve(0) } } },
+        },
+        extraCommands: async () => ({ hello: { summary: 'hello', run: async () => Promise.resolve(0) } }),
+      }
+
+      await runCli(rich, ['--color', 'never', 'plan', '--color', 'auto', 'add'])
+      await runCli(rich, ['select 1'])
+      await runCli(rich, [])
+      await runCli(rich, ['hello'])
+
+      const entries = await readUsage(usagePath({ XDG_STATE_HOME: state }))
+
+      expect(entries.slice(1).map(entry => entry.command)).toEqual(['plan add', 'query', 'query', 'hello'])
     }
     finally {
-      for (const name of ['XDG_STATE_HOME', 'NODE_ENV']) {
+      for (const name of ['XDG_STATE_HOME', 'NODE_ENV', 'NO_COLOR', 'FORCE_COLOR']) {
         if (before[name] === undefined)
           delete process.env[name]
         else

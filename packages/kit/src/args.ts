@@ -1,5 +1,6 @@
 import type { ParseArgsOptionDescriptor } from 'node:util'
 import type { ExitRow } from './help'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
 import { upTo } from './format'
@@ -94,6 +95,14 @@ export const completion = { active: false }
 // The bin a single command's help is headed with, `<name> <version>`, set by runMain while it runs; a runCli command's help has none, its CLI's carrying the version.
 export const heading: { bin: { name: string, version: () => string } | undefined } = { bin: undefined }
 
+export interface ParseContext {
+  options?: Options | undefined
+  json?: boolean | undefined
+}
+
+// Tracks the options and parsed `--json` flag of the active command so `runCli`/`runMain` can tell whether an error should print as JSON.
+export const parseContext = new AsyncLocalStorage<ParseContext>()
+
 // The positionals typed by their names: `<key>` or `KEY` a string, `[file]` an optional one, a name ending in `...` the rest.
 type Slots<Names extends readonly string[]> = Names extends readonly [infer First extends string, ...infer Others extends readonly string[]]
   ? First extends `${string}...` | `${string}...]` ? string[] : First extends `[${string}` ? [string?, ...Slots<Others>] : [string, ...Slots<Others>]
@@ -179,6 +188,12 @@ export function parse<const T extends Options, const Names extends readonly stri
     return arg === '--json' && !('json' in options) ? [] : [arg]
   }
   const normalized = helpJson ? own.flatMap(stripHelpJson) : own
+  const ctx = parseContext.getStore()
+
+  if (ctx !== undefined) {
+    ctx.options = all
+    ctx.json = undefined
+  }
 
   let parsed
 
@@ -191,7 +206,10 @@ export function parse<const T extends Options, const Names extends readonly stri
     throw new UsageError(message, nearestOption(message, all, settings.allowNegative === true))
   }
 
-  const values = parsed.values as { help?: boolean, color?: unknown, plain?: unknown }
+  const values = parsed.values as { help?: boolean, color?: unknown, plain?: unknown, json?: unknown }
+
+  if (ctx !== undefined)
+    ctx.json = values.json === true
 
   applyOutput('color' in output ? values.color as string | undefined : undefined, 'plain' in output ? values.plain as boolean | undefined : undefined)
 

@@ -3,10 +3,15 @@ import type { Host, Result } from './check-tools'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
-import { configuredForge, readUserConfig } from '@kaynooo/cli-kit'
+import { configuredForge, readUserConfig, xdgFolder } from '@kaynooo/cli-kit'
 import { firstLine, ownBin, readJsonText } from './check-tools'
 
-// The forge config.json names, which ft's tea login must reach; undefined lets any login do.
+const QUOTES = /^["']|["']$/g
+const YAML_TAG = /^!!\w+\s+/
+const LOGIN_LINE = /^\s*(-\s+)?([a-z_]+):(.*)$/
+const HOST_HEADER = /^(\s*)([a-z0-9.-]+):$/i
+const KV_LINE = /^\s*([a-z_]+):(.*)$/i
+
 function forgeOf(home: string): Forge | undefined {
   return configuredForge({ home, xdg: process.env.XDG_CONFIG_HOME })
 }
@@ -19,59 +24,166 @@ function extraForgeHosts(home: string): string[] {
   return Array.isArray(raw) ? raw.filter((each): each is string => typeof each === 'string') : []
 }
 
-const TEA_URL = /^\s*url:\s*["']?([^\s"']+)/m
-const TEA_TOKEN = /^\s*token:\s*["']?([^\s"']+)/m
-
-// gt standing in for tea: it answers with its own login, else with the token ft passes it from tea's config.
-async function checkGt(host: Host): Promise<Result> {
-  const own = await host.run(['gt', 'api', 'version'])
-  const ownServed = own.code === 0 ? readJsonText<{ version?: string }>(own.stdout)?.version : undefined
-
-  if (ownServed !== undefined)
-    return { check: 'tea', ok: true, detail: `tea is not installed; gt reaches Forgejo ${ownServed} with its own login` }
-
-  const path = join(host.home, '.config', 'tea', 'config.yml')
-  const config = existsSync(path) ? readFileSync(path, 'utf8') : ''
-  const url = TEA_URL.exec(config)?.[1]
-  const token = TEA_TOKEN.exec(config)?.[1]
-
-  if (url === undefined || token === undefined)
-    return { check: 'tea', ok: false, detail: `tea is not installed and gt has no login: ${firstLine(own.stderr || own.stdout)}`, fix: `gt auth login --host ${forgeOf(host.home)?.url ?? 'https://<forge>'}` }
-
-  const injected = await host.run(['gt', 'api', 'version'], { GITEA_TOKEN: token, GITEA_CLI_HOST: url })
-  const served = injected.code === 0 ? readJsonText<{ version?: string }>(injected.stdout)?.version : undefined
-
-  if (served === undefined)
-    return { check: 'tea', ok: false, detail: `gt did not reach ${new URL(url).host} with tea's token: ${firstLine(injected.stderr || injected.stdout)}`, fix: `gt auth login --host ${url}` }
-
-  return { check: 'tea', ok: true, detail: `tea is not installed; gt reaches ${new URL(url).host} with tea's token, Forgejo ${served}` }
+function readTextFile(path: string): string {
+  try {
+    return existsSync(path) ? readFileSync(path, 'utf8') : ''
+  }
+  catch {
+    return ''
+  }
 }
 
-// tea installed, logged in to the forge and reaching it, since ft goes through it.
-export async function checkTea(host: Host): Promise<Result> {
-  if (host.which('tea') === null && host.which('gt') !== null)
-    return checkGt(host)
+function teaHosts(config: string): string[] {
+  const hosts: string[] = []
+  let current: Record<string, string> | undefined
 
-  if (host.which('tea') === null)
-    return { check: 'tea', ok: false, detail: 'not installed, and ft goes through it', fix: 'install tea from https://gitea.com/gitea/tea/releases, or gt (gitea-cli)' }
+  const finish = () => {
+    if (current?.url !== undefined && current.token !== undefined && current.token !== '' && URL.canParse(current.url))
+      hosts.push(new URL(current.url).host.toLowerCase())
+  }
 
-  const logins = await host.run(['tea', 'login', 'list', '-o', 'json'])
-  const parsed = logins.code === 0 ? readJsonText<{ name: string, url: string }[]>(logins.stdout) : undefined
+  for (const line of config.split('\n')) {
+    const entry = LOGIN_LINE.exec(line)
+
+    if (entry === null)
+      continue
+
+    if (entry[1] !== undefined) {
+      finish()
+      current = {}
+    }
+
+    if (current !== undefined)
+      current[entry[2]!] = (entry[3] ?? '').trim().replace(QUOTES, '')
+  }
+
+  finish()
+
+  return [...new Set(hosts)]
+}
+
+function yamlTokenHosts(config: string, underHostsKey: boolean, tokenKeys: readonly string[]): string[] {
+  const hosts: string[] = []
+  let inHosts = !underHostsKey
+  let hostsIndent = -1
+  let currentHost: string | undefined
+  let hostIndent = -1
+  let hasToken = false
+
+  const finish = () => {
+    if (currentHost !== undefined && hasToken)
+      hosts.push(currentHost)
+  }
+
+  for (const raw of config.split('\n')) {
+    const trimmed = raw.trim()
+
+    if (trimmed === '' || trimmed.startsWith('#'))
+      continue
+
+    const indent = raw.length - raw.trimStart().length
+
+    if (underHostsKey && trimmed === 'hosts:') {
+      finish()
+      inHosts = true
+      hostsIndent = indent
+      currentHost = undefined
+      hasToken = false
+
+      continue
+    }
+
+    if (!inHosts)
+      continue
+
+    if (underHostsKey && indent <= hostsIndent) {
+      finish()
+      inHosts = false
+      currentHost = undefined
+      hasToken = false
+
+      continue
+    }
+
+    const header = HOST_HEADER.exec(raw)
+
+    if (header !== null && (currentHost === undefined || indent <= hostIndent)) {
+      finish()
+      currentHost = (header[2] ?? '').toLowerCase()
+      hostIndent = indent
+      hasToken = false
+
+      continue
+    }
+
+    if (currentHost !== undefined && indent > hostIndent) {
+      const kv = KV_LINE.exec(raw)
+
+      if (kv !== null && tokenKeys.includes(kv[1]!.toLowerCase())) {
+        const value = (kv[2] ?? '').trim().replace(YAML_TAG, '').replace(QUOTES, '')
+
+        if (value !== '')
+          hasToken = true
+      }
+    }
+  }
+
+  finish()
+
+  return [...new Set(hosts)]
+}
+
+// Inspects ft's forge auth/config health without requiring tea or gt binaries (ft talks over direct HTTP).
+export function checkForge(host: Host, env: Record<string, string | undefined> = process.env): Result {
+  const configDir = xdgFolder(env.XDG_CONFIG_HOME, join(host.home, '.config'))
+  const forgejoHosts = teaHosts(readTextFile(join(configDir, 'tea', 'config.yml')))
+  const githubHosts = yamlTokenHosts(readTextFile(join(configDir, 'gh', 'hosts.yml')), false, ['oauth_token', 'token'])
+  const gitlabHosts = yamlTokenHosts(readTextFile(join(configDir, 'glab-cli', 'config.yml')), true, ['token'])
+
+  const hasForgejoEnv = [env.FORGE_TOKEN, env.FORGEJO_TOKEN, env.GITEA_TOKEN].some(value => value !== undefined && value !== '')
+  const hasGithubEnv = [env.GITHUB_TOKEN, env.GH_TOKEN].some(value => value !== undefined && value !== '')
+  const hasGitlabEnv = [env.GITLAB_TOKEN, env.GL_TOKEN].some(value => value !== undefined && value !== '')
+
   const forge = forgeOf(host.home)
-  const hosts = new Set([...(forge === undefined ? [] : [forge.host]), ...extraForgeHosts(host.home)])
-  const login = parsed?.find(each => URL.canParse(each.url) && (hosts.size === 0 || hosts.has(new URL(each.url).host)))
+  const expectedHosts = new Set([...(forge === undefined ? [] : [forge.host.toLowerCase()]), ...extraForgeHosts(host.home).map(each => each.toLowerCase())])
 
-  if (login === undefined)
-    return { check: 'tea', ok: false, detail: forge === undefined ? 'no tea login' : `no login to ${forge.host}`, fix: `tea login add --url ${forge?.url ?? 'https://<forge>'} --oauth` }
+  if (forge !== undefined) {
+    const matched = forgejoHosts.find(each => expectedHosts.has(each))
 
-  const version = await host.run(['tea', 'api', '--login', login.name, 'version'])
-  const served = version.code === 0 ? readJsonText<{ version?: string }>(version.stdout)?.version : undefined
-  const reached = new URL(login.url).host
+    if (matched !== undefined)
+      return { check: 'forge', ok: true, detail: `token configured for ${matched} (direct HTTP)` }
 
-  if (served === undefined)
-    return { check: 'tea', ok: false, detail: `${reached} did not answer: ${firstLine(version.stderr || version.stdout)}`, fix: `tea login edit ${login.name} --token <token>, or check the network` }
+    if (hasForgejoEnv)
+      return { check: 'forge', ok: true, detail: `token set via environment for ${forge.host} (direct HTTP)` }
 
-  return { check: 'tea', ok: true, detail: `logged in to ${reached} as ${login.name}, Forgejo ${served}` }
+    return {
+      check: 'forge',
+      ok: true,
+      warn: true,
+      detail: `no token found for ${forge.host} (set FORGEJO_TOKEN/GITEA_TOKEN or add a login in ~/.config/tea/config.yml)`,
+    }
+  }
+
+  const configured: string[] = []
+
+  if (forgejoHosts.length > 0 || hasForgejoEnv)
+    configured.push(forgejoHosts.length > 0 ? `forgejo (${forgejoHosts.join(', ')})` : 'forgejo (env)')
+
+  if (githubHosts.length > 0 || hasGithubEnv)
+    configured.push(githubHosts.length > 0 ? `github (${githubHosts.join(', ')})` : 'github (env)')
+
+  if (gitlabHosts.length > 0 || hasGitlabEnv)
+    configured.push(gitlabHosts.length > 0 ? `gitlab (${gitlabHosts.join(', ')})` : 'gitlab (env)')
+
+  if (configured.length === 0) {
+    return {
+      check: 'forge',
+      ok: true,
+      detail: 'no forge token configured (public repos work; set FORGEJO_TOKEN/GITHUB_TOKEN/GITLAB_TOKEN or configure tea/gh/glab for private repos)',
+    }
+  }
+
+  return { check: 'forge', ok: true, detail: `direct HTTP auth: ${configured.join(', ')}` }
 }
 
 const DL = '@kaynooo/cli-dl'

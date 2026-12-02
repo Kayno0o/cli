@@ -9,6 +9,7 @@ import { addAges, lookUp, marksIn, originRepo, refKey } from './todo'
 const USAGE = `src todo-scan [options] [path...]: lists the TODO, FIXME, HACK, XXX and owner/repo#N comments under the paths (here by default), each as <file>:<line>: <comment>, honouring .gitignore
 
 --older <duration> keeps the comments whose line last changed longer ago than that (\`30d\`, \`12w\`, \`6m\`, dated by git blame) and shows each one's age.
+--blame dates each comment with git blame and includes its age without filtering.
 --stale keeps the comments naming a closed issue, looked up with \`ft\`, or \`gh\` for a GitHub repository, and exits 1 when it finds one.`
 const EXITS: ExitRow[] = [[0, 'it listed the comments or found no stale one'], [1, '--stale finds one'], [2, 'a usage error or when --stale could not look a repository up (ft and gh both failed)']]
 
@@ -18,8 +19,9 @@ const DAY_MS = 86_400_000
 const OPTIONS = {
   stale: { type: 'boolean', description: 'only the comments naming a closed issue, looked up with ft or gh' },
   older: { type: 'string', description: 'only the comments whose line last changed longer ago than this duration, from git blame' },
+  blame: { type: 'boolean', description: 'date each comment with git blame and include its age' },
   ...limitOptions(LIST_LIMIT),
-  json: jsonOption('[{path, line, kind, text, refs: [{repo, number, state?}], age?}], age being the days since the line last changed, given with --older or --json when git can date it'),
+  json: jsonOption('[{path, line, kind, text, refs: [{repo, number, state?}], age?}], age being the days since the line last changed, given with --older or --blame when git can date it'),
 } as const
 
 function printLines(lines: string[], footer: string | undefined): void {
@@ -44,13 +46,14 @@ export async function todoScan(args: string[]): Promise<number> {
   }
 
   const older = values.older === undefined ? undefined : duration(values.older, 'older', 0, 'm') / DAY_MS
+  const wantsAge = older !== undefined || values.blame === true
   let marks = found
 
-  if (older !== undefined || values.json === true)
+  if (wantsAge)
     await addAges(found, cwd)
 
-  // The age shown after a comment, only when --older asked for it.
-  const ageNote = (mark: Mark) => older === undefined || mark.age === undefined ? '' : ` [${mark.age}d]`
+  // The age shown after a comment, only when --older or --blame asked for it.
+  const ageNote = (mark: Mark) => !wantsAge || mark.age === undefined ? '' : ` [${mark.age}d]`
 
   if (older !== undefined)
     marks = found.filter(mark => mark.age !== undefined && mark.age >= older)

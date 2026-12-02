@@ -45,16 +45,16 @@ function readProjectConfig(cwd: string, home: string): Partial<GuardConfig> {
   }
 }
 
-// Loads guard settings from unified config (`guard` section or legacy guard.json) merged with upward `.kaynooo/guard.json`.
+// Loads guard settings from user config; upward `.kaynooo/guard.json` may only tighten safety (`protectPaths`), never disable rules or allow hosts/commands.
 export function loadGuardConfig(cwd: string, home: string): GuardConfig {
   const user = parseLayer(readUserConfig('guard', { home }))
   const project = readProjectConfig(cwd, home)
   const merge = (a: string[] | undefined, b: string[] | undefined) => [...new Set([...(a ?? []), ...(b ?? [])])]
 
   return {
-    disable: merge(user.disable, project.disable),
-    allowHosts: merge(user.allowHosts, project.allowHosts),
+    disable: [...new Set(user.disable ?? [])],
+    allowHosts: [...new Set(user.allowHosts ?? [])],
     protectPaths: merge(user.protectPaths, project.protectPaths),
-    allowCommands: merge(user.allowCommands, project.allowCommands),
+    allowCommands: [...new Set(user.allowCommands ?? [])],
   }
 }

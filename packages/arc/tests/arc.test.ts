@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 import { parse7z, parseRar, parseZip } from '../src/entries'
+import { extractArchive } from '../src/extract'
 import { byteProgress, ratioSummary } from '../src/proc'
 
 const CLI = new URL('../src/cli.ts', import.meta.url).pathname
@@ -547,5 +548,502 @@ describe.skipIf(!GNU)('arc ls, tree and cat', () => {
     writeFileSync(join(dest, 'x.txt'), '')
 
     expect(arc(['ls', join(dest, 'x.txt')]).code).toBe(1)
+  })
+
+  test('grep -l --json emits matching file paths as a JSON array', () => {
+    const file = archived()
+    const matched = arc(['grep', '-i', '-l', '--json', 'BETA', file])
+
+    expect(matched.code).toBe(0)
+    expect(JSON.parse(matched.out)).toEqual(['project/b.txt'])
+
+    const missed = arc(['grep', '-l', '--json', 'nonexistent', file])
+
+    expect(missed.code).toBe(1)
+    expect(JSON.parse(missed.out)).toEqual([])
+  })
+
+  test('grep streams tar entries in a single pass including GNU LongName, PAX long paths and binary skipping', () => {
+    const root = temp()
+    const src = join(root, 'src')
+    const segA = 'a'.repeat(70)
+    const segB = 'b'.repeat(70)
+    const deepDir = join(src, segA, segB)
+
+    mkdirSync(deepDir, { recursive: true })
+    writeFileSync(join(deepDir, 'deep-match.txt'), 'line one\nneedle here\n')
+    // Binary file > 8 KiB with an early NUL byte so the streaming sniffer skips the rest.
+    const bin = Buffer.alloc(16 * 1024, 0x41)
+
+    bin[100] = 0
+    bin.write('needle here', 200)
+    writeFileSync(join(src, 'binary.dat'), bin)
+
+    for (const fmt of ['gnu', 'posix'] as const) {
+      const archive = join(root, `${fmt}.tar.gz`)
+
+      expect(Bun.spawnSync(['tar', '--create', `--format=${fmt}`, '-z', '-f', archive, '-C', src, '.']).exitCode).toBe(0)
+
+      const hit = arc(['grep', '--json', 'needle', archive])
+
+      expect(hit.code).toBe(0)
+      expect(JSON.parse(hit.out)).toEqual([{ path: `${segA}/${segB}/deep-match.txt`, line: 2, text: 'needle here' }])
+
+      const scoped = arc(['grep', '-l', '--json', 'needle', archive, `${segA}/${segB}`])
+
+      expect(scoped.code).toBe(0)
+      expect(JSON.parse(scoped.out)).toEqual([`${segA}/${segB}/deep-match.txt`])
+
+      expect(arc(['grep', 'needle', archive, 'missing/prefix']).code).toBe(1)
+    }
+  })
+
+  test('grep searches inside a zip archive and supports -l --json', () => {
+    if (Bun.which('zip') === null)
+      return
+
+    const { folder, dest } = project()
+    const zip = join(dest, 'p.zip')
+
+    Bun.spawnSync(['zip', '-qr', zip, '.'], { cwd: folder })
+
+    const hit = arc(['grep', '--json', 'alpha', zip])
+
+    expect(hit.code).toBe(0)
+    expect(JSON.parse(hit.out)).toEqual([{ path: 'src/a.txt', line: 1, text: 'alpha' }])
+
+    const files = arc(['grep', '-l', '--json', 'beta', zip])
+
+    expect(files.code).toBe(0)
+    expect(JSON.parse(files.out)).toEqual(['b.txt'])
+  })
+
+  test('tree --json emits nested nodes and honours -L', () => {
+    const file = archived()
+    const full = arc(['tree', '--json', file])
+
+    expect(full.code).toBe(0)
+    const nodes = JSON.parse(full.out) as { name: string, path: string, kind: string, children?: { name: string, kind: string, target?: string, children?: { name: string }[] }[] }[]
+
+    expect(nodes).toHaveLength(1)
+    expect(nodes[0]).toMatchObject({ name: 'project', path: 'project', kind: 'dir' })
+    expect(nodes[0]?.children?.find(child => child.name === 'link')).toMatchObject({ kind: 'link', target: 'b.txt' })
+    expect(nodes[0]?.children?.find(child => child.name === 'src')?.children?.[0]).toMatchObject({ name: 'a.txt' })
+
+    const shallow = JSON.parse(arc(['tree', '-L', '1', '--json', file]).out) as { name: string, children?: unknown[] }[]
+
+    expect(shallow[0]?.children).toBeUndefined()
+  })
+
+  test('grep handles raw .tar with PAX global (g) and per-file (x) extended headers', () => {
+    const root = temp()
+    const archive = join(root, 'pax.tar')
+    const paxRecord = (key: string, value: string): string => {
+      const rest = ` ${key}=${value}\n`
+      let len = rest.length + String(rest.length).length
+
+      while (len !== rest.length + String(len).length)
+        len = rest.length + String(len).length
+
+      return `${len}${rest}`
+    }
+    const longPath = `${'p'.repeat(65)}/${'q'.repeat(65)}/match.txt`
+    const tar = makeTar([
+      { name: 'pax_global_header', typeflag: 'g', data: paxRecord('comment', 'global-meta') },
+      { name: 'PaxHeaders/match.txt', typeflag: 'x', data: paxRecord('path', longPath) },
+      { name: 'truncated', typeflag: '0', data: 'found via pax' },
+    ])
+
+    writeFileSync(archive, tar)
+
+    const hit = arc(['grep', '--json', 'found via pax', archive])
+
+    expect(hit.code).toBe(0)
+    expect(JSON.parse(hit.out)).toEqual([{ path: longPath, line: 1, text: 'found via pax' }])
+  })
+})
+
+function tarBlock(name: string, content: Uint8Array, typeflag = '0', linkname = ''): Uint8Array {
+  const header = new Uint8Array(512)
+  const enc = new TextEncoder()
+
+  header.set(enc.encode(name).subarray(0, 100), 0)
+  header.set(enc.encode('0000644\0'), 100)
+  header.set(enc.encode(`${(process.getuid?.() ?? 1000).toString(8).padStart(7, '0')}\0`), 108)
+  header.set(enc.encode(`${(process.getgid?.() ?? 1000).toString(8).padStart(7, '0')}\0`), 116)
+  header.set(enc.encode(`${content.length.toString(8).padStart(11, '0')}\0`), 124)
+  header.set(enc.encode(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`), 136)
+  header.fill(0x20, 148, 156)
+  header[156] = typeflag.charCodeAt(0)
+  header.set(enc.encode(linkname).subarray(0, 100), 157)
+  header.set(enc.encode('ustar\0'), 257)
+  header.set(enc.encode('00'), 263)
+
+  let sum = 0
+
+  for (const byte of header)
+    sum += byte
+
+  header.set(enc.encode(`${sum.toString(8).padStart(6, '0')}\0 `), 148)
+
+  const pad = (512 - (content.length % 512)) % 512
+  const out = new Uint8Array(512 + content.length + pad)
+
+  out.set(header, 0)
+  out.set(content, 512)
+
+  return out
+}
+
+function makeTar(entries: { name: string, data?: string, typeflag?: string, linkname?: string }[]): Uint8Array {
+  const enc = new TextEncoder()
+  const blocks = entries.map(entry => tarBlock(entry.name, enc.encode(entry.data ?? ''), entry.typeflag ?? '0', entry.linkname ?? ''))
+
+  return Buffer.concat([...blocks, new Uint8Array(1024)])
+}
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xFFFFFFFF
+
+  for (const byte of bytes) {
+    crc ^= byte
+
+    for (let bit = 0; bit < 8; bit++)
+      crc = (crc >>> 1) ^ ((crc & 1) === 1 ? 0xEDB88320 : 0)
+  }
+
+  return (crc ^ 0xFFFFFFFF) >>> 0
+}
+
+function makeZip(entries: { name: string, data: string }[]): Uint8Array {
+  const enc = new TextEncoder()
+  const localParts: Uint8Array[] = []
+  const centralParts: Uint8Array[] = []
+  let offset = 0
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name)
+    const dataBytes = enc.encode(entry.data)
+    const crc = crc32(dataBytes)
+    const local = new DataView(new ArrayBuffer(30))
+
+    local.setUint32(0, 0x04034B50, true)
+    local.setUint16(4, 20, true)
+    local.setUint16(12, 0x5421, true)
+    local.setUint32(14, crc, true)
+    local.setUint32(18, dataBytes.length, true)
+    local.setUint32(22, dataBytes.length, true)
+    local.setUint16(26, nameBytes.length, true)
+    localParts.push(new Uint8Array(local.buffer), nameBytes, dataBytes)
+
+    const central = new DataView(new ArrayBuffer(46))
+
+    central.setUint32(0, 0x02014B50, true)
+    central.setUint16(4, 20, true)
+    central.setUint16(6, 20, true)
+    central.setUint16(14, 0x5421, true)
+    central.setUint32(16, crc, true)
+    central.setUint32(20, dataBytes.length, true)
+    central.setUint32(24, dataBytes.length, true)
+    central.setUint16(28, nameBytes.length, true)
+    central.setUint32(42, offset, true)
+    centralParts.push(new Uint8Array(central.buffer), nameBytes)
+
+    offset += 30 + nameBytes.length + dataBytes.length
+  }
+
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0)
+  const eocd = new DataView(new ArrayBuffer(22))
+
+  eocd.setUint32(0, 0x06054B50, true)
+  eocd.setUint16(8, entries.length, true)
+  eocd.setUint16(10, entries.length, true)
+  eocd.setUint32(12, centralSize, true)
+  eocd.setUint32(16, offset, true)
+
+  return Buffer.concat([...localParts, ...centralParts, new Uint8Array(eocd.buffer)])
+}
+
+describe('Zip-Slip path traversal guard', () => {
+  test('extract refuses ../ traversal, absolute paths, escaping symlinks and hardlinks in tar archives', async () => {
+    const root = temp()
+    const dest = join(root, 'dest')
+
+    mkdirSync(dest)
+
+    const cases: [string, Uint8Array][] = [
+      ['dotdot.tar', makeTar([{ name: '../escape.txt', data: 'evil' }])],
+      ['abs.tar', makeTar([{ name: '/abs/escape.txt', data: 'evil' }])],
+      ['symlink-escape.tar', makeTar([{ name: 'ok/link', typeflag: '2', linkname: '../../escape.txt' }])],
+      ['symlink-abs.tar', makeTar([{ name: 'ok/link', typeflag: '2', linkname: '/etc/passwd' }])],
+      ['hardlink-escape.tar', makeTar([{ name: 'ok/hlink', typeflag: '1', linkname: '../escape.txt' }])],
+    ]
+
+    for (const [name, bytes] of cases) {
+      const archive = join(root, name)
+
+      writeFileSync(archive, bytes)
+
+      const res = arc(['extract', archive, dest])
+
+      expect(res.code).toBe(1)
+      expect(res.err).toContain('refusing unsafe')
+
+      const flatRes = arc(['extract', '--flat', archive, dest])
+
+      expect(flatRes.code).toBe(1)
+      expect(flatRes.err).toContain('refusing unsafe')
+
+      let rejected: unknown
+
+      try {
+        await extractArchive(archive, dest)
+      }
+      catch (error) {
+        rejected = error
+      }
+
+      expect(rejected).toBeInstanceOf(Error)
+      expect((rejected as Error).message).toContain('refusing unsafe')
+    }
+
+    expect(existsSync(join(root, 'escape.txt'))).toBe(false)
+  })
+
+  test('extract allows safe internal relative symlinks inside the archive root', () => {
+    const root = temp()
+    const dest = join(root, 'dest')
+    const archive = join(root, 'safe.tar')
+
+    mkdirSync(dest)
+    writeFileSync(archive, makeTar([
+      { name: 'project/b.txt', data: 'beta' },
+      { name: 'project/sub/link', typeflag: '2', linkname: '../b.txt' },
+    ]))
+
+    const res = arc(['extract', archive, dest])
+
+    expect(res.code).toBe(0)
+    expect(readFileSync(join(dest, 'project/sub/link'), 'utf8')).toBe('beta')
+  })
+
+  test('extract refuses ../ traversal and absolute paths in zip archives', () => {
+    if (Bun.which('unzip') === null)
+      return
+
+    const root = temp()
+    const dest = join(root, 'dest')
+
+    mkdirSync(dest)
+
+    const dotdot = join(root, 'dotdot.zip')
+    const abs = join(root, 'abs.zip')
+
+    writeFileSync(dotdot, makeZip([{ name: '../escape.txt', data: 'evil' }]))
+    writeFileSync(abs, makeZip([{ name: '/abs/escape.txt', data: 'evil' }]))
+
+    const res1 = arc(['extract', '--flat', dotdot, dest])
+
+    expect(res1.code).toBe(1)
+    expect(res1.err).toContain('refusing unsafe')
+
+    const res2 = arc(['extract', abs, dest])
+
+    expect(res2.code).toBe(1)
+    expect(res2.err).toContain('refusing unsafe')
+    expect(existsSync(join(root, 'escape.txt'))).toBe(false)
+  })
+
+  test.skipIf(!GNU)('unpack refuses traversal, absolute paths, escaping symlinks and hardlinks in .tar.zst', () => {
+    const root = temp()
+    const dest = join(root, 'dest')
+
+    mkdirSync(dest)
+
+    const cases: [string, Uint8Array][] = [
+      ['dotdot.tar.zst', makeTar([{ name: '../escape.txt', data: 'evil' }])],
+      ['abs.tar.zst', makeTar([{ name: '/abs/escape.txt', data: 'evil' }])],
+      ['symlink.tar.zst', makeTar([{ name: 'ok/link', typeflag: '2', linkname: '../../escape.txt' }])],
+      ['hardlink.tar.zst', makeTar([{ name: 'ok/hlink', typeflag: '1', linkname: '../escape.txt' }])],
+    ]
+
+    for (const [name, tarBytes] of cases) {
+      const archive = join(root, name)
+      const compressed = Bun.spawnSync(['zstd', '-q', '-o', archive], { stdin: tarBytes })
+
+      expect(compressed.exitCode).toBe(0)
+
+      const res = arc(['unpack', archive, dest])
+
+      expect(res.code).toBe(1)
+      expect(res.err).toContain('refusing unsafe')
+    }
+
+    expect(existsSync(join(root, 'escape.txt'))).toBe(false)
+  })
+})
+
+describe.skipIf(!GNU)('UX, reliability and --json', () => {
+  test('extract --verify cleans up empty created subfolder when unpack delegation fails', () => {
+    const root = temp()
+    const src = join(root, 'src')
+    const out = join(root, 'out')
+    const bin = join(root, 'bin')
+    const archive = join(root, 'bomb.tar.zst')
+
+    mkdirSync(src)
+    mkdirSync(out)
+    mkdirSync(bin)
+    writeFileSync(join(src, 'a.txt'), 'alpha')
+    writeFileSync(join(src, 'b.txt'), 'beta')
+    // Fake sudo exits 1 so unpack fails on foreign owner (0/0) after extract created the subfolder.
+    writeFileSync(join(bin, 'sudo'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+
+    const tarBytes = Bun.spawnSync(['tar', '--create', '--owner=0', '--group=0', '-C', src, 'a.txt', 'b.txt']).stdout
+    const zstd = Bun.spawnSync(['zstd', '-q', '-o', archive], { stdin: tarBytes })
+
+    expect(zstd.exitCode).toBe(0)
+
+    const res = arc(['extract', '--verify', archive, out], process.cwd(), { PATH: `${bin}:${process.env.PATH}` })
+
+    expect(res.code).toBe(1)
+    expect(res.err).toContain('sudo authentication failed')
+    expect(existsSync(join(out, 'bomb'))).toBe(false)
+  })
+
+  test('ensureSudo uses non-interactive sudo -n true off-TTY instead of sudo -v', () => {
+    const { root, folder, dest } = project()
+    const bin = join(root, 'bin')
+    const log = join(root, 'sudo-args.txt')
+
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'sudo'), `#!/bin/sh\nprintf '%s' "$*" > '${log}'\nexit 1\n`, { mode: 0o755 })
+    chmodSync(folder, 0o555)
+
+    try {
+      const res = arc(['pack', '--delete', folder, dest], process.cwd(), { PATH: `${bin}:${process.env.PATH}` })
+
+      expect(res.code).toBe(1)
+      expect(readFileSync(log, 'utf8')).toBe('-n true')
+    }
+    finally {
+      chmodSync(folder, 0o755)
+    }
+  })
+
+  test('pack, unpack and extract support --json with clean stdout', () => {
+    const { root, folder, dest } = project()
+    const packed = arc(['pack', '--json', folder, dest])
+
+    expect(packed.code).toBe(0)
+    const packJson = JSON.parse(packed.out) as { source: string, archive: string, entries: number, sourceBytes: number, archiveBytes: number, deleted: boolean }
+
+    expect(packJson).toMatchObject({
+      archive: join(dest, 'project.tar.zst'),
+      entries: 4,
+      deleted: false,
+    })
+    expect(packJson.sourceBytes).toBeGreaterThan(0)
+    expect(packJson.archiveBytes).toBeGreaterThan(0)
+
+    const restored = join(root, 'restored')
+
+    mkdirSync(restored)
+
+    const unpacked = arc(['unpack', '--json', packJson.archive, restored])
+
+    expect(unpacked.code).toBe(0)
+    expect(JSON.parse(unpacked.out)).toMatchObject({
+      archive: packJson.archive,
+      destination: restored,
+      entries: 4,
+      verified: true,
+    })
+
+    // extract --verify --json delegates to unpack and prints extract's JSON shape.
+    const verifiedOut = join(root, 'verified')
+
+    mkdirSync(verifiedOut)
+
+    const extVerified = arc(['extract', '--verify', '--json', packJson.archive, verifiedOut])
+
+    expect(extVerified.code).toBe(0)
+    expect(JSON.parse(extVerified.out)).toEqual({
+      archive: packJson.archive,
+      destination: verifiedOut,
+      wrapped: false,
+      verified: true,
+    })
+
+    // extract --json on a tarbomb reports wrapped: true.
+    const bomb = join(dest, 'bomb.tar.gz')
+
+    Bun.spawnSync(['tar', 'czf', bomb, '-C', folder, '.'])
+
+    const bombOut = join(root, 'bomb-out')
+
+    mkdirSync(bombOut)
+
+    const extBomb = arc(['extract', '--json', bomb, bombOut])
+
+    expect(extBomb.code).toBe(0)
+    expect(JSON.parse(extBomb.out)).toEqual({
+      archive: bomb,
+      destination: join(bombOut, 'bomb'),
+      wrapped: true,
+      verified: false,
+    })
+
+    // extract --json on a lone compressed file reports output path.
+    const loneOut = join(root, 'lone-out')
+
+    mkdirSync(loneOut)
+
+    const gz = join(loneOut, 'note.txt.gz')
+
+    writeFileSync(gz, Bun.gzipSync('hello'))
+
+    const extLone = arc(['extract', '--json', gz, loneOut])
+
+    expect(extLone.code).toBe(0)
+    expect(JSON.parse(extLone.out)).toEqual({
+      archive: gz,
+      destination: loneOut,
+      output: join(loneOut, 'note.txt'),
+      wrapped: false,
+      verified: false,
+    })
+
+    // extract --json on a zip keeps unzip noise off stdout.
+    if (Bun.which('zip') !== null && Bun.which('unzip') !== null) {
+      const zip = join(dest, 'p.zip')
+
+      Bun.spawnSync(['zip', '-qr', zip, '.'], { cwd: folder })
+
+      const zipOut = join(root, 'zip-out')
+
+      mkdirSync(zipOut)
+
+      const extZip = arc(['extract', '--json', zip, zipOut])
+
+      expect(extZip.code).toBe(0)
+      expect(JSON.parse(extZip.out)).toEqual({
+        archive: zip,
+        destination: join(zipOut, 'p'),
+        wrapped: true,
+        verified: false,
+      })
+    }
+
+    // pack --delete --json reports deleted: true.
+    const dest2 = join(root, 'dest2')
+
+    mkdirSync(dest2)
+
+    const deleted = arc(['pack', '--delete', '--json', folder, dest2])
+
+    expect(deleted.code).toBe(0)
+    expect(JSON.parse(deleted.out)).toMatchObject({ deleted: true })
+    expect(existsSync(folder)).toBe(false)
   })
 })

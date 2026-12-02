@@ -1,18 +1,20 @@
-import type { Placement } from './compose'
+import type { Placement } from '@kaynooo/cli-kit/compose'
 import type { Outcome, StepSettings } from './run'
-import type { Step } from './steps'
+import type { CheckConfig, Step } from './steps'
 import { existsSync, statSync } from 'node:fs'
 import { rename, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import process from 'node:process'
 import { duration, exitCodeOf, fail, holdSignals, paint, printJson, table } from '@kaynooo/cli-kit'
+import { place, placeSettings, programOf, shellIn, Stack } from '@kaynooo/cli-kit/compose'
+import { shellQuote } from '@kaynooo/cli-kit/shell'
 import { changedFiles, dirtyFiles } from './changes'
-import { place, placeSettings, programOf, shellIn, Stack } from './compose'
 import { declarePhony } from './makefile'
+import { JUSTFILES, MAKEFILES } from './manifests'
 import { changedPaths } from './narrow'
 import { pick } from './options'
 import { logDirectory, outcomeJson, printOutcome, refusedStep, runStep } from './run'
-import { candidates, CS_FIXER_CONFIGS, firstFile, MAKEFILES, read } from './steps'
+import { candidates, CS_FIXER_CONFIGS, discoverableSubdirs, firstFile, loadCheckConfig, read, resolveTargetDirs } from './steps'
 
 export interface FixValues { list?: boolean | undefined, only?: string | undefined, timeout?: string | undefined, in?: string | undefined, host?: boolean | undefined, json?: boolean | undefined, changed?: boolean | undefined, base?: string | undefined }
 
@@ -23,9 +25,19 @@ export interface Fixer extends Step {
   write?: (dir: string) => Promise<string>
 }
 
+interface PlannedFixer extends Fixer {
+  dir: string
+  label: string
+}
+
+interface FixerProject {
+  name?: string
+  dir: string
+  fixers: Fixer[]
+}
+
 // Set for the fixers' commands, so a fix script calling `check --fix` again fails instead of recursing.
 const RUNNING = 'KAYNOOO_CLI_FIX'
-const JUSTFILES = ['justfile', 'Justfile', '.justfile']
 const RUFF_CONFIGS = ['ruff.toml', '.ruff.toml']
 const RUFF_SECTION = /^\[tool\.ruff/m
 const MAX_CHANGED = 30
@@ -37,16 +49,14 @@ const RS_EXTS = new Set(['.rs'])
 const JS_FIXER = /^(?:(?:bunx|npx|pnpm\s+exec|yarn)\s+)?(?:keslint|eslint|oxlint|prettier|biome)\b/
 const TRAILING_DOT = /\s+\.\/?$/
 
-const quotePath = (path: string) => `'${path.replaceAll('\'', '\'\\\'\'')}'`
-
-async function narrowFixers(found: Fixer[], cwd: string, base: string | undefined): Promise<Fixer[]> {
-  const paths = await changedPaths(cwd, base)
+async function narrowProjectFixers(found: PlannedFixer[], dir: string, base: string | undefined): Promise<PlannedFixer[]> {
+  const paths = await changedPaths(dir, base)
 
   if (paths === undefined)
     fail('--changed needs a git repository')
 
-  const result: Fixer[] = []
-  const pkgText = await read(cwd, 'package.json')
+  const result: PlannedFixer[] = []
+  const pkgText = await read(dir, 'package.json')
   const scripts = pkgText === undefined ? {} : (JSON.parse(pkgText) as { scripts?: Record<string, string> }).scripts ?? {}
 
   for (const fixer of found) {
@@ -54,7 +64,7 @@ async function narrowFixers(found: Fixer[], cwd: string, base: string | undefine
       const files = paths.filter(path => PY_EXTS.has(extname(path)))
 
       if (files.length > 0)
-        result.push({ ...fixer, command: `ruff check --fix ${files.map(quotePath).join(' ')} && ruff format ${files.map(quotePath).join(' ')}` })
+        result.push({ ...fixer, command: `ruff check --fix ${files.map(shellQuote).join(' ')} && ruff format ${files.map(shellQuote).join(' ')}` })
 
       continue
     }
@@ -63,7 +73,7 @@ async function narrowFixers(found: Fixer[], cwd: string, base: string | undefine
       const files = paths.filter(path => PHP_EXTS.has(extname(path)))
 
       if (files.length > 0)
-        result.push({ ...fixer, command: `vendor/bin/php-cs-fixer fix ${files.map(quotePath).join(' ')}` })
+        result.push({ ...fixer, command: `vendor/bin/php-cs-fixer fix ${files.map(shellQuote).join(' ')}` })
 
       continue
     }
@@ -97,7 +107,7 @@ async function narrowFixers(found: Fixer[], cwd: string, base: string | undefine
         if (files.length > 0) {
           const stripped = script.replace(TRAILING_DOT, '')
 
-          result.push({ ...fixer, command: TRAILING_DOT.test(script) ? `${stripped} ${files.map(quotePath).join(' ')}` : `${fixer.command} -- ${files.map(quotePath).join(' ')}` })
+          result.push({ ...fixer, command: TRAILING_DOT.test(script) ? `${stripped} ${files.map(shellQuote).join(' ')}` : `${fixer.command} -- ${files.map(shellQuote).join(' ')}` })
         }
 
         continue
@@ -105,6 +115,28 @@ async function narrowFixers(found: Fixer[], cwd: string, base: string | undefine
     }
 
     result.push(fixer)
+  }
+
+  return result
+}
+
+async function narrowFixers(found: PlannedFixer[], cliBase: string | undefined, rootBase: string | undefined): Promise<PlannedFixer[]> {
+  const byDir = new Map<string, PlannedFixer[]>()
+
+  for (const fixer of found) {
+    const group = byDir.get(fixer.dir) ?? []
+
+    group.push(fixer)
+    byDir.set(fixer.dir, group)
+  }
+
+  const result: PlannedFixer[] = []
+
+  for (const [dir, group] of byDir) {
+    const projectRc = await loadCheckConfig(dir)
+    const base = cliBase ?? projectRc?.base ?? rootBase
+
+    result.push(...await narrowProjectFixers(group, dir, base))
   }
 
   return result
@@ -182,8 +214,69 @@ export async function fixers(dir: string): Promise<Fixer[]> {
   const project = await projectFixers(dir)
   const csFixer = await firstFile(dir, CS_FIXER_CONFIGS)
   const php: Fixer[] = csFixer === undefined || project.some(fixer => fixer.source === 'composer.json') ? [] : [{ name: 'php-cs-fixer', command: 'vendor/bin/php-cs-fixer fix', source: csFixer }]
+  const discovered = [...project, ...php, ...await toolFixers(dir)]
+  const config = await loadCheckConfig(dir)
+  const overrides = config?.fixers
 
-  return [...project, ...php, ...await toolFixers(dir)]
+  if (overrides === undefined)
+    return discovered
+
+  const result: Fixer[] = []
+  const seen = new Set<string>()
+
+  for (const fixer of discovered) {
+    seen.add(fixer.name)
+
+    if (fixer.name in overrides) {
+      const custom = overrides[fixer.name]
+
+      if (typeof custom === 'string' && custom !== '')
+        result.push({ name: fixer.name, command: custom, source: '.checkrc.json' })
+    }
+    else {
+      result.push(fixer)
+    }
+  }
+
+  for (const [name, command] of Object.entries(overrides)) {
+    if (!seen.has(name) && typeof command === 'string' && command !== '')
+      result.push({ name, command, source: '.checkrc.json' })
+  }
+
+  return result
+}
+
+async function discoverFixerProjects(dir: string, targets?: string[]): Promise<FixerProject[]> {
+  if (targets !== undefined && targets.length > 0) {
+    const projects: FixerProject[] = []
+
+    for (const target of resolveTargetDirs(dir, targets)) {
+      const found = await fixers(target.dir)
+
+      if (found.length === 0)
+        fail(`nothing to fix in ${target.name ?? '.'}`)
+
+      projects.push({ ...target, fixers: found })
+    }
+
+    return projects
+  }
+
+  const own = await fixers(dir)
+
+  if (own.length > 0)
+    return [{ dir, fixers: own }]
+
+  const projects: FixerProject[] = []
+
+  for (const sub of discoverableSubdirs(dir)) {
+    const found = await fixers(join(dir, sub))
+
+    if (found.length > 0)
+      projects.push({ name: sub, dir: join(dir, sub), fixers: found })
+  }
+
+  return projects
 }
 
 // Only the project's scripts and php-cs-fixer go into a compose service: the formatters and the file writer are the host's.
@@ -230,55 +323,60 @@ function printChanged(changed: string[]): void {
 }
 
 // Runs the folder's fixers in order, one line each with what failed under a failing one, then lists the files they changed; returns 0 only when every fixer ran or was skipped for a missing binary.
-export async function runFixers(values: FixValues, cwd: string): Promise<number> {
-  const parsed = { values }
+export async function runFixers(values: FixValues, cwd: string, targets: string[] = [], rootConfig?: CheckConfig): Promise<number> {
   const settings = placeSettings(values)
 
   if (process.env[RUNNING] !== undefined)
     fail('a fixer called check --fix again, which would recurse: give its script another command')
 
-  const found = await fixers(cwd)
+  const projects = await discoverFixerProjects(cwd, targets)
+  const found: PlannedFixer[] = projects.flatMap(project => project.fixers.map(fixer => ({ ...fixer, dir: project.dir, label: project.name === undefined ? fixer.name : `${project.name}/${fixer.name}` })))
 
   if (found.length === 0)
     fail('nothing to fix here: no fix, lint:fix, fmt or format script (nor one running prettier --write, biome --write or eslint --fix), php-cs-fixer config, Makefile, Justfile, go.mod, Cargo.toml nor ruff config')
 
-  const pickedAll = pick(found, parsed.values.only, 'fixer')
-  const picked = parsed.values.changed === true ? await narrowFixers(pickedAll, cwd, parsed.values.base) : pickedAll
+  const singleConfig = projects.length === 1 && projects[0]!.dir !== cwd ? await loadCheckConfig(projects[0]!.dir) : undefined
+  const timeoutRaw = values.timeout ?? singleConfig?.timeout ?? rootConfig?.timeout
+  const timeoutMs = timeoutRaw === undefined ? undefined : duration(timeoutRaw, 'timeout', 0)
+
+  const pickedAll = pick(found, values.only, 'fixer')
+  const picked = values.changed === true ? await narrowFixers(pickedAll, values.base, rootConfig?.base) : pickedAll
 
   if (picked.length === 0) {
-    if (parsed.values.json === true)
-      printJson(parsed.values.list === true ? [] : { fixers: [], changed: [] })
+    if (values.json === true)
+      printJson(values.list === true ? [] : { fixers: [], changed: [] })
     else
       console.log('nothing changed to fix')
 
     return 0
   }
 
-  const placements = new Map<Fixer, Placement | undefined>()
+  const placements = new Map<PlannedFixer, Placement | undefined>()
 
   for (const fixer of picked)
-    placements.set(fixer, runsInService(fixer) ? await place(cwd, programOf(fixer.command), settings) : undefined)
+    placements.set(fixer, runsInService(fixer) ? await place(fixer.dir, programOf(fixer.command), settings) : undefined)
 
-  const json = parsed.values.json === true
+  const json = values.json === true
   const missing = (fixer: Fixer) => fixer.requires !== undefined && Bun.which(fixer.requires) === null
 
-  if (parsed.values.list === true) {
+  if (values.list === true) {
     if (json)
-      printJson(picked.map(fixer => ({ name: fixer.name, command: fixer.command, source: fixer.source, ...(placements.get(fixer) === undefined ? {} : { in: placements.get(fixer)?.service }), ...(missing(fixer) ? { needs: fixer.requires } : {}) })))
+      printJson(picked.map(fixer => ({ name: fixer.label, command: fixer.command, source: fixer.source, ...(placements.get(fixer) === undefined ? {} : { in: placements.get(fixer)?.service }), ...(missing(fixer) ? { needs: fixer.requires } : {}) })))
     else
-      console.log(table(picked.map(fixer => [fixer.name, fixer.command, missing(fixer) ? `${fixer.source}, needs ${fixer.requires}` : fixer.source, placements.get(fixer)?.service ?? 'host'])))
+      console.log(table(picked.map(fixer => [fixer.label, fixer.command, missing(fixer) ? `${fixer.source}, needs ${fixer.requires}` : fixer.source, placements.get(fixer)?.service ?? 'host'])))
 
     return 0
   }
 
-  const timeoutMs = parsed.values.timeout === undefined ? undefined : duration(parsed.values.timeout, 'timeout', 0)
   const directory = await logDirectory(cwd)
   const held = holdSignals()
   const runSettings: Omit<StepSettings, 'env'> = { ...(timeoutMs === undefined ? {} : { timeoutMs }), held }
   const stack = new Stack()
 
-  const width = Math.max(...picked.map(fixer => fixer.name.length))
-  const before = await dirtyFiles(cwd)
+  const width = Math.max(...picked.map(fixer => fixer.label.length))
+  const fallbackGitRoot = projects.length === 1 ? projects[0]!.dir : cwd
+  const gitRoot = (await dirtyFiles(cwd)) !== undefined ? cwd : fallbackGitRoot
+  const before = await dirtyFiles(gitRoot)
   const ran: (ReturnType<typeof outcomeJson> | { name: string, command: string, skipped: string })[] = []
   let failed = 0
   let timedOut = false
@@ -290,22 +388,23 @@ export async function runFixers(values: FixValues, cwd: string): Promise<number>
 
       if (missing(fixer)) {
         if (!json)
-          console.log(`${paint(process.stdout).yellow('skip ')} ${fixer.name.padEnd(width)}  ${fixer.requires} is not installed`)
+          console.log(`${paint(process.stdout).yellow('skip ')} ${fixer.label.padEnd(width)}  ${fixer.requires} is not installed`)
 
-        ran.push({ name: fixer.name, command: fixer.command, skipped: `${fixer.requires} is not installed` })
+        ran.push({ name: fixer.label, command: fixer.command, skipped: `${fixer.requires} is not installed` })
 
         continue
       }
 
-      const logFile = join(directory, `fix-${fixer.name.replaceAll(':', '-')}.log`)
+      const logFile = join(directory, `fix-${fixer.label.replaceAll(/[/:]/g, '-')}.log`)
       const placement = placements.get(fixer)
       const down = placement === undefined ? undefined : await stack.problem(placement)
-      const outcome = down === undefined ? await runFixer(fixer, placement, cwd, logFile, runSettings) : await refusedStep(down, logFile)
+      const outcome = down === undefined ? await runFixer(fixer, placement, fixer.dir, logFile, runSettings) : await refusedStep(down, logFile)
+      const entry = outcomeJson(fixer.label, fixer.command, logFile, outcome, placement?.service, fixer.dir)
 
       if (!json)
-        printOutcome(fixer.name, width, placement === undefined ? fixer.command : `${fixer.command} (in ${placement.service})`, logFile, outcome)
+        printOutcome(fixer.label, width, placement === undefined ? fixer.command : `${fixer.command} (in ${placement.service})`, logFile, outcome, fixer.dir, entry.failed)
 
-      ran.push(outcomeJson(fixer.name, fixer.command, logFile, outcome, placement?.service))
+      ran.push(entry)
 
       if (outcome.timedOut === true)
         timedOut = true
@@ -318,7 +417,7 @@ export async function runFixers(values: FixValues, cwd: string): Promise<number>
     held.release()
   }
 
-  const after = before && await dirtyFiles(cwd)
+  const after = before && await dirtyFiles(gitRoot)
 
   const changed = before !== undefined && after !== undefined ? changedFiles(before, after) : null
 

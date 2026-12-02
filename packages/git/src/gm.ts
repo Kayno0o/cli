@@ -3,10 +3,11 @@ import type { Hunk } from './conflicts'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import process from 'node:process'
-import { badUsage, fail, formatAge, isInteractive, jsonOption, marked, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
+import { badUsage, fail, formatAge, isInteractive, jsonOption, marked, paint, parse, pool, printJson, role, table } from '@kaynooo/cli-kit'
 import { pick } from '@kaynooo/cli-kit/picker'
 import { branchCandidates, load } from './branch'
 import { conflictHunks } from './conflicts'
+import { fileLine, parseNameStatus } from './diff-helpers'
 import { git } from './git'
 
 const USAGE = `g m [branch]: merges the branch into the current one with git merge --no-edit, saying what came in
@@ -27,7 +28,8 @@ const OPTIONS = {
 } as const
 
 const NOT_A_REPOSITORY = /not a git repository/i
-const RENAME = /^[RC]\d*$/
+const CONCURRENCY = 8
+const HEADS_PREFIX = /^refs\/heads\//
 const EDITOR_OFF = { ...process.env, GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' }
 
 interface Conflict {
@@ -68,10 +70,52 @@ async function merging(): Promise<boolean> {
   return succeeds(['rev-parse', '-q', '--verify', 'MERGE_HEAD'])
 }
 
-async function rebasing(): Promise<boolean> {
+async function rebaseDir(): Promise<string | undefined> {
   const dir = await gitDirPath()
 
-  return existsSync(join(dir, 'rebase-merge')) || existsSync(join(dir, 'rebase-apply'))
+  for (const name of ['rebase-merge', 'rebase-apply']) {
+    const candidate = join(dir, name)
+
+    if (existsSync(candidate))
+      return candidate
+  }
+
+  return undefined
+}
+
+async function rebasing(): Promise<boolean> {
+  return await rebaseDir() !== undefined
+}
+
+function readTrimmed(path: string): string | undefined {
+  try {
+    const text = readFileSync(path, 'utf8').trim()
+
+    return text === '' ? undefined : text
+  }
+  catch {
+    return undefined
+  }
+}
+
+// Reads the actual onto target and original branch name from git's rebase state directory (not REBASE_HEAD, which is the commit being replayed).
+async function rebaseTarget(fallbackBranch: string): Promise<{ onto: string, branch: string }> {
+  const dir = await rebaseDir()
+
+  if (dir === undefined)
+    return { onto: 'onto', branch: fallbackBranch }
+
+  const headName = readTrimmed(join(dir, 'head-name'))
+  const branch = headName === undefined ? fallbackBranch : headName.replace(HEADS_PREFIX, '')
+  const ontoSha = readTrimmed(join(dir, 'onto'))
+
+  if (ontoSha === undefined)
+    return { onto: 'onto', branch }
+
+  const named = await git(['for-each-ref', '--points-at', ontoSha, '--format=%(refname:short)', 'refs/heads', 'refs/remotes'])
+  const firstRef = named.code === 0 ? named.stdout.split('\n').map(line => line.trim()).find(line => line !== '' && !line.endsWith('/HEAD')) : undefined
+
+  return { onto: firstRef ?? ontoSha.slice(0, 7), branch }
 }
 
 async function squashConflicted(): Promise<boolean> {
@@ -137,20 +181,6 @@ function conflictLines(conflicts: Conflict[]): string[] {
     : hunks.flatMap(hunk => [role('path', process.stdout)(`${path}:${hunk.from}-${hunk.to}`), ...hunk.lines.map(({ line, text }) => `${line}  ${text}`), '']))
 }
 
-function fileLine(line: string): string {
-  const [letter = '', from = '', to] = line.split('\t')
-
-  return RENAME.test(letter) ? `  ${letter[0]} ${from} -> ${to}` : `  ${letter} ${from}`
-}
-
-function files(text: string) {
-  return text.split('\n').filter(Boolean).map((line) => {
-    const [letter = '', from = '', to] = line.split('\t')
-
-    return RENAME.test(letter) ? { status: letter[0] ?? letter, path: to ?? from, from } : { status: letter, path: from }
-  })
-}
-
 // Reports a merge, squash, or rebase that left conflicts, exit 1.
 function conflictReport(branch: string, into: string, conflicts: Conflict[], json: boolean, kind: 'merge' | 'squash' | 'rebase' = 'merge'): number {
   if (json) {
@@ -176,7 +206,7 @@ async function mergedReport(before: string, branch: string, into: string, json: 
   const changed = await ran(['diff', '--name-status', '-M', before, 'HEAD'])
 
   if (json) {
-    printJson({ outcome, branch, into, sha, commits, files: files(changed) })
+    printJson({ outcome, branch, into, sha, commits, files: parseNameStatus(changed) })
 
     return 0
   }
@@ -196,7 +226,7 @@ async function rebasedReport(branch: string, into: string, json: boolean): Promi
   const changed = await ran(['diff', '--name-status', '-M', branch, 'HEAD'])
 
   if (json) {
-    printJson({ outcome: 'rebased', branch, into, sha, commits, files: files(changed) })
+    printJson({ outcome: 'rebased', branch, into, sha, commits, files: parseNameStatus(changed) })
 
     return 0
   }
@@ -242,7 +272,7 @@ async function squashedReport(before: string, branch: string, into: string, json
   const changed = await ran(['diff', '--cached', '--name-status', '-M'])
 
   if (json) {
-    printJson({ outcome: 'squashed', branch, into, commits, files: files(changed) })
+    printJson({ outcome: 'squashed', branch, into, commits, files: parseNameStatus(changed) })
 
     return 0
   }
@@ -286,11 +316,11 @@ interface Candidate {
 
 // The branches to merge, the current one left out, each with how it stands against it.
 async function candidates(): Promise<Candidate[]> {
-  return Promise.all(load().all.map(async (branch) => {
+  return pool(load().all, CONCURRENCY, async (branch) => {
     const [behind = '0', ahead = '0'] = (await ran(['rev-list', '--left-right', '--count', `HEAD...${branch.name}`])).trim().split('\t')
 
     return { name: branch.name, remote: branch.remote, ahead: Number(ahead), behind: Number(behind), when: formatAge(branch.date * 1000), subject: branch.subject }
-  }))
+  })
 }
 
 const PREVIEW_COMMITS = 30
@@ -298,14 +328,14 @@ const PREVIEW_COMMITS = 30
 // The dry run of one branch: the commits that would come in, the files they touch and the verdict.
 async function preview(branch: string): Promise<string> {
   const tint = paint({ isTTY: true })
-  const [log, files, verdict] = await Promise.all([ran(['log', '--format=%h %s', `-${PREVIEW_COMMITS}`, `HEAD..${branch}`]), ran(['diff', '--name-status', '-M', `HEAD...${branch}`]), verdictOf(branch)])
+  const [log, changedFiles, verdict] = await Promise.all([ran(['log', '--format=%h %s', `-${PREVIEW_COMMITS}`, `HEAD..${branch}`]), ran(['diff', '--name-status', '-M', `HEAD...${branch}`]), verdictOf(branch)])
 
-  return [verdictText(verdict, tint), '', tint.bold('commits coming in'), log.trim() || tint.dim('none'), '', tint.bold('files'), files.trim() || tint.dim('none')].join('\n')
+  return [verdictText(verdict, tint), '', tint.bold('commits coming in'), log.trim() || tint.dim('none'), '', tint.bold('files'), changedFiles.trim() || tint.dim('none')].join('\n')
 }
 
 async function listing(json: boolean): Promise<number> {
   const found = await candidates()
-  const verdicts = await Promise.all(found.map(async candidate => candidate.ahead === 0 ? { outcome: 'up-to-date', conflicts: [] } satisfies Verdict : verdictOf(candidate.name)))
+  const verdicts = await pool(found, CONCURRENCY, async candidate => candidate.ahead === 0 ? { outcome: 'up-to-date', conflicts: [] } satisfies Verdict : verdictOf(candidate.name))
 
   if (json) {
     printJson(found.map((candidate, at) => ({ ...candidate, outcome: verdicts[at]?.outcome, conflicts: verdicts[at]?.conflicts })))
@@ -432,14 +462,14 @@ export async function gm(argv: string[]): Promise<number> {
       await ran(['add', '-A', '--', ...conflicts.map(conflict => conflict.path)])
 
     if (isRebasing) {
-      const onto = (await git(['rev-parse', '--short', 'REBASE_HEAD'])).stdout.trim() || 'onto'
+      const { onto, branch: rebasedBranch } = await rebaseTarget(into)
       const cont = await git(['rebase', '--continue'], EDITOR_OFF)
 
       if (cont.code !== 0) {
         const nextConflicts = await conflicted()
 
         if (nextConflicts.length > 0)
-          return conflictReport(onto, into, nextConflicts, json, 'rebase')
+          return conflictReport(onto, rebasedBranch, nextConflicts, json, 'rebase')
 
         fail(`git rebase --continue failed:\n${(cont.stderr || cont.stdout).trim()}`, 1)
       }
@@ -533,8 +563,15 @@ export async function gm(argv: string[]): Promise<number> {
   if (merged.code === 0)
     return squash ? squashedReport(before, branch, into, json) : mergedReport(before, branch, into, json)
 
-  if (squash ? (await conflicted()).length > 0 : await merging())
-    return conflictReport(branch, into, await conflicted(), json, squash ? 'squash' : 'merge')
+  if (squash) {
+    const conflicts = await conflicted()
+
+    if (conflicts.length > 0)
+      return conflictReport(branch, into, conflicts, json, 'squash')
+  }
+  else if (await merging()) {
+    return conflictReport(branch, into, await conflicted(), json, 'merge')
+  }
 
   return fail(`git merge failed:\n${(merged.stderr || merged.stdout).trim()}`, NOT_A_REPOSITORY.test(merged.stderr) ? 2 : 1)
 }

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { urlOf } from '../src/gcl'
+import { resolveForgeSsh, urlOf } from '../src/gcl'
 
 const WHITESPACE = /\s+/
 const G = new URL('../src/g.ts', import.meta.url).pathname
@@ -523,5 +523,54 @@ describe('workflow additions (#358)', () => {
     expect(urlOf('gh:oven-sh/bun', undefined)).toBe('https://github.com/oven-sh/bun.git')
     expect(urlOf('gl:group/proj', undefined)).toBe('https://gitlab.com/group/proj.git')
     expect(urlOf('fj:kaynooo/cli', 'git.example.org')).toBe('https://git.example.org/kaynooo/cli.git')
+  })
+
+  test('g u nested subcommands expose help and completions and scope --all to drop', () => {
+    expect(bin('gu', work, 'ls', '--help').out).toContain('g u ls')
+    expect(bin('gu', work, 'revert', '--help').out).toContain('g u revert <sha>')
+    expect(bin('gu', work, 'drop', '--help').out).toContain('--all')
+    expect(bin('gu', work, '--all').code).toBe(2)
+    expect(bin('gu', work, '--staged', '--commit').code).toBe(2)
+
+    const completed = run([process.execPath, G, '__complete', 'u', ''], work)
+
+    expect(completed.code).toBe(0)
+    expect(completed.out).toContain('ls\t')
+    expect(completed.out).toContain('drop\t')
+    expect(completed.out).toContain('revert\t')
+  })
+
+  test('g st fails cleanly on an invalid --range instead of returning empty commits', () => {
+    const invalid = bin('gst', work, '--range', 'bogus..HEAD')
+
+    expect(invalid.code).toBe(1)
+    expect(invalid.err).not.toBe('')
+  })
+
+  test('resolveForgeSsh accepts both string addresses and object maps', () => {
+    expect(resolveForgeSsh({ forgeSsh: 'ssh://git@git.example.org:22022' }, 'https://git.example.org')).toBe('ssh://git@git.example.org:22022')
+    expect(resolveForgeSsh({ forgeSsh: { 'git-alias': 'git.example.org' } }, 'https://git.example.org')).toBe('git@git-alias')
+    expect(resolveForgeSsh({ forgeSsh: { 'git.example.org': 'ssh://git@git-alias:22022' } }, 'https://git.example.org')).toBe('ssh://git@git-alias:22022')
+    expect(resolveForgeSsh({ forgeSsh: { default: 'git@fallback.example' } }, 'https://other.example')).toBe('git@fallback.example')
+    expect(resolveForgeSsh({ forgeSsh: 42 }, 'https://git.example.org')).toBeUndefined()
+  })
+
+  test('g f -b fast-forwards locally without hitting a remote containing slashes twice', () => {
+    const slashRemote = join(root, 'slash-origin')
+
+    mkdirSync(slashRemote)
+    run(['git', 'clone', '-q', '--bare', origin, slashRemote], root)
+    git(work, 'remote', 'add', 'team/upstream', slashRemote)
+    git(work, 'fetch', '-q', 'team/upstream')
+    git(work, 'branch', '--set-upstream-to=team/upstream/main', 'main')
+    git(work, 'checkout', '-q', '-b', 'topic')
+
+    commit(origin, 'extra.txt', 'from slash remote\n')
+    run(['git', 'fetch', '-q', origin, 'main:main'], slashRemote)
+
+    const synced = bin('gf', work, '-b', 'main', '--json')
+
+    expect(synced.code).toBe(0)
+    expect(json<{ branch: string, outcome: string, commits: number }[]>(synced.out)[0]).toMatchObject({ branch: 'main', outcome: 'updated', commits: 1 })
   })
 })

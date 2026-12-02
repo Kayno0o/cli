@@ -1,11 +1,10 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 
-import type { ExitRow } from '@kaynooo/cli-kit'
+import type { ExitRow, FileSpan } from '@kaynooo/cli-kit'
 import type { Name } from './code'
 import type { Theme } from './theme'
-import { existsSync } from 'node:fs'
 import process from 'node:process'
-import { badUsage, canPage, fail, isHumanTerminal, jsonOption, parse, printJson, readInput, runMain, stripAnsi, wholeNumber } from '@kaynooo/cli-kit'
+import { badUsage, canPage, fail, isHumanTerminal, jsonOption, parse, parseFileSpan, printJson, readInput, runMain, stripAnsi, wholeNumber } from '@kaynooo/cli-kit'
 import { languageOf, renderCode } from './code'
 import { looksLikeDiff, renderDiff } from './diff'
 import { renderMarkdown } from './markdown'
@@ -14,7 +13,6 @@ import { themeFor } from './theme'
 const DEFAULT_WIDTH = 80
 const MARKDOWN_FILE = /\.(?:md|markdown|mdx)$/i
 const DIFF_FILE = /\.(?:diff|patch)$/i
-const FILE_RANGE = /^(.+):(\d+)(?:-(\d*))?$/
 const TRAILING_NEWLINE = /\n$/
 
 const USAGE = `view [options] [file...]: shows markdown files, source files, plain text files or git diffs in the colours of the other @kaynooo CLIs
@@ -24,45 +22,14 @@ Lines wrap to the terminal width and a long output on a terminal goes through $P
 const EXITS: ExitRow[] = [[0, 'it showed the text'], [1, 'there is nothing to show'], [2, 'a usage error or a file that is missing']]
 
 const OPTIONS = {
-  diff: { type: 'boolean', description: 'show the text as a diff' },
-  markdown: { type: 'boolean', description: 'show the text as markdown' },
-  lang: { type: 'string', short: 'l', description: 'show the text as code in this language (ts, json, yaml, sh...)' },
-  lines: { type: 'boolean', description: 'number the lines of code and text (--no-lines turns it off; on a terminal by default)' },
+  diff: { type: 'boolean', conflicts: ['markdown', 'lang'], description: 'show the text as a diff' },
+  markdown: { type: 'boolean', conflicts: ['diff', 'lang'], description: 'show the text as markdown' },
+  lang: { type: 'string', short: 'l', conflicts: ['diff', 'markdown'], description: 'show the text as code in this language (ts, json, yaml, sh...)' },
+  lines: { type: 'boolean', description: 'number the lines of code and text (on a terminal by default)', negative: 'do not number the lines' },
   width: { type: 'string', short: 'w', description: 'columns to wrap to, instead of the terminal\'s' },
-  pager: { type: 'boolean', description: 'page a long output on a terminal (--no-pager turns it off)' },
+  pager: { type: 'boolean', description: 'page a long output on a terminal', negative: 'do not page long output' },
   json: jsonOption('{kind: code, diff, markdown or text, language, text} (or an array for multiple files), rendered without colour'),
 } as const
-
-interface FileSpec {
-  raw: string
-  path: string
-  start?: number
-  end?: number
-}
-
-// Parses `path:10-50`, `path:10`, or `path:10-`, leaving a literal path containing `:` intact when that file exists.
-function parseSpec(raw: string): FileSpec {
-  if (raw === '-' || existsSync(raw))
-    return { raw, path: raw }
-
-  const match = FILE_RANGE.exec(raw)
-
-  if (match === null)
-    return { raw, path: raw }
-
-  const start = Number(match[2])
-  let end: number | undefined
-
-  if (match[3] === undefined)
-    end = start
-  else if (match[3] !== '')
-    end = Number(match[3])
-
-  if (start < 1 || (end !== undefined && end < start))
-    badUsage(`invalid line range in '${raw}'`)
-
-  return { raw, path: match[1]!, start, ...end === undefined ? {} : { end } }
-}
 
 function sliceRange(text: string, start: number | undefined, end: number | undefined): { text: string, startLine: number } {
   if (start === undefined)
@@ -142,22 +109,19 @@ function renderKind(kind: Kind, text: string, language: Name | undefined, theme:
 
 async function main(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, USAGE, OPTIONS, { exits: EXITS, positionals: ['[file...]'], allowNegative: true, replaces: 'cat, bat or less on a markdown or source file, delta on a diff', examples: ['view README.md', 'view src/a.ts:10-40', 'view a.ts b.ts', 'git diff | view'] })
-
-  if (values.diff === true && values.markdown === true)
-    badUsage('--diff and --markdown exclude each other')
-
   const forcedLanguage = values.lang === undefined ? undefined : languageOf(values.lang)
 
   if (values.lang !== undefined && forcedLanguage === undefined)
     badUsage(`unknown language ${values.lang}`)
 
-  const specs = (positionals.length === 0 ? ['-'] : positionals).map(parseSpec)
+  const specs = (positionals.length === 0 ? ['-'] : positionals).map(arg => parseFileSpan(arg))
   const human = isHumanTerminal(process.stdout)
   const width = wholeNumber(values.width, 'width', human ? process.stdout.columns || DEFAULT_WIDTH : columnsOf(process.env.COLUMNS), 20)
-  const theme = themeFor(process.stdout)
-  const plainTheme = themeFor({ isTTY: false })
+  const json = values.json === true
+  const theme = json ? themeFor({ isTTY: false }) : themeFor(process.stdout)
+  const numbered = values.lines ?? (json ? false : human)
   const forced = { diff: values.diff === true, markdown: values.markdown === true, lang: values.lang !== undefined }
-  const rendered: { spec: FileSpec, kind: Kind, language: Name | undefined, shown: string, plain: string }[] = []
+  const rendered: { spec: FileSpan, kind: Kind, language: Name | undefined, text: string }[] = []
 
   for (const spec of specs) {
     const raw = await readInput(spec.path, { noStdin: 'give a file, or pipe the text on stdin' })
@@ -168,28 +132,27 @@ async function main(args: string[]): Promise<number> {
 
     const language = forcedLanguage ?? (spec.path === '-' ? undefined : languageOf(spec.path))
     const kind = detectKind(spec.path, text, language, forced)
-    const shown = renderKind(kind, text, language, theme, values.lines ?? human, width, startLine)
-    const plain = stripAnsi(renderKind(kind, text, language, plainTheme, values.lines ?? false, width, startLine))
+    const output = renderKind(kind, text, language, theme, numbered, width, startLine)
 
-    rendered.push({ spec, kind, language, shown, plain })
+    rendered.push({ spec, kind, language, text: json ? stripAnsi(output) : output })
   }
 
-  if (values.json === true) {
+  if (json) {
     if (rendered.length === 1) {
       const [only] = rendered
 
-      printJson({ kind: only!.kind, language: only!.kind === 'code' ? only!.language ?? null : null, text: only!.plain })
+      printJson({ kind: only!.kind, language: only!.kind === 'code' ? only!.language ?? null : null, text: only!.text })
     }
     else {
-      printJson(rendered.map(item => ({ path: item.spec.raw, kind: item.kind, language: item.kind === 'code' ? item.language ?? null : null, text: item.plain })))
+      printJson(rendered.map(item => ({ path: item.spec.raw, kind: item.kind, language: item.kind === 'code' ? item.language ?? null : null, text: item.text })))
     }
 
     return 0
   }
 
   const output = rendered.length === 1
-    ? rendered[0]!.shown
-    : rendered.map(item => `${theme.bold(theme.path(item.spec.raw))}\n${item.shown}`).join('\n')
+    ? rendered[0]!.text
+    : rendered.map(item => `${theme.bold(theme.path(item.spec.raw))}\n${item.text}`).join('\n')
 
   if (canPage(process.stdout) && values.pager !== false && output.split('\n').length > (process.stdout.rows || 24))
     await page(output)

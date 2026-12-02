@@ -233,10 +233,13 @@ export interface TypedRecords {
   error?: string
 }
 
-/** Queries specific DNS record types (MX, TXT, CAA, NS, SOA, A, AAAA, CNAME) against the system resolver. */
-export async function queryRecordTypes(host: string, types: readonly RecordType[], timeoutMs = TIMEOUT_MS): Promise<TypedRecords[]> {
+/** Queries specific DNS record types (MX, TXT, CAA, NS, SOA, A, AAAA, CNAME) against the system resolver (or the given `servers`). */
+export async function queryRecordTypes(host: string, types: readonly RecordType[], timeoutMs = TIMEOUT_MS, servers?: readonly string[]): Promise<TypedRecords[]> {
   const name = host.replace(TRAILING_DOT, '').toLowerCase()
   const resolver = new Resolver({ timeout: timeoutMs, tries: 1 })
+
+  if (servers !== undefined && servers.length > 0)
+    resolver.setServers([...servers])
 
   return Promise.all(types.map(async (type): Promise<TypedRecords> => {
     try {

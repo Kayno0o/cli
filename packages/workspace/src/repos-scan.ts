@@ -249,15 +249,22 @@ export async function fastForward(path: string): Promise<string | undefined> {
   }
 }
 
-// Safely fast-forwards a dirty repo by stashing uncommitted changes, fast-forwarding, and popping the stash.
+// Safely fast-forwards a dirty repo by stashing uncommitted changes, fast-forwarding, and popping only if a new stash was created.
 export async function fastForwardDirty(path: string): Promise<string | undefined> {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+  const beforeStash = await read(path, ['rev-parse', '-q', '--verify', 'refs/stash'])
   const stashed = await runCommand(['git', '--no-optional-locks', 'stash', 'push', '-u', '-q', '-m', 'ws-pull-autostash'], { cwd: path, env, timeoutMs: GIT_MS })
 
   if (stashed.code !== 0)
     return firstLine(stashed.text.trim()) || `stash failed (${stashed.code})`
 
+  const afterStash = await read(path, ['rev-parse', '-q', '--verify', 'refs/stash'])
+  const createdStash = afterStash !== undefined && afterStash !== beforeStash
   const merged = await fastForward(path)
+
+  if (!createdStash)
+    return merged
+
   const popped = await runCommand(['git', '--no-optional-locks', 'stash', 'pop', '-q'], { cwd: path, env, timeoutMs: GIT_MS })
 
   if (merged !== undefined)

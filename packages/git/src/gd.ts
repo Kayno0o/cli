@@ -1,6 +1,7 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import process from 'node:process'
-import { badUsage, fail, isHumanTerminal, jsonOption, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
+import { badUsage, fail, jsonOption, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
+import { showDiff } from './diff-helpers'
 import { git } from './git'
 import { toplevelOf } from './repos'
 
@@ -13,11 +14,11 @@ With no path it lists the files, staged apart from unstaged; with paths (or --pa
 const EXITS: ExitRow[] = [[0, 'it printed the changes, or there were none'], [1, 'git refused, a ref it does not know for one'], [2, 'outside a git repository or a usage error']]
 
 const OPTIONS = {
-  staged: { type: 'boolean', short: 's', description: 'only what is staged' },
-  ref: { type: 'string', description: 'compare to this commit, branch or tag, or a..b, instead of the index' },
-  commit: { type: 'string', short: 'c', description: 'inspect a single commit (metadata + files, or full patch with -p / paths)' },
-  patch: { type: 'boolean', short: 'p', description: 'print the patch of every file listed, not just of the paths given' },
-  stat: { type: 'boolean', description: 'list the files with their added and removed lines, the paths given too, never a patch' },
+  staged: { type: 'boolean', short: 's', description: 'only what is staged', conflicts: ['ref', 'commit'] },
+  ref: { type: 'string', description: 'compare to this commit, branch or tag, or a..b, instead of the index', conflicts: ['staged', 'commit'] },
+  commit: { type: 'string', short: 'c', description: 'inspect a single commit (metadata + files, or full patch with -p / paths)', conflicts: ['staged', 'ref'] },
+  patch: { type: 'boolean', short: 'p', description: 'print the patch of every file listed, not just of the paths given', conflicts: ['stat'] },
+  stat: { type: 'boolean', description: 'list the files with their added and removed lines, the paths given too, never a patch', conflicts: ['patch'] },
   json: jsonOption('[{title, files: [{path, added, removed}], patch?}] per section, or {sha, author, date, subject, body, files, patch?} with --commit'),
 } as const
 
@@ -80,7 +81,16 @@ async function showCommit(ref: string, paths: string[], patched: boolean, json: 
     fail(`git show failed:\n${numstat.stderr.trim()}`, 1)
 
   const files = parseNumstat(numstat.stdout)
-  const patchText = patched ? (await git(['show', '--format=', '--patch', ref, '--', ...paths], LITERAL)).stdout : undefined
+  let patchText: string | undefined
+
+  if (patched) {
+    const patchRan = await git(['show', '--format=', '--patch', ref, '--', ...paths], LITERAL)
+
+    if (patchRan.code !== 0)
+      fail(`git show failed:\n${patchRan.stderr.trim()}`, 1)
+
+    patchText = patchRan.stdout
+  }
 
   if (json) {
     printJson({ sha, author, date, subject, body: body.trim(), files, ...(patchText === undefined ? {} : { patch: patchText }) })
@@ -97,7 +107,7 @@ async function showCommit(ref: string, paths: string[], patched: boolean, json: 
 
   if (patchText !== undefined) {
     console.log('')
-    await show(patchText)
+    await showDiff(patchText)
 
     return 0
   }
@@ -106,21 +116,6 @@ async function showCommit(ref: string, paths: string[], patched: boolean, json: 
     console.log(`\n${table(files.map(file => [role('path', process.stdout)(file.path), file.added === null ? dim('binary') : green(`+${file.added}`), file.removed === null ? '' : red(`-${file.removed}`)]))}`)
 
   return 0
-}
-
-// The patch on stdout, through view on a human terminal when it is installed.
-async function show(patch: string): Promise<void> {
-  const viewer = isHumanTerminal(process.stdout) ? Bun.which('view') : null
-
-  if (viewer === null) {
-    process.stdout.write(patch)
-
-    return
-  }
-
-  const child = Bun.spawn([viewer, '--diff'], { stdin: new TextEncoder().encode(patch), stdout: 'inherit', stderr: 'inherit' })
-
-  await child.exited
 }
 
 function sections(values: { staged?: boolean | undefined, ref?: string | undefined }): Pick<Section, 'title' | 'args'>[] {
@@ -147,15 +142,6 @@ export async function gd(argv: string[]): Promise<number> {
   if (values.commit?.startsWith('-') === true)
     badUsage(`--commit takes a commit ref, not ${values.commit}`)
 
-  if (values.commit !== undefined && (values.ref !== undefined || values.staged === true))
-    badUsage('--commit excludes --ref and --staged')
-
-  if (values.ref !== undefined && values.staged === true)
-    badUsage('--ref and --staged exclude each other: --ref compares the working tree')
-
-  if (values.stat === true && values.patch === true)
-    badUsage('--stat and --patch exclude each other')
-
   if (await toplevelOf('.') === undefined)
     fail('not inside a git repository', 2)
 
@@ -179,7 +165,7 @@ export async function gd(argv: string[]): Promise<number> {
   if (patched) {
     const patches = await Promise.all(wanted.map(async each => diff(each.args, positionals)))
 
-    await show(patches.join(''))
+    await showDiff(patches.join(''))
 
     return 0
   }

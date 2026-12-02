@@ -4,17 +4,25 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { badge, configuredNumber, currentSession, duration, exitCodeOf, fail, formatAge, formatDuration, formatElapsed, holdSignals, jsonOption, liveSessions, paint, parse, printJson, privateLogDirectory, table, truncate, wholeNumber, writeErr } from '@kaynooo/cli-kit'
+import { badge, badUsage, configuredNumber, currentSession, duration, exitCodeOf, fail, formatAge, formatDuration, formatElapsed, holdSignals, isHumanTerminal, jsonOption, liveSessions, OUTPUT_OPTIONS, paint, parse, printJson, privateLogDirectory, table, truncate, wholeNumber, writeErr } from '@kaynooo/cli-kit'
 import { liveRegion } from '@kaynooo/cli-kit/progress'
 import { tryLock, writeHeld } from './flock'
 
-const RUN_USAGE = `slot [options] -- <cmd>...: waits in FIFO order for free machine-wide slots, then runs the command and exits with its code
-slot ls [--json]: lists who holds a slot or a lock and who waits for one (slot ls --help)
+const TIMEOUT_EXIT = 124
 
+const RUN_USAGE = `slot [options] -- <cmd>...
+
+Waits in FIFO order for free machine-wide slots, then runs the command and exits with its code.
 Slots and locks are shared across sessions, worktrees and shells of this user; one is freed the moment its holder ends, SIGKILL included.
 A slotted command running slot again does not wait for a second slot, preventing deadlock. Use --weight <k> to reserve k slots at once or --exclusive to hold all slots. Pass \`slot -- ls\` to run the ls command.`
 
-const RUN_EXITS: ExitRow[] = [[0, 'the command did'], ['its own', 'the code of a command that failed'], [2, 'it timed out waiting for the slot or a usage error'], [127, 'the command cannot be started']]
+const RUN_EXITS: ExitRow[] = [
+  [0, 'the command succeeded'],
+  ['its own', 'the exit code of the command'],
+  [124, 'it timed out waiting for the slot or lock'],
+  [2, 'a usage error'],
+  [127, 'the command cannot be started'],
+]
 
 const LS_USAGE = `slot ls [options]: lists the slots and locks held, with the session, the command and how long ago it started, then who waits for one
 
@@ -217,7 +225,7 @@ async function acquire(dir: string, resources: Resource[], holder: Holder, deadl
           waiter = { held, path, name, resource }
         }
 
-        if (process.stderr.isTTY)
+        if (isHumanTerminal(process.stderr))
           region = liveRegion(spinner => [`${spinner} ${waitingLine(dir, currentBusy)} ${dim(formatElapsed(Date.now() - started))}`])
         else
           writeErr(waitingLine(dir, busy))
@@ -228,7 +236,7 @@ async function acquire(dir: string, resources: Resource[], holder: Holder, deadl
       }
 
       if (Date.now() >= deadline)
-        fail(`gave up after ${formatDuration(timeoutMs)} waiting for ${busy.kind === 'lock' ? `lock ${busy.name}` : 'a slot'}`)
+        fail(`gave up after ${formatDuration(timeoutMs)} waiting for ${busy.kind === 'lock' ? `lock ${busy.name}` : 'a slot'}`, TIMEOUT_EXIT)
 
       await Bun.sleep(POLL)
     }
@@ -244,7 +252,8 @@ async function acquire(dir: string, resources: Resource[], holder: Holder, deadl
 }
 
 function withSeparator(args: string[]): string[] {
-  const takesValue = (word: string) => Object.entries(RUN_OPTIONS).some(([name, option]) => option.type === 'string' && (word === `--${name}` || ('short' in option && word === `-${option.short}`)))
+  const allOptions = { ...RUN_OPTIONS, ...OUTPUT_OPTIONS }
+  const takesValue = (word: string) => !word.includes('=') && Object.entries(allOptions).some(([name, option]) => option.type === 'string' && (word === `--${name}` || ('short' in option && word === `-${option.short}`)))
 
   for (let at = 0; at < args.length; at++) {
     const word = args[at]!
@@ -268,29 +277,29 @@ export async function runSlotted(given: string[]): Promise<number> {
   const { values, rest } = parsed
 
   if (rest === undefined || rest.length === 0)
-    fail(`give the command after --\n\n${RUN_USAGE}`)
+    badUsage('give the command after --')
 
   const locks = [...new Set(values.lock ?? [])].sort()
 
   for (const name of locks) {
     if (!LOCK_NAME.test(name))
-      fail(`--lock ${name} is no lock name: letters, digits, dots, dashes and underscores`)
+      badUsage(`--lock ${name} is no lock name: letters, digits, dots, dashes and underscores`)
   }
 
   if (values['no-slot'] === true && locks.length === 0)
-    fail('--no-slot takes the --lock alone, and none is given')
+    badUsage('--no-slot takes the --lock alone, and none is given')
 
   if (values['no-slot'] === true && (values.weight !== undefined || values.exclusive === true))
-    fail('--weight and --exclusive cannot be used with --no-slot')
+    badUsage('--weight and --exclusive cannot be used with --no-slot')
 
   if (values.weight !== undefined && values.exclusive === true)
-    fail('give either --weight or --exclusive, not both')
+    badUsage('give either --weight or --exclusive, not both')
 
   const count = wholeNumber(values.slots, 'slots', defaultSlots())
   const weight = values.exclusive === true ? count : wholeNumber(values.weight, 'weight', 1, 1)
 
   if (weight > count)
-    fail(`--weight ${weight} exceeds total slots (${count})`)
+    badUsage(`--weight ${weight} exceeds total slots (${count})`)
 
   const timeoutMs = duration(values.timeout, 'timeout', Number.POSITIVE_INFINITY)
   const deadline = Date.now() + timeoutMs

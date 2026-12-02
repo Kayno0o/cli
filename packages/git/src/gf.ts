@@ -4,6 +4,7 @@ import process from 'node:process'
 import { jsonOption, marked, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
 import { askpass } from '@kaynooo/cli-kit/askpass'
 import { progressLine } from '@kaynooo/cli-kit/progress'
+import { branchCandidates } from './branch'
 import { dirsOf, repoState } from './repos'
 import { sync } from './sync'
 
@@ -16,7 +17,7 @@ For multiple repositories across a workspace, use \`ws pull\`.`
 const EXITS: ExitRow[] = [[0, 'every repository was fetched, and fast-forwarded when it could be'], [1, 'a fetch failed, a branch has diverged or a fast-forward was refused'], [2, 'outside a git repository or a usage error']]
 
 const OPTIONS = {
-  'branch': { type: 'string', short: 'b', description: 'fast-forward this local branch instead of the current one, without switching to it' },
+  'branch': { type: 'string', short: 'b', description: 'fast-forward this local branch instead of the current one, without switching to it', candidates: () => branchCandidates(false) },
   'no-pull': { type: 'boolean', description: 'fetch only, saying how far behind the branch is' },
   'json': jsonOption('one {path, branch, upstream, commits, outcome, reason?} per repository, outcome being updated, current, fetched, skipped or refused'),
 } as const

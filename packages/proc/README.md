@@ -14,7 +14,7 @@ bun install -g @kaynooo/cli-proc
 | `proc ports [port]` | the listening sockets (TCP and UDP, IPv4 and IPv6) with port, protocol, bound address, pid, command and working directory; a port Docker publishes shows its compose project and service |
 | `proc ports <port> --kill` | stops the owner: SIGTERM, and with `--force` SIGKILL after `--grace` (5s); asks on a terminal unless `--yes` |
 | `proc procs` | leftover or heavy dev processes grouped by origin, with count, total RSS and oldest age |
-| `proc procs --kill` | a dry run naming what would be stopped; `--yes` sends SIGTERM, then SIGKILL after `--grace` |
+| `proc procs --kill` | stops the listed processes: SIGTERM, and with `--force` SIGKILL after `--grace` (5s); asks on a terminal unless `--yes` |
 
 ## proc pid
 
@@ -35,6 +35,6 @@ A process is listed when it is a dev tool (bun, node, vite, nuxt, next, chromium
 
 The dev processes below a listed one, and those sharing its `--user-data-dir`, are listed with it, so a chromium whose main process was killed groups with its leftover helpers. Groups are named after the git root (else the nearest package manifest) of the working directory under the home folder, the browser profile, or else the command.
 
-`--min-mem <size>` (`500M`, `1.5G`, a bare number counting megabytes) sets the heavy bar and the least a left over process must use; `--older <duration>` (`30m`, `2h`, `1d`) keeps the processes at least that old. `--kill` sends SIGTERM, then SIGKILL after `--grace` to what is still there, and never touches pid 1, shells, terminals, this command and its ancestors, or other users' processes, and counts the ones it left out.
+`--min-mem <size>` (`500M`, `1.5G`, a bare number counting megabytes) sets the heavy bar and the least a left over process must use; `--older <duration>` (`30m`, `2h`, `1d`) keeps the processes at least that old. `--kill` sends SIGTERM, and with `--force` escalates to SIGKILL after `--grace` to what is still there (asking on a terminal unless `--yes` is given), and never touches pid 1, shells, terminals, this command and its ancestors, or other users' processes, and counts the ones it left out.
 
 Linux only. Start times assume the usual 100 clock ticks per second.

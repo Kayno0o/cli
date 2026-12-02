@@ -1,4 +1,4 @@
-import type { ExitRow } from '@kaynooo/cli-kit'
+import type { Command, ExitRow } from '@kaynooo/cli-kit'
 import type { Manifest } from './release-version'
 import type { Followed } from './watch'
 import { basename, join } from 'node:path'
@@ -77,7 +77,16 @@ interface Bumped {
   head: string
 }
 
-async function publishReleaseNotes(tag: string, options: { dry?: boolean | undefined, discordWebhook?: string | undefined, assets?: string[] | undefined, from?: string | undefined, output?: string | undefined, emoji?: boolean | undefined, contributors?: boolean | undefined, capitalize?: boolean | undefined, group?: boolean | undefined, firstParent?: boolean | undefined, prerelease?: boolean | undefined, draft?: boolean | undefined, name?: string | undefined, token?: string | undefined, repo?: string | undefined, releaseRepo?: string | undefined, json?: boolean | undefined, say: (line: string) => void }): Promise<string | null> {
+interface PublishedNotes {
+  status: 'dry-run' | 'saved' | 'skipped' | 'released'
+  from: string
+  to: string
+  commits: number
+  notes: string
+  url: string | null
+}
+
+async function publishReleaseNotes(tag: string, options: { dry?: boolean | undefined, discordWebhook?: string | undefined, assets?: string[] | undefined, from?: string | undefined, output?: string | undefined, emoji?: boolean | undefined, contributors?: boolean | undefined, capitalize?: boolean | undefined, group?: boolean | undefined, firstParent?: boolean | undefined, prerelease?: boolean | undefined, draft?: boolean | undefined, name?: string | undefined, token?: string | undefined, repo?: string | undefined, releaseRepo?: string | undefined, say: (line: string) => void }): Promise<PublishedNotes> {
   const { config, md, discord, commits } = await generate({
     to: tag,
     ...options.from === undefined ? {} : { from: options.from },
@@ -97,33 +106,28 @@ async function publishReleaseNotes(tag: string, options: { dry?: boolean | undef
     ...options.repo === undefined ? {} : { repo: options.repo },
     ...options.releaseRepo === undefined ? {} : { releaseRepo: options.releaseRepo },
   })
+  const base = { from: config.from, to: config.to, commits: commits.length, notes: md }
 
-  if (options.dry === true) {
-    if (options.json === true)
-      printJson({ status: 'dry-run', from: config.from, to: config.to, commits: commits.length, notes: md })
-    else
-      options.say(md)
-
-    return null
-  }
+  if (options.dry === true)
+    return { ...base, status: 'dry-run', url: null }
 
   if (typeof options.output === 'string') {
     await Bun.write(options.output, md)
     options.say(`saved release notes to ${options.output}`)
 
-    return null
+    return { ...base, status: 'saved', url: null }
   }
 
   if (!config.token) {
     warn(`no ${forgeName(config)} token found, skipping release notes for ${tag}`)
 
-    return null
+    return { ...base, status: 'skipped', url: null }
   }
 
-  const url = await sendRelease(config, md)
+  const url = await sendRelease(config, md, options.say)
 
   if (config.assets?.length) {
-    const failed = await uploadAssets(config, config.assets)
+    const failed = await uploadAssets(config, config.assets, options.say)
 
     if (failed > 0)
       warn(`${failed} release asset upload(s) failed for ${tag}`)
@@ -139,15 +143,15 @@ async function publishReleaseNotes(tag: string, options: { dry?: boolean | undef
     }
   }
 
-  return url
+  return { ...base, status: 'released', url }
 }
 
-async function releaseNotes(args: string[]): Promise<number> {
+export async function releaseNotes(args: string[]): Promise<number> {
   const { values } = parse(args, 'ft release notes [--to <tag>] [--from <tag>] [--output <file>] [--dry-run] [--discord-webhook <url>] [--assets <glob>] [--json]', {
     'from': { type: 'string', description: 'start ref/tag' },
     'to': { type: 'string', description: 'end tag (defaults to tag at HEAD or current branch)' },
     'output': { type: 'string', short: 'o', description: 'write Markdown notes to a file instead of publishing' },
-    'token': { type: 'string', description: 'forge API token (defaults to GITHUB_TOKEN)' },
+    'token': { type: 'string', description: 'forge API token (defaults to env or CLI config)' },
     'repo': { type: 'string', short: 'r', description: 'repository (owner/name), defaults to origin' },
     'release-repo': { type: 'string', description: 'release repository, defaults to --repo' },
     'name': { type: 'string', description: 'release title' },
@@ -167,11 +171,11 @@ async function releaseNotes(args: string[]): Promise<number> {
   const json = values.json === true
   const say = json ? writeErr : console.log
   const tag = values.to ?? (await tagsAt('HEAD'))[0] ?? await git(['rev-parse', '--abbrev-ref', 'HEAD'])
-  const url = await publishReleaseNotes(tag, {
+  const published = await publishReleaseNotes(tag, {
     dry: values['dry-run'] === true,
     from: values.from,
     output: values.output,
-    token: values.token ?? process.env.GITHUB_TOKEN,
+    token: values.token,
     repo: values.repo,
     releaseRepo: values['release-repo'],
     name: values.name,
@@ -184,25 +188,18 @@ async function releaseNotes(args: string[]): Promise<number> {
     draft: values.draft,
     discordWebhook: values['discord-webhook'],
     assets: values.assets,
-    json,
     say,
   })
 
-  if (json && values['dry-run'] !== true) {
-    let status = 'released'
-
-    if (values.output !== undefined)
-      status = 'saved'
-    else if (url === null)
-      status = 'skipped'
-
-    printJson({ status, to: tag, url })
-  }
+  if (json)
+    printJson(published)
+  else if (published.status === 'dry-run')
+    console.log(published.notes)
 
   return 0
 }
 
-async function releaseUndo(args: string[]): Promise<number> {
+export async function releaseUndo(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, 'ft release undo [tag] [--note] [--force] [--yes] [--dry-run] [--json]', {
     'note': { type: 'boolean', description: 'also delete the release note on the forge' },
     'force': { type: 'boolean', description: 'reset HEAD even when already pushed to a remote branch' },
@@ -315,12 +312,6 @@ async function releaseUndo(args: string[]): Promise<number> {
 }
 
 export async function release(args: string[]): Promise<number> {
-  if (args[0] === 'notes')
-    return releaseNotes(args.slice(1))
-
-  if (args[0] === 'undo')
-    return releaseUndo(args.slice(1))
-
   const parsed = parse(args, usage, options, { exits: EXITS })
 
   const { values, positionals } = parsed
@@ -532,14 +523,13 @@ export async function release(args: string[]): Promise<number> {
       }
 
       if (values.notes === true) {
-        const notesUrl = await publishReleaseNotes(each.tag, {
+        const published = await publishReleaseNotes(each.tag, {
           discordWebhook: values['discord-webhook'],
           assets: values.assets,
-          json,
           say,
         })
 
-        notesUrls.set(each, notesUrl)
+        notesUrls.set(each, published.url)
       }
 
       await settleMilestone(version, each.tag, say)
@@ -555,6 +545,22 @@ export async function release(args: string[]): Promise<number> {
 
     throw error
   }
+}
+
+export const releaseCommand: Command = {
+  summary: 'bump, push branch & tags atomically, wait for CI/registry, publish notes (--notes) or undo',
+  defaultCommand: 'cut',
+  commands: {
+    cut: { run: release, summary: 'bump version, push branch & tags, wait for CI and registry' },
+    notes: { run: releaseNotes, summary: 'generate and publish conventional-commit release notes' },
+    undo: { run: releaseUndo, summary: 'remove a release tag, optional release note and unpushed commit' },
+  },
+  examples: [
+    ['ft release patch', 'cut a patch release from the default branch'],
+    ['ft release patch --changed', 'release every changed workspace package'],
+    ['ft release notes --dry-run', 'preview generated release notes'],
+    ['ft release undo --dry-run', 'preview undoing the latest release tag'],
+  ],
 }
 
 export { limits, testsPass } from './release-checks'

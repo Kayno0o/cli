@@ -104,21 +104,31 @@ async function checkedBashCall(command: string, input: HookInput, machine: Machi
     canSub: machine.has('sub'),
     read: machine.read,
     exists: machine.exists,
-    hasTrackedEnv: GIT_WORD.test(command) && GIT_PRINT_WORD.test(command) && await hasTrackedEnv(cwd, machine),
+    hasTrackedEnv: await commandPrintsTrackedEnv(command, cwd, machine.run),
     onError: (rule, error, each) => machine.log?.(`${new Date().toISOString()} ${rule} crashed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n  command: ${each}\n`),
   })
 
-  if (verdict.violations.length > 0 || verdict.packages.length === 0 || !machine.has('pkg'))
+  if (verdict.violations.length > 0 || !machine.has('pkg'))
     return deny(verdict.violations)
 
-  const checked = await machine.run(['pkg', 'check', ...verdict.packages], cwd)
+  const pkgViolation = await checkPackages(verdict.packages, cwd, machine.run)
+
+  return pkgViolation === null ? null : deny([pkgViolation])
+}
+
+// Runs `pkg check` on packages an install command adds, returning a violation when pkg refuses or fails to check them.
+export async function checkPackages(packages: readonly string[], cwd: string, run: Machine['run']): Promise<Violation | null> {
+  if (packages.length === 0)
+    return null
+
+  const checked = await run(['pkg', 'check', ...packages], cwd)
 
   if (checked.code === 0)
     return null
 
   const message = checked.code === 1 ? 'pkg refused what this adds, so it was not run' : `pkg check failed (exit ${checked.code}), so what this adds was not checked and it was not run`
 
-  return deny([{ rule: 'pkg', message: `${message}:\n${checked.text.trim()}` }])
+  return { rule: 'pkg', message: `${message}:\n${checked.text.trim()}` }
 }
 
 // Whether the repository tracks an env file, so a diff or a log of it would print secrets.
@@ -127,12 +137,6 @@ export async function commandPrintsTrackedEnv(command: string, cwd: string, run:
     return false
 
   const listed = await run(['git', 'ls-files', '-z', '--', ...TRACKED_ENV], cwd)
-
-  return listed.code === 0 && listed.text.split('\0').some(isEnvFile)
-}
-
-async function hasTrackedEnv(cwd: string, machine: Machine): Promise<boolean> {
-  const listed = await machine.run(['git', 'ls-files', '-z', '--', ...TRACKED_ENV], cwd)
 
   return listed.code === 0 && listed.text.split('\0').some(isEnvFile)
 }

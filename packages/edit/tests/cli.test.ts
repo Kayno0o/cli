@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -9,8 +9,8 @@ const CLI = new URL('../src/cli.ts', import.meta.url).pathname
 
 let dir = ''
 
-function sub(args: string[], stdin?: string) {
-  const result = Bun.spawnSync([process.execPath, CLI, ...args], { cwd: dir, env: { ...process.env }, stdin: stdin === undefined ? 'ignore' : Buffer.from(stdin), stdout: 'pipe', stderr: 'pipe' })
+function sub(args: string[], stdin?: string, env: Record<string, string> = {}) {
+  const result = Bun.spawnSync([process.execPath, CLI, ...args], { cwd: dir, env: { ...process.env, ...env }, stdin: stdin === undefined ? 'ignore' : Buffer.from(stdin), stdout: 'pipe', stderr: 'pipe' })
 
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() }
 }
@@ -469,10 +469,15 @@ describe('sub --word, --ext/--glob/--exclude, file:from-to, and --undo', () => {
     expect(read('src/ignored/c.ts')).toBe('old\n')
   })
 
-  test('file:from-to restricts replacements to the specified line range', () => {
+  test('file:from-to and file:from- restrict replacements to the specified line range', () => {
     file('a.ts', 'old\nold\nold\nold\n')
     expect(sub(['-f', 'old', '-t', 'new', '--all', 'a.ts:2-3']).code).toBe(0)
     expect(read('a.ts')).toBe('old\nnew\nnew\nold\n')
+
+    expect(sub(['-f', 'old', '-t', 'end', 'a.ts:4-']).code).toBe(0)
+    expect(read('a.ts')).toBe('old\nnew\nnew\nend\n')
+
+    expect(sub(['-f', 'old', '-t', 'x', 'a.ts:3-1'])).toMatchObject({ code: 2, err: expect.stringContaining('invalid line range') })
   })
 
   test('--undo restores the last sub run in the directory and refuses if edited afterward', () => {
@@ -486,6 +491,32 @@ describe('sub --word, --ext/--glob/--exclude, file:from-to, and --undo', () => {
     expect(read('a.ts')).toBe('before\n')
     expect(sub(['--undo']).code).toBe(1)
   })
+
+  test('--undo rejects conflicting flags and positional file arguments', () => {
+    file('a.ts', 'before\n')
+    expect(sub(['-f', 'before', '-t', 'after', 'a.ts']).code).toBe(0)
+
+    expect(sub(['--undo', '--from', 'a'])).toMatchObject({ code: 2, err: expect.stringContaining('--undo cannot be used with --from') })
+    expect(sub(['--undo', '--all'])).toMatchObject({ code: 2, err: expect.stringContaining('--undo cannot be used with --all') })
+    expect(sub(['--undo', '--glob', '*.ts'])).toMatchObject({ code: 2, err: expect.stringContaining('--undo cannot be used with --glob') })
+    expect(sub(['--undo', 'a.ts'])).toMatchObject({ code: 2, err: expect.stringContaining('--undo takes no file arguments') })
+    expect(read('a.ts')).toBe('after\n')
+  })
+
+  test('writes undo.json atomically with mode 0600', () => {
+    const stateHome = join(dir, 'state')
+    const subStateDir = join(stateHome, 'sub')
+    const undoPath = join(subStateDir, 'undo.json')
+
+    file('a.ts', 'before\n')
+    expect(sub(['-f', 'before', '-t', 'after', 'a.ts'], undefined, { XDG_STATE_HOME: stateHome }).code).toBe(0)
+    expect(statSync(undoPath).mode & 0o777).toBe(0o600)
+    expect(readdirSync(subStateDir)).toEqual(['undo.json'])
+
+    expect(sub(['--undo'], undefined, { XDG_STATE_HOME: stateHome }).code).toBe(0)
+    expect(statSync(undoPath).mode & 0o777).toBe(0o600)
+    expect(readdirSync(subStateDir)).toEqual(['undo.json'])
+  })
 })
 
 describe('sub misused', () => {
@@ -494,21 +525,40 @@ describe('sub misused', () => {
 
     const run = sub(['a.txt', 'old', 'new'])
 
-    expect(run.code).not.toBe(0)
+    expect(run.code).toBe(2)
     expect(run.err).toContain('no file old, no file new')
     expect(run.err).toContain('--from and --to')
     expect(read('a.txt')).toBe('old')
   })
 
-  test('fails at once on a stdin that stays open and silent', async () => {
+  test('--json reports a structured JSON error when later arguments are no files', () => {
+    file('a.txt', 'old')
+
+    const run = sub(['--json', 'a.txt', 'old', 'new'])
+
+    expect(run.code).toBe(2)
+    expect(run.out).toBe('')
+    expect(JSON.parse(run.err)).toMatchObject({
+      error: expect.stringContaining('--from and --to'),
+      code: 2,
+      command: 'sub',
+    })
+  })
+
+  test('fails at once on a stdin that stays open and silent, and returns JSON with --json', async () => {
     file('a.txt', 'old')
 
     const started = performance.now()
-    const proc = Bun.spawn([process.execPath, CLI, 'a.txt'], { cwd: dir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
+    const proc = Bun.spawn([process.execPath, CLI, '--json', 'a.txt'], { cwd: dir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
     const code = await proc.exited
+    const stderr = await new Response(proc.stderr).text()
 
-    expect(code).not.toBe(0)
-    expect(await new Response(proc.stderr).text()).toContain('--from and --to')
+    expect(code).toBe(2)
+    expect(JSON.parse(stderr)).toMatchObject({
+      error: expect.stringContaining('--from and --to'),
+      code: 2,
+      command: 'sub',
+    })
     expect(performance.now() - started).toBeLessThan(8000)
   }, 15_000)
 })

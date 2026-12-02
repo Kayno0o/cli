@@ -79,7 +79,7 @@ async function checkAll(names: string[], bins: boolean): Promise<Checked[]> {
   const unknown = names.filter(name => !ledger.some(entry => entry.name === name))
 
   if (unknown.length > 0)
-    fail(`dl installed or ran nothing named ${unknown.join(', ')}`, 2, 'dl ls lists what it did')
+    fail(`dl installed or ran nothing named ${unknown.join(', ')}`, 1, 'dl ls lists what it did')
 
   const entries = names.length === 0 ? ledger : ledger.filter(entry => names.includes(entry.name))
   const checked: Checked[] = []
@@ -102,7 +102,7 @@ const OUTDATED_USAGE = `dl outdated [name...] [options]: asks the source of each
 
 A server that gives an ETag or Last-Modified answers without sending the file again; otherwise the file is downloaded and its sha256 compared. A command installed from a release is behind once a release published after it is two weeks old.`
 
-const OUTDATED_EXITS: ExitRow[] = [[0, 'every one is current'], [1, 'one changed, or its source cannot be reached'], [2, 'a usage error']]
+const OUTDATED_EXITS: ExitRow[] = [[0, 'every one is current'], [1, 'one changed, its source cannot be reached, or a named entry was not found'], [2, 'a usage error']]
 
 export async function outdated(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, OUTDATED_USAGE, { bins: { type: 'boolean', description: 'only the commands --bin installed' }, json: jsonOption('[{name, kind, url, at, sha256, version?, state, now?, error?}], state current, changed or unreachable, now a release\'s tag or a sha256') }, {
@@ -140,7 +140,28 @@ const UPDATE_USAGE = `dl update [name...] [options]: downloads again what change
 
 Without names, every one whose source changed. A checksums file or a signature given at install is checked again; a sha256 given at install cannot pin a new file, so a script it pinned runs only with --yes. A script shows its diff and what it does, and runs with the arguments it had.`
 
-const UPDATE_EXITS: ExitRow[] = [[0, 'every one updated, or nothing changed'], [1, 'one failed to download, check, install or run'], [2, 'a usage error']]
+const UPDATE_EXITS: ExitRow[] = [[0, 'every one updated, or nothing changed'], [1, 'a named entry was not found, or one failed to download, check, install or run'], [2, 'a usage error']]
+
+interface PlannedUpdate {
+  name: string
+  kind: LedgerEntry['kind']
+  from: string
+  to: string
+}
+
+interface AppliedUpdate extends PlannedUpdate {
+  updated: boolean
+  error?: string
+}
+
+function planOf({ entry, freshness }: Checked & { freshness: { state: 'changed', now: string } }): PlannedUpdate {
+  return {
+    name: entry.name,
+    kind: entry.kind,
+    from: entry.version ?? entry.sha256.slice(0, 12),
+    to: entry.version === undefined ? freshness.now.slice(0, 12) : freshness.now,
+  }
+}
 
 // The dl arguments that fetch an entry again the way it was the first time.
 function argvOf(entry: LedgerEntry, yes: boolean): string[] {
@@ -161,7 +182,7 @@ export async function update(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, UPDATE_USAGE, {
     'yes': { type: 'boolean', description: 'run a changed script that no checksums file or signature pins' },
     'dry-run': { type: 'boolean', description: 'show what would be updated without downloading or installing' },
-    'json': jsonOption('{dryRun, updates: [{name, kind, from, to}]}'),
+    'json': jsonOption('{dryRun, updates: [{name, kind, from, to, updated?, error?}]}'),
   }, {
     positionals: ['[name...]'],
     exits: UPDATE_EXITS,
@@ -169,6 +190,7 @@ export async function update(args: string[]): Promise<number> {
   })
   const checked = await checkAll(positionals, false)
   const changed = checked.filter((item): item is Checked & { freshness: { state: 'changed', now: string } } => item.freshness.state === 'changed')
+  const json = values.json === true
   let code = 0
 
   for (const { entry, freshness } of checked) {
@@ -179,14 +201,9 @@ export async function update(args: string[]): Promise<number> {
   }
 
   if (values['dry-run'] === true) {
-    const plan = changed.map(({ entry, freshness }) => ({
-      name: entry.name,
-      kind: entry.kind,
-      from: entry.version ?? entry.sha256.slice(0, 12),
-      to: entry.version === undefined ? freshness.now.slice(0, 12) : freshness.now,
-    }))
+    const plan = changed.map(planOf)
 
-    if (values.json === true) {
+    if (json) {
       printJson({ dryRun: true, updates: plan })
 
       return code
@@ -201,7 +218,7 @@ export async function update(args: string[]): Promise<number> {
   }
 
   if (changed.length === 0) {
-    if (values.json === true)
+    if (json)
       printJson({ dryRun: false, updates: [] })
     else
       console.log('nothing changed')
@@ -209,20 +226,32 @@ export async function update(args: string[]): Promise<number> {
     return code
   }
 
-  for (const { entry } of changed) {
-    console.log(`\nupdating ${entry.name}`)
+  const updates: AppliedUpdate[] = []
+
+  for (const item of changed) {
+    const planned = planOf(item)
+
+    if (!json)
+      console.log(`\nupdating ${item.entry.name}`)
 
     try {
-      code = Math.max(code, await get(argvOf(entry, values.yes === true)))
+      const result = await get(argvOf(item.entry, values.yes === true), { quiet: json })
+
+      code = Math.max(code, result)
+      updates.push({ ...planned, updated: result === 0 })
     }
     catch (error) {
       if (!(error instanceof Exit))
         throw error
 
-      printError('dl update', `${entry.name}: ${error.message}`, error.hint)
+      printError('dl update', `${item.entry.name}: ${error.message}`, error.hint)
+      updates.push({ ...planned, updated: false, error: error.message })
       code = 1
     }
   }
+
+  if (json)
+    printJson({ dryRun: false, updates })
 
   return code
 }

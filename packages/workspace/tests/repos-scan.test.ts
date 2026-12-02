@@ -5,7 +5,7 @@ import process from 'node:process'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { $ } from 'bun'
 import { describe, expect, test } from 'bun:test'
-import { findRepos, inspect, reasonsOf } from '../src/repos-scan'
+import { fastForwardDirty, findRepos, inspect, reasonsOf } from '../src/repos-scan'
 
 const temp = tempDirs()
 
@@ -82,5 +82,36 @@ describe('inspect', () => {
     finally {
       chmodSync(join(root, 'secret'), 0o700)
     }
+  })
+})
+
+describe('fastForwardDirty', () => {
+  test('never pops an unrelated prior stash when nothing new was stashed', async () => {
+    const root = temp('ws-stash-')
+    const origin = join(root, 'origin.git')
+    const work = join(root, 'work')
+    const other = join(root, 'other')
+
+    await $`git init -q --bare -b main ${origin} && git clone -q ${origin} ${work}`.quiet()
+    await $`git -C ${work} config user.name t && git -C ${work} config user.email t@t && git -C ${work} config commit.gpgsign false`.quiet()
+    await Bun.write(join(work, 'a.txt'), 'v1\n')
+    await $`git -C ${work} add a.txt && git -C ${work} commit -q -m init && git -C ${work} push -q -u origin main`.quiet()
+
+    // Create a pre-existing stash in work, leaving work clean.
+    await Bun.write(join(work, 'a.txt'), 'prior-stash\n')
+    await $`git -C ${work} stash push -q -m prior-user-stash`.quiet()
+
+    // Advance origin from another clone and fetch in work.
+    await $`git clone -q ${origin} ${other}`.quiet()
+    await $`git -C ${other} config user.name t && git -C ${other} config user.email t@t && git -C ${other} config commit.gpgsign false`.quiet()
+    await Bun.write(join(other, 'remote.txt'), 'v2\n')
+    await $`git -C ${other} add remote.txt && git -C ${other} commit -q -m remote && git -C ${other} push -q origin main`.quiet()
+    await $`git -C ${work} fetch -q`.quiet()
+
+    // Calling fastForwardDirty when nothing is dirty must NOT pop prior-user-stash!
+    expect(await fastForwardDirty(work)).toBeUndefined()
+    expect(await Bun.file(join(work, 'a.txt')).text()).toBe('v1\n')
+    expect(await Bun.file(join(work, 'remote.txt')).text()).toBe('v2\n')
+    expect((await $`git -C ${work} stash list`.text()).trim()).toContain('prior-user-stash')
   })
 })

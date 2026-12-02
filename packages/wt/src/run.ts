@@ -41,19 +41,32 @@ const READY_TRIES = 60
 const testContainer = (worktree: Worktree) => `wt-${worktree.project.name}-test-db`
 
 // Symfony's test env reads .env (.env.dist without one), .env.test and .env.test.local, never .env.local.
-export function testDatabase(dir: string): TestDatabase {
+function testEnv(dir: string): Record<string, string> {
   const base = existsSync(join(dir, '.env')) ? '.env' : '.env.dist'
-  const env: Record<string, string> = Object.assign({}, ...[base, '.env.test', '.env.test.local'].map(file => readEnvFile(join(dir, file))))
+  const env: Record<string, string> = {}
 
-  if (env.DATABASE_URL === undefined || env.DATABASE_URL === '')
-    throw new WtError(`no DATABASE_URL in the test env files of ${dir}`)
+  for (const file of [base, '.env.test', '.env.test.local'])
+    Object.assign(env, readEnvFile(join(dir, file)))
 
-  const url = new URL(env.DATABASE_URL)
+  return env
+}
+
+function parseDatabaseUrl(dir: string, raw: string): TestDatabase {
+  const url = new URL(raw)
 
   if (!POSTGRES.test(url.protocol))
     throw new WtError(`wt run only starts Postgres, and ${dir} tests against ${url.protocol.slice(0, -1)}`)
 
   return { host: url.hostname, port: Number(url.port || DEFAULT_PORT), user: decodeURIComponent(url.username), password: decodeURIComponent(url.password) }
+}
+
+export function testDatabase(dir: string): TestDatabase {
+  const raw = testEnv(dir).DATABASE_URL
+
+  if (raw === undefined || raw === '')
+    throw new WtError(`no DATABASE_URL in the test env files of ${dir}`)
+
+  return parseDatabaseUrl(dir, raw)
 }
 
 // Doctrine's dbname_suffix (`_test%env(default::TEST_TOKEN)%`) gives each worktree a database of its own on the shared server.
@@ -297,16 +310,16 @@ export async function runTask(task: string, command: string[], project?: string)
     }
 
     const runDir = join(worktree.dir, run.dir)
-    const hasDatabase = existsSync(join(runDir, '.env')) || existsSync(join(runDir, '.env.dist')) || existsSync(join(runDir, '.env.test'))
+    const databaseUrl = testEnv(runDir).DATABASE_URL
 
-    if (!hasDatabase) {
+    if (databaseUrl === undefined || databaseUrl === '') {
       return runInherit(command, {
         cwd: runDir,
         env: { ...process.env, ...run.env, WT_TASK: worktree.task, WT_PORT: String(worktree.clientPort), TEST_TOKEN: testToken(worktree.task) },
       })
     }
 
-    const database = testDatabase(runDir)
+    const database = parseDatabaseUrl(runDir, databaseUrl)
     const plan = runPlan(worktree, run, await cachedRunInputs(worktree, run, database.host), database, userInfo(), Boolean(process.stdin.isTTY && process.stdout.isTTY))
 
     await provision(worktree, run, plan, await answeringDatabase(plan, database) ?? await ensureDatabase(plan, database))

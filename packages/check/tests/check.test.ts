@@ -1,10 +1,11 @@
 import { mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Exit } from '@kaynooo/cli-kit'
+import * as errors from '@kaynooo/cli-kit/errors'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { check } from '../src/check'
-
+import { MISE_FILES } from '../src/manifests'
 import { discover } from '../src/steps'
 
 const temp = tempDirs()
@@ -408,5 +409,139 @@ describe('check multi-runner, workspaces, config, fail-fast, retry', () => {
 
     expect(retried.result).toBe(0)
     expect(retried.out).toContain('ok    test')
+  })
+
+  test('Makefile discovery follows includes and ignores variable assignments and define blocks', async () => {
+    const dir = temp('check-make-inc-')
+
+    mkdirSync(join(dir, 'mk'), { recursive: true })
+    writeFileSync(join(dir, 'Makefile'), [
+      'IMAGE = registry:5000/app',
+      'define HELP',
+      'check: not a target',
+      'endef',
+      '-include mk/*.mk missing.mk',
+      '',
+    ].join('\n'))
+    writeFileSync(join(dir, 'mk/ci.mk'), 'lint:\n\ttrue\n\ntest:\n\ttrue\n')
+
+    const steps = await discover(dir)
+
+    expect(steps.map(step => [step.name, step.command])).toEqual([['lint', 'make lint'], ['test', 'make test']])
+    expect(MISE_FILES).toHaveLength(10)
+    expect(MISE_FILES).toContain('.mise-tasks')
+    expect(MISE_FILES).toContain('.config/mise')
+  })
+
+  test('--no-parallel overrides parallel: true in .checkrc.json and conflicts with --parallel', async () => {
+    const dir = temp('check-no-parallel-')
+
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { check: 'sleep 0.3; echo first', test: 'sleep 0.3; echo second' } }))
+    writeFileSync(join(dir, '.checkrc.json'), JSON.stringify({ parallel: true }))
+
+    const started = Date.now()
+    const { result } = await capture(async () => check(['--no-slot', '--no-parallel'], dir))
+
+    expect(result).toBe(0)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(550)
+    expect(await failure(check(['--parallel', '--no-parallel'], dir))).toContain('exclude each other')
+    expect(await failure(check(['--fix', '--no-parallel'], dir))).toContain('--no-parallel does not apply to --fix')
+    expect(await failure(check(['--fix', '--no-slot'], dir))).toContain('--no-slot does not apply to --fix')
+  })
+
+  test('parseErrors is called only once per failing step', async () => {
+    const spy = spyOn(errors, 'parseErrors')
+
+    try {
+      const { result } = await capture(async () => check(['--no-slot', '--only', 'lint'], repo('js')))
+
+      expect(result).toBe(1)
+      expect(spy).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      spy.mockRestore()
+    }
+  })
+
+  test('--watch --json emits NDJSON without prose watching line', async () => {
+    const dir = temp('check-watch-json-')
+    const cli = new URL('../src/cli.ts', import.meta.url).pathname
+
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { check: 'echo ok' } }))
+    writeFileSync(join(dir, 'index.ts'), 'export const v = 1\n')
+
+    const proc = Bun.spawn([process.execPath, cli, '--watch', '--json', '--no-slot'], {
+      cwd: dir,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { ...process.env, XDG_RUNTIME_DIR: RUNTIME, NO_COLOR: '1' },
+    })
+
+    const reader = proc.stdout.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const lines: string[] = []
+    let onLine: (() => void) | undefined
+
+    const pump = (async () => {
+      for (;;) {
+        const next = await reader.read()
+
+        if (next.done)
+          break
+
+        buffer += decoder.decode(next.value, { stream: true })
+
+        for (;;) {
+          const nl = buffer.indexOf('\n')
+
+          if (nl === -1)
+            break
+
+          const line = buffer.slice(0, nl).trim()
+
+          buffer = buffer.slice(nl + 1)
+
+          if (line !== '') {
+            lines.push(line)
+            onLine?.()
+          }
+        }
+      }
+    })()
+
+    const waitForLines = async (count: number) => {
+      while (lines.length < count) {
+        await new Promise<void>((resolve) => {
+          onLine = resolve
+        })
+      }
+    }
+
+    try {
+      await waitForLines(1)
+      // Give fs.watch a moment to attach after the initial run finishes.
+      await Bun.sleep(100)
+      writeFileSync(join(dir, 'index.ts'), 'export const v = 2\n')
+      await waitForLines(2)
+    }
+    finally {
+      proc.kill('SIGTERM')
+      await proc.exited
+      await pump
+      reader.releaseLock()
+    }
+
+    expect(lines.length).toBeGreaterThanOrEqual(2)
+
+    for (const line of lines) {
+      expect(line).not.toContain('watching for changes')
+
+      const parsed = JSON.parse(line) as { name: string, ok: boolean }[]
+
+      expect(parsed).toHaveLength(1)
+      expect(parsed[0]?.name).toBe('check')
+      expect(parsed[0]?.ok).toBe(true)
+    }
   })
 })

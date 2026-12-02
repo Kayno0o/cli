@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
-import { analyzeDeps, parseJsonc, resolveLocal, TsConfigResolver } from '../src/deps'
+import { analyzeDeps, findCyclesFrom, parseJsonc, resolveLocal, TsConfigResolver } from '../src/deps'
 
 const temp = tempDirs()
 const CLI = [new URL('../src/cli.ts', import.meta.url).pathname, 'deps']
@@ -181,5 +181,38 @@ describe('tsconfig alias resolution', () => {
       cycles: [['src/a.ts', 'src/b.ts', 'src/a.ts']],
       unusedExports: [],
     })
+  })
+})
+
+describe('cycle detection', () => {
+  test('finds distinct cycles sharing intermediate nodes', async () => {
+    const dir = temp('deps-shared-cycles-')
+
+    write(dir, 'src/a.ts', 'import { b } from "./b"\nimport { c } from "./c"\nexport const a = () => b() + c()\n')
+    write(dir, 'src/b.ts', 'import { d } from "./d"\nexport const b = () => d()\n')
+    write(dir, 'src/c.ts', 'import { d } from "./d"\nexport const c = () => d()\n')
+    write(dir, 'src/d.ts', 'import { a } from "./a"\nexport const d = () => a()\n')
+
+    const [report] = await analyzeDeps(['src/a.ts'], dir)
+
+    expect(report?.cycles).toEqual([
+      ['src/a.ts', 'src/b.ts', 'src/d.ts', 'src/a.ts'],
+      ['src/a.ts', 'src/c.ts', 'src/d.ts', 'src/a.ts'],
+    ])
+  })
+
+  test('unblocks transitively blocked nodes when an alternate path finds a cycle', () => {
+    const graph = new Map<string, string[]>([
+      ['a', ['b', 'c']],
+      ['b', ['c', 'e']],
+      ['c', ['d']],
+      ['d', ['b']],
+      ['e', ['a']],
+    ])
+
+    expect(findCyclesFrom('a', graph)).toEqual([
+      ['a', 'b', 'e', 'a'],
+      ['a', 'c', 'd', 'b', 'e', 'a'],
+    ])
   })
 })

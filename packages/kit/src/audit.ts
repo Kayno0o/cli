@@ -15,6 +15,7 @@ export interface LockedPackage {
 
 export interface AuditFinding {
   package: string
+  version?: string
   severity: Severity
   advisories: AdvisoryRow[]
   scope: 'prod' | 'dev'
@@ -464,6 +465,7 @@ export async function osvQueryLocked(
 
     findings.push({
       package: each.name,
+      version: each.version,
       severity: advisories.reduce((worst, row) => severityRank(row.severity) > severityRank(worst) ? row.severity : worst, advisories[0]!.severity),
       advisories,
       scope: each.prod ? 'prod' : 'dev',

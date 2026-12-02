@@ -24,7 +24,7 @@ function row(service: Service): Row {
 // The service picked and the key that picked it, enter's being empty; undefined on escape.
 export async function pickService(services: Service[]): Promise<{ service: Service, key: string } | undefined> {
   const picked = await pick(services.map(row), {
-    prompt: 'dx> ',
+    prompt: 'dc> ',
     header: 'enter shell or up, ctrl-l logs, ctrl-r restart, ctrl-x stop, ctrl-b rebuild',
     expect: Object.keys(KEYS),
     searched: 1,

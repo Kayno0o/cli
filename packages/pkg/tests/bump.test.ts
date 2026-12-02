@@ -2,10 +2,10 @@ import type { Ran } from '@kaynooo/cli-kit'
 import type { BumpSettings } from '../src/commands/bump'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { Exit } from '@kaynooo/cli-kit'
+import { Exit, stripAnsi } from '@kaynooo/cli-kit'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { bumpConsumers, checkAndCommit, choosePlan, lockfileOf, servedVersion, vet } from '../src/commands/bump'
+import { bump, bumpConsumers, checkAndCommit, choosePlan, lockfileOf, servedVersion, vet } from '../src/commands/bump'
 import { addCommand, findConsumers, isLocal } from '../src/consumers'
 import { loadExcluded } from '../src/excluded'
 
@@ -110,10 +110,10 @@ describe('bumpConsumers', () => {
       [['pnpm', 'add', '--save-exact', `${NAME}@0.8.0`], join(root, 'app')],
       [['bun', 'add', '--dev', '--exact', '--no-cache', `${NAME}@0.8.0`], join(root, 'kay')],
     ])
-    expect(out).toContain('done already on 0.8.0')
-    expect(out).toContain('app ^0.8.0 -> 0.8.0')
-    expect(out).toContain('kay 0.7.3 -> 0.8.0')
-    expect(out).toContain('1 non-registry dependency (workspace:, file:, git, URL, alias, catalog:) left as they are')
+    expect(stripAnsi(out)).toContain('done already on 0.8.0')
+    expect(stripAnsi(out)).toContain('app ^0.8.0 -> 0.8.0')
+    expect(stripAnsi(out)).toContain('kay 0.7.3 -> 0.8.0')
+    expect(stripAnsi(out)).toContain('1 non-registry dependency (workspace:, file:, git, URL, alias, catalog:) left as they are')
   })
 
   test('reports a failed install and returns false', async () => {
@@ -146,8 +146,8 @@ describe('bumpConsumers --all-consumers', () => {
     expect(ran.map(([argv]) => argv[0])).toEqual(['git', 'pnpm', 'check', 'gc', 'git', 'bun', 'check', 'gc'])
     expect(ran[3]).toEqual([['gc', `chore(deps): bump ${NAME} to 0.8.0`, '--', 'package.json', 'pnpm-lock.yaml'], join(root, 'app')])
     expect(ran[7]).toEqual([['gc', `chore(deps): bump ${NAME} to 0.8.0`, '--', 'package.json', 'bun.lock'], join(root, 'kay')])
-    expect(out).toContain('kay 0.7.3 -> 0.8.0, checked and committed')
-    expect(out).toContain('summary 2 bumped and committed, 0 bumped and failing, 2 skipped')
+    expect(stripAnsi(out)).toContain('kay 0.7.3 -> 0.8.0, checked and committed')
+    expect(stripAnsi(out)).toContain('summary 2 bumped and committed, 0 bumped and failing, 2 skipped')
   })
 
   test('leaves a folder whose check fails uncommitted and returns false', async () => {
@@ -156,8 +156,8 @@ describe('bumpConsumers --all-consumers', () => {
 
     expect(result).toBe(false)
     expect(ran.map(([argv]) => argv[0])).toEqual(['git', 'pnpm', 'check', 'git', 'bun', 'check'])
-    expect(err).toContain('kay 0.7.3 -> 0.8.0, left uncommitted: check exited 1: check broke')
-    expect(out).toContain('summary 0 bumped and committed, 2 bumped and failing (app, kay), 2 skipped')
+    expect(stripAnsi(err)).toContain('kay 0.7.3 -> 0.8.0, left uncommitted: check exited 1: check broke')
+    expect(stripAnsi(out)).toContain('summary 0 bumped and committed, 2 bumped and failing (app, kay), 2 skipped')
   })
 
   test('a monorepo package commits the lockfile at its root', async () => {
@@ -176,7 +176,7 @@ describe('bumpConsumers --all-consumers', () => {
     const { out } = await capture(async () => bumpConsumers(NAME, '0.8.0', settings({ run, isAll: true, isDryRun: true })))
 
     expect(ran).toEqual([])
-    expect(out).toContain(`kay would run bun add --dev --exact --no-cache ${NAME}@0.8.0, then check, then gc 'chore(deps): bump ${NAME} to 0.8.0'`)
+    expect(stripAnsi(out)).toContain(`kay would run bun add --dev --exact --no-cache ${NAME}@0.8.0, then check, then gc 'chore(deps): bump ${NAME} to 0.8.0'`)
   })
 })
 
@@ -317,7 +317,7 @@ describe('bumpConsumers guards', () => {
     expect(ran.map(argv => argv[0])).toEqual(['git', 'git'])
     expect(ran[0]).toEqual(['git', 'status', '--porcelain', '--', 'package.json', 'pnpm-lock.yaml'])
     expect(ran[1]).toEqual(['git', 'status', '--porcelain', '--', 'package.json', 'bun.lock'])
-    expect(err).toContain('kay package.json or its lockfile has uncommitted changes')
+    expect(stripAnsi(err)).toContain('kay package.json or its lockfile has uncommitted changes')
   })
 
   test('leaves a peer range and every non-registry spec as it is', async () => {
@@ -421,7 +421,7 @@ describe('an npm alias of the package', () => {
 
     expect(result).toBe(true)
     expect(ran).toEqual([`shop: --dev --exact --no-cache kay@npm:${KAY}@1.88.0`, `site: --no-cache kay@npm:${KAY}@~1.88.0`])
-    expect(out).toContain('blog already on 1.88.0')
+    expect(stripAnsi(out)).toContain('blog already on 1.88.0')
 
     ran.length = 0
     await capture(async () => bumpConsumers(KAY, '1.88.0', settings({ run, only: ['s*'], except: ['shop'] })))
@@ -474,5 +474,85 @@ describe('an npm alias of the package', () => {
 
     expect(out).toContain('did you mean')
     expect(out).toContain('@kaynooo/kayjs')
+  })
+})
+
+describe('pkg bump --json and help', () => {
+  const OLD = '2020-01-01T00:00:00.000Z'
+  const served = (version: string, more: Record<string, unknown> = {}, published = OLD): NonNullable<BumpSettings['fetcher']> => async (url) => {
+    if (url.endsWith('/bulk'))
+      return Response.json({})
+
+    return Response.json({ 'name': NAME, 'dist-tags': { latest: version }, 'time': { [version]: published }, 'versions': { [version]: { version, license: 'MIT', ...more } } })
+  }
+
+  test('prints structured JSON for dry-run, success, failed install and blocked vetting without human noise', async () => {
+    const ran: string[][] = []
+    const okRun: NonNullable<BumpSettings['run']> = async (argv) => {
+      ran.push(argv)
+
+      return Promise.resolve({ code: 0, text: '', output: '', chunks: [] } as unknown as Ran)
+    }
+
+    const dry = await capture(async () => bump([NAME, '0.8.0', '--root', root, '--dry-run', '--json'], { fetcher: served('0.8.0'), run: okRun, configs: [], pkgSettings: {} }))
+
+    expect(dry.result).toBe(0)
+    expect(dry.err).toBe('')
+    expect(ran).toEqual([])
+    expect(JSON.parse(dry.out)).toMatchObject({
+      name: NAME,
+      version: '0.8.0',
+      ok: true,
+      dryRun: true,
+    })
+
+    const applied = await capture(async () => bump([NAME, '0.8.0', '--root', root, '--json'], { fetcher: served('0.8.0'), run: okRun, configs: [], pkgSettings: {} }))
+
+    expect(applied.result).toBe(0)
+    expect(applied.err).toBe('')
+
+    const appliedJson = JSON.parse(applied.out) as { ok: boolean, consumers: { dir: string, manager: string, status: string }[] }
+
+    expect(appliedJson.ok).toBe(true)
+    expect(appliedJson.consumers.map(each => [each.dir, each.manager, each.status])).toEqual([
+      ['app', 'pnpm', 'bumped'],
+      ['done', 'bun', 'skipped'],
+      ['kay', 'bun', 'bumped'],
+      ['tools/packages/a', 'bun', 'skipped'],
+    ])
+
+    const failed = await capture(async () => bump([NAME, '0.8.0', '--root', root, '--json'], {
+      fetcher: served('0.8.0'),
+      configs: [],
+      pkgSettings: {},
+      run: async () => Promise.resolve({ code: 1, text: 'install exploded\n', output: '', chunks: [] } as unknown as Ran),
+    }))
+
+    expect(failed.result).toBe(1)
+    expect(failed.err).toBe('')
+
+    const failedJson = JSON.parse(failed.out) as { ok: boolean, consumers: { dir: string, status: string, error?: string }[] }
+
+    expect(failedJson.ok).toBe(false)
+    expect(failedJson.consumers.find(each => each.dir === 'kay')).toMatchObject({ status: 'failed' })
+    expect(failedJson.consumers.find(each => each.dir === 'kay')?.error).toContain('install exploded')
+
+    const blocked = await capture(async () => bump([NAME, '0.8.0', '--root', root, '--json'], {
+      fetcher: served('0.8.0'),
+      configs: [],
+      pkgSettings: { licenses: ['Apache-2.0'] },
+      run: okRun,
+    }))
+
+    expect(blocked.result).toBe(1)
+    expect(blocked.err).toBe('')
+    expect(JSON.parse(blocked.out)).toMatchObject({ name: NAME, version: '0.8.0', ok: false, blocked: true, consumers: [] })
+  })
+
+  test('help text describes multi-manager installs rather than hardcoding bun add', () => {
+    const out = Bun.spawnSync([process.execPath, CLI, 'bump', '--help'], { stdout: 'pipe', stderr: 'pipe' }).stdout.toString()
+
+    expect(out).not.toContain('bun add --exact --no-cache')
+    expect(out).toContain('--json')
   })
 })

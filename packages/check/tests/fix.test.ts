@@ -197,6 +197,55 @@ describe('check --fix', () => {
       delete process.env.KAYNOOO_CLI_FIX
     }
   })
+
+  test('honors positional target paths, workspace names, and check fix alias', async () => {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ workspaces: ['packages/*'], scripts: { 'lint:fix': 'echo root > root.txt' } }))
+    mkdirSync(join(dir, 'packages/alpha'), { recursive: true })
+    mkdirSync(join(dir, 'packages/beta'), { recursive: true })
+    writeFileSync(join(dir, 'packages/alpha/package.json'), JSON.stringify({ name: '@demo/alpha', scripts: { 'lint:fix': 'echo alpha > fixed.txt' } }))
+    writeFileSync(join(dir, 'packages/beta/package.json'), JSON.stringify({ name: '@demo/beta', scripts: { 'lint:fix': 'echo beta > fixed.txt' } }))
+
+    const listed = JSON.parse((await capture(async () => check(['--fix', 'packages/alpha', '--list', '--json'], dir))).out) as { name: string, command: string }[]
+
+    expect(listed.map(each => each.name)).toEqual(['packages/alpha/lint:fix'])
+
+    const ran = await capture(async () => check(['fix', 'alpha'], dir))
+
+    expect(ran.result).toBe(0)
+    expect(await Bun.file(join(dir, 'packages/alpha/fixed.txt')).exists()).toBe(true)
+    expect(await Bun.file(join(dir, 'packages/beta/fixed.txt')).exists()).toBe(false)
+    expect(await Bun.file(join(dir, 'root.txt')).exists()).toBe(false)
+  })
+
+  test('discovers workspace fixers when root has none, and honors .checkrc.json fixers and timeout', async () => {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }))
+    mkdirSync(join(dir, 'packages/alpha'), { recursive: true })
+    writeFileSync(join(dir, 'packages/alpha/package.json'), JSON.stringify({ scripts: { 'lint:fix': 'echo original' } }))
+    writeFileSync(join(dir, 'packages/alpha/Makefile'), 'a:\n\ttrue\n')
+    writeFileSync(join(dir, 'packages/alpha/.checkrc.json'), JSON.stringify({
+      fixers: { 'makefile': null, 'lint:fix': 'echo overridden > out.txt', 'extra': 'echo extra > extra.txt' },
+      timeout: 'bad-duration',
+    }))
+
+    expect(await failure(check(['--fix', 'packages/alpha', '--list'], dir))).toContain('timeout')
+
+    writeFileSync(join(dir, 'packages/alpha/.checkrc.json'), JSON.stringify({
+      fixers: { 'makefile': null, 'lint:fix': 'echo overridden > out.txt', 'extra': 'echo extra > extra.txt' },
+    }))
+
+    const listed = JSON.parse((await capture(async () => check(['--fix', '--list', '--json'], dir))).out) as { name: string, command: string, source: string }[]
+
+    expect(listed).toEqual([
+      { name: 'packages/alpha/lint:fix', command: 'echo overridden > out.txt', source: '.checkrc.json' },
+      { name: 'packages/alpha/extra', command: 'echo extra > extra.txt', source: '.checkrc.json' },
+    ])
+
+    const ran = await capture(async () => check(['--fix'], dir))
+
+    expect(ran.result).toBe(0)
+    expect(await Bun.file(join(dir, 'packages/alpha/out.txt')).text()).toBe('overridden\n')
+    expect(await Bun.file(join(dir, 'packages/alpha/extra.txt')).text()).toBe('extra\n')
+  })
 })
 
 describe('changedFiles', () => {

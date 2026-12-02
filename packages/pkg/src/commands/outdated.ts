@@ -36,7 +36,7 @@ const options = {
   'major': { type: 'boolean', description: 'with --apply, include major updates too (default skips major)' },
   'advisories': { type: 'boolean', default: true, description: 'check current versions for known advisories (--no-advisories skips)' },
   ...limitOptions(OUTDATED_LIMIT),
-  'json': jsonOption('[{name, workspace?, kind, spec, current, safe, change, published, latest?, advisories?}]'),
+  'json': jsonOption('[{name, workspace?, kind, spec, current, safe, change, published, latest?, advisories?, ok?, error?}]'),
 } as const
 
 export interface Outdated {
@@ -50,6 +50,17 @@ export interface Outdated {
   published?: string | undefined
   latest?: string | undefined
   advisories?: number | undefined
+}
+
+export interface AppliedOutdated extends Outdated {
+  ok: boolean
+  error?: string | undefined
+}
+
+export interface OutdatedCommandContext {
+  fetcher?: Fetcher | undefined
+  now?: number | undefined
+  run?: ((argv: string[], cwd: string) => Promise<Ran>) | undefined
 }
 
 export interface OutdatedContext {
@@ -167,7 +178,7 @@ export async function outdated(manifest: string, context: OutdatedContext): Prom
   return rows
 }
 
-export async function outdatedCommand(args: string[], testRun?: (argv: string[], cwd: string) => Promise<Ran>): Promise<number> {
+export async function outdatedCommand(args: string[], testContext?: OutdatedCommandContext): Promise<number> {
   const { values, positionals: [dir = '.'] } = parse(args, usage, options, { allowNegative: true, positionals: ['[dir]'], exits: EXITS })
   const asked = resolve(dir)
   const folder = nearestWith(asked, 'package.json')
@@ -189,6 +200,8 @@ export async function outdatedCommand(args: string[], testRun?: (argv: string[],
   for (const target of allTargets) {
     const found = await outdated(target.text, {
       dir: folder,
+      fetcher: testContext?.fetcher,
+      now: testContext?.now,
       minAgeDays,
       concurrency: settings.concurrency,
       locked,
@@ -236,25 +249,49 @@ export async function outdatedCommand(args: string[], testRun?: (argv: string[],
 
     const detected = detectManager(folder)
     const jsManager = detected === 'pnpm' || detected === 'yarn' || detected === 'npm' ? detected : 'bun'
-    const run = testRun ?? (async (argv, cwd) => runCommand(argv, { cwd }))
-    let failed = 0
+    const run = testContext?.run ?? (async (argv, cwd) => runCommand(argv, { cwd }))
+    const groups = new Map<string, { workspace: string | undefined, kind: Kind, rows: Outdated[] }>()
 
     for (const row of chosen) {
-      const where = row.workspace === undefined ? folder : join(folder, row.workspace)
-      const argv = addCommand({ dir: row.workspace ?? '.', path: join(where, 'package.json'), kind: row.kind, spec: row.spec, manager: jsManager }, row.name, row.safe)
+      const key = `${row.workspace ?? ''}\0${row.kind}`
+      const group = groups.get(key) ?? { workspace: row.workspace, kind: row.kind, rows: [] }
+
+      group.rows.push(row)
+      groups.set(key, group)
+    }
+
+    const applied: AppliedOutdated[] = []
+    let failed = 0
+
+    for (const { workspace, kind, rows: batch } of groups.values()) {
+      const where = workspace === undefined ? folder : join(folder, workspace)
+      const prefix = addCommand({ dir: workspace ?? '.', path: join(where, 'package.json'), kind, spec: '', manager: jsManager }, '__placeholder__', '0.0.0').slice(0, -1)
+      const argv = [...prefix, ...batch.map(row => `${row.name}@${row.safe}`)]
       const ran = await run(argv, where)
 
       if (ran.code !== 0) {
         failed++
-        problem(row.name, `${argv.join(' ')} exited ${ran.code}`)
+        const detail = ran.text.trim().split('\n').at(-1)
+        const error = detail !== undefined && detail !== '' ? `${argv.join(' ')} exited ${ran.code}: ${detail}` : `${argv.join(' ')} exited ${ran.code}`
+
+        for (const row of batch)
+          applied.push({ ...row, ok: false, error })
+
+        if (values.json !== true)
+          problem(batch.map(row => row.workspace === undefined ? row.name : `${row.workspace}/${row.name}`).join(', '), error)
       }
-      else if (values.json !== true) {
-        ok(row.workspace === undefined ? row.name : `${row.workspace}/${row.name}`, `${row.current} -> ${row.safe}`)
+      else {
+        for (const row of batch) {
+          applied.push({ ...row, ok: true })
+
+          if (values.json !== true)
+            ok(row.workspace === undefined ? row.name : `${row.workspace}/${row.name}`, `${row.current} -> ${row.safe}`)
+        }
       }
     }
 
     if (values.json === true)
-      printJson(chosen)
+      printJson(applied)
 
     return failed > 0 ? 1 : 0
   }

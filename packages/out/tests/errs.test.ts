@@ -1,5 +1,6 @@
 import { chmodSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { stripAnsi } from '@kaynooo/cli-kit'
 import { parseErrors } from '@kaynooo/cli-kit/errors'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
@@ -321,8 +322,8 @@ describe('errs', () => {
     expect(errorsOnly.out.trim().split('\n')).toHaveLength(1)
     expect(errorsOnly.out).toContain('expected \';\'')
     expect(summary.out).toContain('1 error, 2 warnings across 2 files')
-    expect(byFile.out).toContain('src/main.c (2)')
-    expect(byRule.out).toContain('-Wunused-variable (1)')
+    expect(stripAnsi(byFile.out)).toContain('src/main.c (2)')
+    expect(stripAnsi(byRule.out)).toContain('-Wunused-variable (1)')
   })
 
   test('--unrecognised prints lines no parser recognised, and a missing log path errors cleanly instead of executing', async () => {
@@ -346,6 +347,30 @@ describe('errs', () => {
     }
 
     expect(caught).toMatchObject({ message: 'no file definitely-missing.log', code: 2 })
+
+    // A missing path whose basename happens to match an executable on PATH (like `test`) must not silently execute it.
+    let missingCommandWord: unknown
+
+    try {
+      await errs(['test'], dir)
+    }
+    catch (error) {
+      missingCommandWord = error
+    }
+
+    expect(missingCommandWord).toMatchObject({ message: 'no file test', code: 2 })
+
+    // --summary and --group-by conflict.
+    let conflict: unknown
+
+    try {
+      await errs([path, '--summary', '--group-by', 'file'], dir)
+    }
+    catch (error) {
+      conflict = error
+    }
+
+    expect(conflict).toMatchObject({ message: expect.stringContaining('cannot be used with'), code: 2 })
   })
 })
 

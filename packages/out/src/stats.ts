@@ -1,7 +1,10 @@
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
 import { CLI_FOLDER, stateHome, table } from '@kaynooo/cli-kit'
+
+// Cap before trimming stats.jsonl to the newest half of lines, matching kit's usage log.
+export const MAX_STATS_BYTES = 2 * 1024 * 1024
 
 // A rough count, close enough for a running total: no tokenizer is shipped or called.
 const BYTES_PER_TOKEN = 4
@@ -57,11 +60,27 @@ export function commandKey(command: readonly string[]): string {
   return words.join(' ')
 }
 
+// Keeps the newest half of lines once the stats file passes `maxBytes`, best effort and atomic via rename.
+function trimStats(path: string, maxBytes: number): void {
+  const info = statSync(path, { throwIfNoEntry: false })
+
+  if (info === undefined || info.size <= maxBytes)
+    return
+
+  const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean)
+  const kept = `${lines.slice(Math.floor(lines.length / 2)).join('\n')}\n`
+  const temp = `${path}.${process.pid}.tmp`
+
+  writeFileSync(temp, kept, { mode: 0o600 })
+  renameSync(temp, path)
+}
+
 // Appends the run to the stats, best effort: a stats file that cannot be written never changes what `out` prints or exits with.
-export function record(entry: Entry, path = statsPath()): void {
+export function record(entry: Entry, path = statsPath(), maxBytes = MAX_STATS_BYTES): void {
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     appendFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 })
+    trimStats(path, maxBytes)
   }
   catch {}
 }

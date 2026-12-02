@@ -1,9 +1,10 @@
 import type { Host } from '../src/checks'
 import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { stripAnsi } from '@kaynooo/cli-kit'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { checkBun, checkDeadBins, checkDlBins, checkHooks, checkNeeds, checkTea, checkTool, checkWorkspace, runChecks, TOOLS } from '../src/checks'
+import { checkBun, checkDeadBins, checkDlBins, checkForge, checkHooks, checkNeeds, checkTool, checkWorkspace, runChecks, TOOLS } from '../src/checks'
 import { configReport } from '../src/config-report'
 import { main } from '../src/doctor'
 import { planFixes } from '../src/fix'
@@ -165,7 +166,7 @@ describe('runChecks', () => {
   })
 })
 
-describe('checkTea', () => {
+describe('checkForge', () => {
   const xdg = process.env.XDG_CONFIG_HOME
 
   beforeEach(() => {
@@ -176,53 +177,39 @@ describe('checkTea', () => {
       process.env.XDG_CONFIG_HOME = xdg
   })
 
-  const logins = { 'tea login list -o json': { stdout: JSON.stringify([{ name: 'forge', url: 'https://git.kaynooo.fr' }]) } }
   const configureForge = () => write(join(home, '.config', 'kaynooo-cli', 'config.json'), { forge: 'git.kaynooo.fr' })
 
-  test('passes a login reaching the forge', async () => {
-    expect(await checkTea(fakeHost({ ...logins, 'tea api --login forge version': { stdout: '{"version":"16.0.6"}' } }))).toEqual({ check: 'tea', ok: true, detail: 'logged in to git.kaynooo.fr as forge, Forgejo 16.0.6' })
+  test('never requires tea or gt binaries and passes cleanly when no token is configured', () => {
+    const result = checkForge(fakeHost({}, []), {})
+
+    expect(result).toMatchObject({ check: 'forge', ok: true })
+    expect(result.detail).not.toContain('not installed')
   })
 
-  test('takes any login when config.json names no forge', async () => {
-    const other = { 'tea login list -o json': { stdout: JSON.stringify([{ name: 'mine', url: 'https://git.example.org' }]) }, 'tea api --login mine version': { stdout: '{"version":"16.0.6"}' } }
+  test('detects tokens from tea/gh/glab config files and env without exposing them', () => {
+    mkdirSync(join(home, '.config', 'tea'), { recursive: true })
+    writeFileSync(join(home, '.config', 'tea', 'config.yml'), 'logins:\n  - name: forge\n    url: https://git.kaynooo.fr\n    token: super-secret-tea\n')
+    mkdirSync(join(home, '.config', 'gh'), { recursive: true })
+    writeFileSync(join(home, '.config', 'gh', 'hosts.yml'), 'github.com:\n  oauth_token: super-secret-gh\n')
+    mkdirSync(join(home, '.config', 'glab-cli'), { recursive: true })
+    writeFileSync(join(home, '.config', 'glab-cli', 'config.yml'), 'hosts:\n  gitlab.com:\n    token: !!null super-secret-glab\n')
 
-    expect(await checkTea(fakeHost(other))).toMatchObject({ ok: true, detail: 'logged in to git.example.org as mine, Forgejo 16.0.6' })
-    expect(await checkTea(fakeHost({ 'tea login list -o json': { stdout: '[]' } }))).toMatchObject({ ok: false, detail: 'no tea login', fix: 'tea login add --url https://<forge> --oauth' })
+    const result = checkForge(fakeHost({}, []), {})
+
+    expect(result).toEqual({ check: 'forge', ok: true, detail: 'direct HTTP auth: forgejo (git.kaynooo.fr), github (github.com), gitlab (gitlab.com)' })
+    expect(JSON.stringify(result)).not.toContain('super-secret')
   })
 
-  test('takes another host of the forge from forgeHosts in doctor.json', async () => {
-    const other = { 'tea login list -o json': { stdout: JSON.stringify([{ name: 'mine', url: 'https://git.example.org' }]) }, 'tea api --login mine version': { stdout: '{"version":"16.0.6"}' } }
-
+  test('matches configured forge host and extra forgeHosts in cli/doctor config, or env tokens', () => {
     configureForge()
-    expect(await checkTea(fakeHost(other))).toMatchObject({ ok: false })
+    mkdirSync(join(home, '.config', 'tea'), { recursive: true })
+    writeFileSync(join(home, '.config', 'tea', 'config.yml'), 'logins:\n  - name: mine\n    url: https://git.example.org\n    token: tok\n')
 
-    mkdirSync(join(home, '.config', 'kaynooo-cli'), { recursive: true })
-    writeFileSync(join(home, '.config', 'kaynooo-cli', 'doctor.json'), JSON.stringify({ forgeHosts: ['git.example.org'] }))
-
-    expect(await checkTea(fakeHost(other))).toMatchObject({ ok: true, detail: expect.stringContaining('git.example.org') })
-  })
-
-  test('ignores a doctor.json that does not parse or holds the wrong types', async () => {
-    const other = { 'tea login list -o json': { stdout: JSON.stringify([{ name: 'mine', url: 'https://git.example.org' }]) }, 'tea api --login mine version': { stdout: '{"version":"16.0.6"}' } }
-
-    configureForge()
-
-    for (const text of ['{ nope', '{"forgeHosts":"git.example.org"}', '{"forgeHosts":[1,null]}']) {
-      writeFileSync(join(home, '.config', 'kaynooo-cli', 'doctor.json'), text)
-
-      expect(await checkTea(fakeHost(other))).toMatchObject({ ok: false })
-    }
+    expect(checkForge(fakeHost({}, []), {})).toMatchObject({ check: 'forge', ok: true, warn: true, detail: expect.stringContaining('git.kaynooo.fr') })
+    expect(checkForge(fakeHost({}, []), { FORGEJO_TOKEN: 'env-tok' })).toMatchObject({ check: 'forge', ok: true, detail: expect.stringContaining('git.kaynooo.fr') })
 
     writeFileSync(join(home, '.config', 'kaynooo-cli', 'doctor.json'), '{ "forgeHosts": ["git.example.org",], // mine\n}')
-
-    expect(await checkTea(fakeHost(other))).toMatchObject({ ok: true })
-  })
-
-  test('fails without tea, without a login to the forge, or when the forge does not answer', async () => {
-    expect(await checkTea(fakeHost({}, []))).toMatchObject({ ok: false, detail: 'not installed, and ft goes through it' })
-    configureForge()
-    expect(await checkTea(fakeHost({ 'tea login list -o json': { stdout: '[{"name":"gh","url":"https://gitea.com"}]' } }))).toMatchObject({ ok: false, fix: 'tea login add --url https://git.kaynooo.fr --oauth' })
-    expect(await checkTea(fakeHost({ ...logins, 'tea api --login forge version': { code: 1, stderr: 'dial tcp: timeout\n' } }))).toMatchObject({ ok: false, detail: 'git.kaynooo.fr did not answer: dial tcp: timeout' })
+    expect(checkForge(fakeHost({}, []), {})).toMatchObject({ check: 'forge', ok: true, detail: 'token configured for git.example.org (direct HTTP)' })
   })
 })
 
@@ -279,13 +266,13 @@ describe('doctor', () => {
     const { result, out } = await capture(async () => main([], host))
 
     expect(result).toBe(1)
-    expect(out.split('\n').filter(line => line.startsWith('error:')).map(line => line.split(/\s+/)[1])).toEqual(['cli-forge', 'cli-git', 'tea'])
+    expect(out.split('\n').filter(line => line.startsWith('error:')).map(line => line.split(/\s+/)[1])).toEqual(['cli-forge', 'cli-git'])
     expect(out).toContain('fix them all: bun install -g @kaynooo/cli-forge@0.5.1 @kaynooo/cli-git@0.2.0')
     expect(out).toContain(`${Object.keys(TOOLS).length - 2} packages not installed: cli add <name> or cli manage`)
 
     const json = JSON.parse((await capture(async () => main(['--json'], host))).out) as { check: string }[]
 
-    expect(json.map(each => each.check)).toEqual(['cli-forge', 'cli-git', 'tea', 'needs', 'bun', 'completions', 'dead-bins'])
+    expect(json.map(each => each.check)).toEqual(['cli-forge', 'cli-git', 'forge', 'needs', 'bun', 'completions', 'dead-bins'])
   })
 
   test('has nothing to fail on a host with no package installed', async () => {
@@ -384,9 +371,16 @@ describe('doctor --fix', () => {
     expect(dry.result).toBe(1)
     expect(dry.out).toContain('would    bun install -g @kaynooo/cli-forge')
 
-    const prose = await capture(async () => main(['--fix', '--only', 'tea'], { ...host, which: () => null }))
+    const dryJson = await capture(async () => main(['--dry-run', '--json', '--only', 'cli-forge'], host))
 
-    expect(prose.out).toContain('not run  install tea from https://gitea.com/gitea/tea/releases')
+    expect(dryJson.result).toBe(1)
+    expect(JSON.parse(dryJson.out)).toEqual([expect.objectContaining({ check: 'cli-forge', ok: false, detail: 'not installed' })])
+    expect(stripAnsi(dryJson.err)).toContain('would    bun install -g @kaynooo/cli-forge')
+
+    install('@kaynooo/cli-docker', '0.1.0')
+    const prose = await capture(async () => main(['--fix', '--only', 'needs'], { ...host, which: () => null }))
+
+    expect(prose.out).toContain('not run  install docker: https://docs.docker.com/engine/install/')
     expect(prose.result).toBe(1)
   })
 
@@ -471,14 +465,20 @@ describe('configReport', () => {
   test('lists the files looked for, the variables set with secrets hidden, and the workspace', () => {
     mkdirSync(join(home, '.config', 'kaynooo-cli'), { recursive: true })
     writeFileSync(join(home, '.config', 'kaynooo-cli', 'ft.json'), '{ nope')
-    writeFileSync(join(home, '.config', 'kaynooo-cli', 'repos.json'), '{"skip":["x"]}')
+    writeFileSync(join(home, '.config', 'kaynooo-cli', 'ws.json'), '{"skip":["x"]}')
 
     const report = configReport({ home }, { KAYNOOO_WORKSPACE: '/work', GITHUB_TOKEN: 'abc' }, home)
     const by = (name: string) => report.sources.find(each => each.name === name)
 
     expect(by('ft.json')).toMatchObject({ status: 'invalid' })
-    expect(by('repos.json')).toMatchObject({ status: 'set' })
+    expect(by('ws.json')).toMatchObject({ status: 'set' })
     expect(by('db.json')).toMatchObject({ status: 'absent' })
+    expect(by('dc.json')).toMatchObject({ status: 'absent' })
+    expect(by('wt.json')).toMatchObject({ status: 'absent' })
+    expect(by('cli.json')).toMatchObject({ status: 'absent' })
+    expect(by('waitfor.json')).toMatchObject({ status: 'absent' })
+    for (const removed of ['dlog.json', 'repos.json', 'hotspots.json', 'audit.json', 'doctor.json'])
+      expect(by(removed)).toBeUndefined()
     expect(by('GITHUB_TOKEN')).toMatchObject({ status: 'set', value: '(hidden)' })
     expect(by('KAYNOOO_WORKSPACE')).toMatchObject({ value: '/work' })
     expect(report.workspace).toBe('/work')
@@ -497,42 +497,5 @@ describe('configReport', () => {
     expect(by('.pkgrc.json')).toMatchObject({ status: 'set', where: join(home, 'repo', '.pkgrc.json') })
     expect(by('ft.json')).toMatchObject({ status: 'set', where: join(home, '.config', 'ft', 'config.json') })
     expect(by('EDITOR')).toMatchObject({ status: 'absent' })
-  })
-})
-
-describe('checkTea with gt in place of tea', () => {
-  const onlyGt = ['ft', 'gt']
-  const version = { stdout: '{"version":"16.0.6"}' }
-
-  function teaConfig(): void {
-    mkdirSync(join(home, '.config', 'tea'), { recursive: true })
-    writeFileSync(join(home, '.config', 'tea', 'config.yml'), 'logins:\n    - name: forge\n      url: https://git.kaynooo.fr\n      token: secret-token\n')
-  }
-
-  test('passes when gt answers with its own login', async () => {
-    expect(await checkTea(fakeHost({ 'gt api version': version }, onlyGt))).toMatchObject({ ok: true, detail: expect.stringContaining('its own login') })
-  })
-
-  test('passes with the token of tea\'s config and never prints it', async () => {
-    teaConfig()
-
-    const sent: Record<string, string>[] = []
-    const host = fakeHost({}, onlyGt)
-    const result = await checkTea({ ...host, run: async (_argv, env) => {
-      if (env === undefined)
-        return { code: 1, stdout: '', stderr: 'Error: no instance selected' }
-
-      sent.push(env)
-
-      return { code: 0, stdout: version.stdout, stderr: '' }
-    } })
-
-    expect(sent).toEqual([{ GITEA_TOKEN: 'secret-token', GITEA_CLI_HOST: 'https://git.kaynooo.fr' }])
-    expect(result).toMatchObject({ ok: true, detail: expect.stringContaining('git.kaynooo.fr') })
-    expect(JSON.stringify(result)).not.toContain('secret-token')
-  })
-
-  test('fails with no gt login and no tea config, naming gt auth login', async () => {
-    expect(await checkTea(fakeHost({ 'gt api version': { code: 1, stderr: 'Error: no instance selected\n' } }, onlyGt))).toMatchObject({ ok: false, fix: expect.stringContaining('gt auth login') })
   })
 })

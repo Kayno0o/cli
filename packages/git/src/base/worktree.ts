@@ -11,7 +11,7 @@ const WHITESPACE = /\s/
 const ORIGIN_PREFIX = /^origin\//
 const PARENT = `..${sep}`
 const BASE_DIR = /^base-\w{6}$/
-const CONTAINER = /(?:^|[\s;&|(])(?:docker\s+compose|docker-compose)\s+(?:-\S+(?:\s+[^-\s]\S*)?\s+)*(?:exec|run)\b|(?:^|[\s;&|(])docker\s+exec\b/
+const CONTAINER = /(?:^|[\s;&|(])(?:docker\s+compose|docker-compose|dc)\s+(?:-\S+(?:\s+[^-\s]\S*)?\s+)*(?:exec|run)\b|(?:^|[\s;&|(])docker\s+exec\b/
 
 export interface Checkout {
   root: string
@@ -383,7 +383,7 @@ export async function inWorktree<T>(options: WorktreeOptions, body: (runDir: str
   }
 }
 
-export const ALLOW_CONTAINER = { type: 'boolean', description: 'run a command that matches a container (docker exec|run) anyway; it must then read the worktree itself, as a container mounts the main checkout' } as const
+export const ALLOW_CONTAINER = { type: 'boolean', description: 'run a command that matches a container (docker/dc exec|run) anyway; it must then read the worktree itself, as a container mounts the main checkout' } as const
 
 export function containerRefusal(subject: string): string {
   return `a container of the compose project mounts the main checkout, not the ${subject}, so the command would not run at the ref: run the tool on the host, check the ref out by hand, or pass --allow-container if the command reads the worktree itself`

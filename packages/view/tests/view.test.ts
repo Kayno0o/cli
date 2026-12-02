@@ -63,6 +63,7 @@ describe('view', () => {
     writeFileSync(join(dir, 'b.txt'), 'hello\nworld\n')
 
     expect(view([`${join(dir, 'a.ts')}:2-3`, '--lines']).out).toBe('2 │ const b = 2\n3 │ const c = 3\n')
+    expect(view([`${join(dir, 'a.ts')}:3-`, '--lines']).out).toBe('3 │ const c = 3\n4 │ const d = 4\n')
 
     const multi = view([join(dir, 'a.ts'), join(dir, 'b.txt')])
 
@@ -72,10 +73,22 @@ describe('view', () => {
     expect(JSON.parse(view(['--json', join(dir, 'a.ts'), join(dir, 'b.txt')]).out)).toHaveLength(2)
   })
 
+  test('lists --no-lines and --no-pager in help and rejects conflicting mode flags', () => {
+    const help = view(['--help'])
+
+    expect(help.code).toBe(0)
+    expect(help.out).toContain('--no-lines')
+    expect(help.out).toContain('--no-pager')
+    expect(view(['--diff', '--markdown'], 'x')).toMatchObject({ code: 2, err: expect.stringContaining('--diff cannot be used with --markdown') })
+    expect(view(['--diff', '--lang', 'ts'], 'x')).toMatchObject({ code: 2, err: expect.stringContaining('--diff cannot be used with --lang') })
+    expect(view(['--markdown', '--lang', 'ts'], 'x')).toMatchObject({ code: 2, err: expect.stringContaining('--markdown cannot be used with --lang') })
+  })
+
   test('exits 1 on nothing to show, 2 on a missing file or a usage error', () => {
     expect(view(['/nonexistent.md']).code).toBe(2)
     expect(view([], '  \n').code).toBe(1)
     expect(view(['--diff', '--markdown'], 'x').code).toBe(2)
+    expect(view(['a.ts:5-2']).code).toBe(2)
     expect(view(['a', 'b']).code).toBe(2)
   })
 })

@@ -346,4 +346,27 @@ describe('gm', () => {
     expect(finished.code).toBe(0)
     expect(finished.out).toContain('rebased feature')
   })
+
+  test('--rebase --continue reports the actual onto branch on a second conflict', () => {
+    commit('a.txt', 'base a\n')
+    commit('b.txt', 'base b\n')
+    git('checkout', '-q', '-b', 'feature')
+    commit('a.txt', 'feature a\n', 'feat a')
+    commit('b.txt', 'feature b\n', 'feat b')
+    git('checkout', '-q', 'main')
+    commit('a.txt', 'main a\n', 'main a')
+    commit('b.txt', 'main b\n', 'main b')
+    git('checkout', '-q', 'feature')
+
+    expect(gm('--rebase', 'main').code).toBe(1)
+    writeFileSync(join(dir, 'a.txt'), 'resolved a\n')
+
+    const second = gm('--continue')
+
+    expect(second.code).toBe(1)
+    expect(second.out).toContain('rebasing feature onto main left 1 conflicted file')
+    expect(second.out).toContain('b.txt')
+
+    expect(gm('--abort').code).toBe(0)
+  })
 })

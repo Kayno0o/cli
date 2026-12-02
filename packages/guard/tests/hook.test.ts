@@ -1,7 +1,9 @@
 import type { HookInput, Machine } from '../src/hook'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
+import { cachedBriefs } from '../src/bins-cache'
 import { hook } from '../src/hook'
 
 const temp = tempDirs()
@@ -167,6 +169,42 @@ describe('session-start', () => {
   test('adds nothing when none is installed', async () => {
     expect(await hook('session-start', {}, machine({}, { has: () => false }))).toBeNull()
   })
+
+  test('cachedBriefs reads bins-cache.json and derives bin names from metadata rather than entry filenames', () => {
+    const dir = temp('guard-cache-')
+    const prevXdg = process.env.XDG_CACHE_HOME
+
+    process.env.XDG_CACHE_HOME = join(dir, 'cache')
+
+    try {
+      mkdirSync(join(dir, 'cache', 'kaynooo-cli'), { recursive: true })
+      writeFileSync(join(dir, 'cache', 'kaynooo-cli', 'bins-cache.json'), JSON.stringify({
+        '/global/@kaynooo/cli-guard/dist/cli.js': {
+          mtimeMs: 1,
+          size: 1,
+          description: { synopsis: 'guard <command> [options]', summary: 'fresh guard summary', replaces: 'hand-rolled hooks' },
+        },
+        '/global/@kaynooo/cli-docker/dist/cli.js': {
+          bin: 'dc',
+          mtimeMs: 1,
+          size: 1,
+          description: { synopsis: 'dc <command> [options]', summary: 'fresh docker summary' },
+        },
+      }))
+
+      const briefs = cachedBriefs(dir)
+
+      expect(briefs.guard).toBe('`guard`: fresh guard summary (instead of hand-rolled hooks)')
+      expect(briefs.dc).toBe('`dc`: fresh docker summary')
+      expect(briefs.cli).toBeUndefined()
+    }
+    finally {
+      if (prevXdg === undefined)
+        delete process.env.XDG_CACHE_HOME
+      else
+        process.env.XDG_CACHE_HOME = prevXdg
+    }
+  })
 })
 
 describe('the bin', () => {
@@ -197,8 +235,10 @@ describe('the bin', () => {
     expect((await run(['pre-tool-use'], push)).stdout).toContain('deny')
   })
 
-  test('fails with 1, never the 2 that blocks, on a wrong event or input', async () => {
+  test('fails with 1, never the 2 that blocks, on a wrong event, unknown flag or invalid input', async () => {
     expect((await run(['pre-tool-use'], 'not json')).code).toBe(1)
     expect((await run(['post-tool-use'], '{}')).code).toBe(1)
+    expect((await run(['--unknown-flag'], '{}')).code).toBe(1)
+    expect((await run(['pre-tool-use', '--unknown-flag'], '{}')).code).toBe(1)
   })
 })

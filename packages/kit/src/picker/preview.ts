@@ -1,5 +1,5 @@
 import process from 'node:process'
-import { shellQuote } from '../shell'
+import { shellQuote } from '../quote'
 
 export const PREVIEW_BYTES = 64 * 1024
 export const PREVIEW_LINES = 200

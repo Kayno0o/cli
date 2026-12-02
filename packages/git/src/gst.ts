@@ -1,8 +1,9 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import type { Change, Operation, Status } from './status'
+import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import process from 'node:process'
-import { fail, jsonOption, paint, parse, printJson, role, watching, watchOption, wholeNumber, withoutWatch } from '@kaynooo/cli-kit'
+import { badUsage, fail, jsonOption, paint, parse, printJson, role, watching, watchOption, wholeNumber, withoutWatch } from '@kaynooo/cli-kit'
 import { letter } from './colour'
 import { git } from './git'
 import { operationOf } from './operation'
@@ -11,13 +12,11 @@ import { parseStatus, stashOf, summary } from './status'
 const USAGE = `g st [-n N] [--author <who>] [--path <path>] [--since <date>] [--range <a..b>] [dir]: the repository's branch, upstream, changed files and HEAD in one line, then the changed paths by staged, unstaged and untracked
 
 For multiple repositories across a workspace, use \`ws repos\`.`
-// A dir is resolved from here each time main runs, since --watch runs it again after the first chdir.
-const START_DIR = process.cwd()
-const EXITS: ExitRow[] = [[0, 'it printed the status'], [2, 'outside a git repository or a usage error']]
+const EXITS: ExitRow[] = [[0, 'it printed the status'], [1, 'git log failed (e.g. an invalid --range)'], [2, 'outside a git repository or a usage error']]
 
 const OPTIONS = {
-  limit: { type: 'string', short: 'n', description: 'add the last N commits as <sha7> <title>' },
-  log: { type: 'string', short: 'l', description: 'the former spelling of --limit' },
+  limit: { type: 'string', short: 'n', description: 'add the last N commits as <sha7> <title>', conflicts: ['log'] },
+  log: { type: 'string', short: 'l', description: 'the former spelling of --limit', conflicts: ['limit'] },
   author: { type: 'string', description: 'filter commits by author name or email (implies -n 20 unless -n is given)' },
   path: { type: 'string', description: 'filter commits touching this path (implies -n 20 unless -n is given)' },
   since: { type: 'string', description: 'filter commits since this date or duration (e.g. "2 weeks ago")' },
@@ -69,21 +68,22 @@ export async function gst(argv: string[]): Promise<number> {
   if (parsed.positionals.length > 1)
     fail(`g st takes at most one directory (use \`ws repos\` for multiple repositories)\n\n${USAGE}`)
 
+  let targetDir: string | undefined
+
   if (parsed.positionals.length === 1) {
-    try {
-      process.chdir(resolve(START_DIR, parsed.positionals[0]!))
-    }
-    catch {
+    targetDir = resolve(parsed.positionals[0]!)
+
+    if (statSync(targetDir, { throwIfNoEntry: false })?.isDirectory() !== true)
       fail(`${parsed.positionals[0]} is not a directory`)
-    }
   }
 
   if (parsed.values.watch !== undefined)
     return watching(parsed.values.watch, async () => gst(withoutWatch(argv)))
 
-  if (parsed.values.limit !== undefined && parsed.values.log !== undefined)
-    fail('--limit and --log are the same flag, give one')
+  if (parsed.values.range?.startsWith('-') === true)
+    badUsage(`--range takes a commit range, not ${parsed.values.range}`)
 
+  const inDir = targetDir === undefined ? [] : ['-C', targetDir]
   const hasLogFilter = parsed.values.author !== undefined || parsed.values.path !== undefined || parsed.values.since !== undefined || parsed.values.range !== undefined
   const asked = parsed.values.limit ?? parsed.values.log
   const defaultCount = hasLogFilter ? 20 : 0
@@ -91,24 +91,28 @@ export async function gst(argv: string[]): Promise<number> {
   const logArgs = count === 0
     ? undefined
     : [
+      ...inDir,
       'log',
       `-${count}`,
       '--format=%h%x00%s',
       ...(parsed.values.author === undefined ? [] : [`--author=${parsed.values.author}`]),
       ...(parsed.values.since === undefined ? [] : [`--since=${parsed.values.since}`]),
-      ...(parsed.values.range === undefined ? [] : [parsed.values.range]),
+      ...(parsed.values.range === undefined ? [] : ['--end-of-options', parsed.values.range]),
       ...(parsed.values.path === undefined ? [] : ['--', parsed.values.path]),
     ]
   const [read, head, log, gitDir] = await Promise.all([
-    git(['status', '--porcelain=v2', '--branch', '--show-stash']),
-    git(['log', '-1', '--format=%h%x00%s']),
+    git([...inDir, 'status', '--porcelain=v2', '--branch', '--show-stash']),
+    git([...inDir, 'log', '-1', '--format=%h%x00%s']),
     logArgs === undefined ? undefined : git(logArgs),
-    git(['rev-parse', '--absolute-git-dir']),
+    git([...inDir, 'rev-parse', '--absolute-git-dir']),
   ])
   const status = read.code === 0 ? parseStatus(read.stdout) : null
 
   if (status === null)
     fail(read.stderr.trim() || 'not inside a git repository')
+
+  if (log !== undefined && log.code !== 0 && (parsed.values.range !== undefined || status.oid !== '(initial)'))
+    fail(log.stderr.trim() || 'git log failed', 1)
 
   const extra = { operation: gitDir.code === 0 ? operationOf(gitDir.stdout.trim()) : null, stash: stashOf(read.stdout) }
   const commits = log?.code === 0 ? log.stdout.trimEnd().split('\n').filter(Boolean).map(line => line.split('\0')) : []

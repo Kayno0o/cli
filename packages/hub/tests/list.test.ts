@@ -103,11 +103,20 @@ describe('the cli bin', () => {
     expect(bare.stdout.toString()).toBe(run('list').stdout.toString())
   })
 
-  test('cli list with a word nothing matches is a usage error', () => {
+  test('cli list with a word nothing matches exits 1 (not a usage error)', () => {
     const none = run('list', 'zzzz-no-such-bin')
 
-    expect(none.exitCode).toBe(2)
+    expect(none.exitCode).toBe(1)
     expect(none.stderr.toString()).toContain('no bin matches')
+  })
+
+  test('cli __complete offers package names for add and remove', () => {
+    const addOut = run('__complete', 'add', '').stdout.toString()
+    const rmOut = run('__complete', 'remove', '').stdout.toString()
+
+    expect(addOut).toContain('all\t')
+    expect(addOut).toContain('hooks\t')
+    expect(rmOut).toContain('hooks\t')
   })
 
   test('listBins caches parsed bin descriptions by file stat', async () => {

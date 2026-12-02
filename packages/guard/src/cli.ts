@@ -7,9 +7,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, 
 import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import process from 'node:process'
-import { fail, jsonOption, parse, printJson, readInput, role, runCli, runCommand, stateHome } from '@kaynooo/cli-kit'
+import { badUsage, fail, jsonOption, parse, printJson, readInput, role, runCli, runCommand, stateHome, UsageError } from '@kaynooo/cli-kit'
 import { checkCommand, checkPath } from './check'
-import { commandPrintsTrackedEnv, EVENTS, hook } from './hook'
+import { checkPackages, commandPrintsTrackedEnv, EVENTS, hook } from './hook'
 import { RULES } from './rules'
 
 const checkUsage = `guard check [options] [<command> | -]: checks a shell command against the rules and names the route to take instead of each one it breaks
@@ -66,13 +66,7 @@ function report(violations: Violation[]) {
 }
 
 async function check(args: string[]): Promise<number> {
-  const parsed = parse(args, checkUsage, checkOptions, { exits: CHECK_EXITS, allowNegative: true })
-
-  const { values, positionals } = parsed
-
-  if (positionals.length > 1)
-    fail(`give the command as one argument, quoted\n\n${checkUsage}`)
-
+  const { values, positionals } = parse(args, checkUsage, checkOptions, { positionals: ['[command]'], exits: CHECK_EXITS, allowNegative: true })
   const given = positionals[0] ?? '-'
   const command = given === '-' ? await readInput('-', { noStdin: 'give the command, or pipe it on stdin' }) : given
   const cwd = values.cwd ?? process.cwd()
@@ -90,14 +84,11 @@ async function check(args: string[]): Promise<number> {
   }
   const verdict: Verdict = await checkCommand(command, context)
 
-  if (verdict.violations.length === 0 && verdict.packages.length > 0 && values.pkg !== false && Bun.which('pkg') !== null) {
-    const checked = await run(['pkg', 'check', ...verdict.packages], cwd)
+  if (verdict.violations.length === 0 && values.pkg !== false && Bun.which('pkg') !== null) {
+    const pkgViolation = await checkPackages(verdict.packages, cwd, run)
 
-    if (checked.code !== 0) {
-      const message = checked.code === 1 ? 'pkg refused what this adds, so it was not run' : `pkg check failed (exit ${checked.code}), so what this adds was not checked and it was not run`
-
-      verdict.violations.push({ rule: 'pkg', message: `${message}:\n${checked.text.trim()}` })
-    }
+    if (pkgViolation !== null)
+      verdict.violations.push(pkgViolation)
   }
 
   const format = values.format ?? (values.json === true ? 'json' : 'text')
@@ -123,10 +114,10 @@ async function check(args: string[]): Promise<number> {
 }
 
 function path(args: string[]): number {
-  const parsed = parse(args, pathUsage, pathOptions, { exits: PATH_EXITS })
+  const parsed = parse(args, pathUsage, pathOptions, { positionals: ['<path>...'], exits: PATH_EXITS })
 
   if (parsed.positionals.length === 0)
-    fail(`give at least one path\n\n${pathUsage}`)
+    badUsage('give at least one path')
 
   const violations = parsed.positionals.flatMap(each => checkPath(each) ?? [])
 
@@ -193,13 +184,24 @@ function machine(): Machine {
 }
 
 async function hookCommand(args: string[]): Promise<number> {
-  const parsed = parse(args, hookUsage, {}, { exits: HOOK_EXITS, positionals: ['[event]'], candidates: { '[event]': () => [...EVENTS] } })
+  let event: string
 
-  const event = parsed.positionals[0] ?? ''
+  try {
+    const parsed = parse(args, hookUsage, {}, { exits: HOOK_EXITS, positionals: ['[event]'], candidates: { '[event]': () => [...EVENTS] } })
+
+    event = parsed.positionals[0] ?? ''
+  }
+  catch (error) {
+    // Claude Code treats exit 2 as a blocking denial; convert usage errors to exit 1.
+    if (error instanceof UsageError)
+      fail(error.message, 1, error.hint)
+
+    throw error
+  }
 
   // exit 2 would block every call the hook sees, so a wrong event fails like any other error
   if (!EVENTS.includes(event as Event))
-    fail(`unknown event ${event}\n\n${hookUsage}`, 1)
+    fail(`unknown event ${event}`, 1)
 
   const raw = (await Bun.stdin.text()).trim()
 

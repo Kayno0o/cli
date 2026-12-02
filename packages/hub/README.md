@@ -11,7 +11,7 @@ cli add git check            # install packages or hooks (or `cli add all`)
 cli remove|rm icons          # uninstall packages or hooks
 cli manage                   # interactive checklist to install/remove packages
 cli update [--dry-run]       # update installed @kaynooo/cli-* packages, dl bins & completions
-cli doctor [--fix]           # check host setup (versions, needs, tea, hooks, bun, completions, dead links)
+cli doctor [--fix]           # check host setup (versions, needs, forge, hooks, bun, completions, dead links)
 cli config [show|get|set|unset|edit|init]
 cli completions <fish|bash|zsh>
 cli stats [--since 7d] [--mode agent]
@@ -27,7 +27,7 @@ cli doctor                          # one line per check
 cli doctor --offline                # skip registry and remote release lookups
 cli doctor --json                   # [{check, ok, detail, fix?}]
 cli doctor -q                       # only the failing checks, nothing when all pass
-cli doctor --only tea --only bun    # just these checks
+cli doctor --only forge --only bun  # just these checks
 cli doctor --fix --dry-run          # preview fixes without running them
 cli doctor --fix                    # run safe fixes, then check again
 ```
@@ -36,7 +36,7 @@ cli doctor --fix                    # run safe fixes, then check again
 | --- | --- | --- |
 | each `@kaynooo/cli-*` package | installed globally, bins on PATH, no older than `bun info` | `bun install -g <package>@<latest>` |
 | `needs` | required system tools for installed packages are on PATH | install by hand (never auto-installed) |
-| `tea` | `tea` (or `gt`) is configured and answers `version` | `tea login add --url https://<forge> --oauth` |
+| `forge` | Forgejo, GitHub or GitLab auth tokens configured for `ft` (direct HTTP) | set `FORGEJO_TOKEN`/`GITHUB_TOKEN`/`GITLAB_TOKEN` or configure `tea`/`gh`/`glab` |
 | `hooks` | `~/.claude/settings.json` wires `cli-hooks@kaynooo-cli` plugin or `cli` mod (not both) | `claude plugin install` / `disable` |
 | `bun` | Bun satisfies `engines.bun` of every installed package | `bun upgrade` (printed, never auto-run) |
 | `completions` | fish completion files or bash/zsh rc source line are up to date | `cli completions fish --install` or rc append |

@@ -1,5 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 
+import type { ExitRow } from '@kaynooo/cli-kit'
 import type { GlobalOptions } from './commands'
 import type { Jobs } from './jobs'
 import type { Worktree } from './project'
@@ -160,49 +161,49 @@ const ALL_OPTION = { type: 'boolean', description: 'every worktree of the projec
 
 const ADD_USAGE = `wt add <task> [branch] [--from <ref>] [--up] [-p <name>] [--bg]
 
-Creates a worktree, copies its files and data from main, and routes its subdomains; --up starts its stack too. The task is also the subdomain label, so a name like ABC-123 or feat/x is turned into abc-123 or feat-x, and the output says so; the branch defaults to wt/<task>. A branch that does not exist yet forks from main's current commit, or from --from, and the output says which.
+Creates a worktree, copies its files and data from main, and routes its subdomains; --up starts its stack too. The task is also the subdomain label, so a name like ABC-123 or feat/x is turned into abc-123 or feat-x, and the output says so; the branch defaults to wt/<task>. A branch that does not exist yet forks from main's current commit, or from --from, and the output says which.`
 
-Exits 0 once the worktree is ready (and up), 1 when it cannot be made, provisioned or started, 2 on a usage error.`
+const ADD_EXITS: ExitRow[] = [[0, 'worktree ready (and up)'], [1, 'cannot be made, provisioned or started'], [2, 'a usage error']]
 
 const SYNC_USAGE = `wt sync [task] [-p <name>]
 
-Provisions a worktree again after a manifest change: missing copies and clones, compose override, certificates and routes. The task defaults to the worktree the current directory is in.
+Provisions a worktree again after a manifest change: missing copies and clones, compose override, certificates and routes. The task defaults to the worktree the current directory is in.`
 
-Exits 0 once it is provisioned, 1 when a step fails, 2 on a usage error.`
+const SYNC_EXITS: ExitRow[] = [[0, 'provisioned'], [1, 'a step failed'], [2, 'a usage error']]
 
 const RM_USAGE = `wt rm <task> [-f] [-b] [-p <name>] [--bg]
 
-Stops a worktree stack (when compose is used) and deletes its checkouts, volumes, certificates and routes. Pass -b/--delete-branch to delete the worktree's branch too.
+Stops a worktree stack (when compose is used) and deletes its checkouts, volumes, certificates and routes. Pass -b/--delete-branch to delete the worktree's branch too.`
 
-Exits 0 once it is gone, 1 when uncommitted changes or lost commits refuse it (unless --force) or a step fails, 2 on a usage error.`
+const RM_EXITS: ExitRow[] = [[0, 'removed'], [1, 'uncommitted changes or lost commits refused it (unless --force), or a step failed'], [2, 'a usage error']]
 
 const UP_USAGE = `wt up [task | --all] [-p <name>] [--bg]
 
-Starts a worktree stack: \`docker compose up -d --build\` in the worktree then the manifest's setup the first time, or the config's runner.up. The task defaults to the worktree the current directory is in; --all starts every worktree of the project in turn.
+Starts a worktree stack: \`docker compose up -d --build\` in the worktree then the manifest's setup the first time, or the config's runner.up. The task defaults to the worktree the current directory is in; --all starts every worktree of the project in turn.`
 
-Exits 0 once the stacks are up, 1 when a command fails, 2 on a usage error.`
+const UP_EXITS: ExitRow[] = [[0, 'stacks up'], [1, 'a command failed'], [2, 'a usage error']]
 
 const DOWN_USAGE = `wt down [task | --all] [-p <name>] [--bg]
 
-Stops a worktree stack: \`docker compose down\` in the worktree, or the config's runner.down. A stack whose folder is gone is stopped by its compose project name, runner.down skipped. The task defaults to the worktree the current directory is in; --all stops every worktree of the project in turn.
+Stops a worktree stack: \`docker compose down\` in the worktree, or the config's runner.down. A stack whose folder is gone is stopped by its compose project name, runner.down skipped. The task defaults to the worktree the current directory is in; --all stops every worktree of the project in turn.`
 
-Exits 0 once the stacks are down, 1 when a command fails, 2 on a usage error.`
+const DOWN_EXITS: ExitRow[] = [[0, 'stacks down'], [1, 'a command failed'], [2, 'a usage error']]
 
 const LOGS_USAGE = `wt logs [task] [-f] [-p <name>]
 
-Prints the log of the worktree's last --bg job, a job run in a terminal having printed there; -f follows its stack's compose logs instead, from their last 100 lines. The task defaults to the worktree the current directory is in.
+Prints the log of the worktree's last --bg job, a job run in a terminal having printed there; -f follows its stack's compose logs instead, from their last 100 lines. The task defaults to the worktree the current directory is in.`
 
-Exits 0 once printed, 1 when no --bg job left a log, compose's code with -f, 2 on a usage error.`
+const LOGS_EXITS: ExitRow[] = [[0, 'printed'], [1, 'no --bg job left a log'], ['compose\'s', 'with -f'], [2, 'a usage error']]
 
 const PRUNE_USAGE = `wt prune [-a] [-y] [-p <name>]
 
-Lists what worktrees removed by hand, or an add that crashed, left behind: wt's files, job records, queues, containers and volumes, and git's registrations of folders gone. Once confirmed, removes each as \`wt rm --force\` would. The current project, or every project with -a.
+Lists what worktrees removed by hand, or an add that crashed, left behind: wt's files, job records, queues, containers and volumes, and git's registrations of folders gone. Once confirmed, removes each as \`wt rm --force\` would. The current project, or every project with -a.`
 
-Exits 0 once removed, or when nothing is left or nothing could be asked, 1 when a removal fails or is declined, 2 on a usage error.`
+const PRUNE_EXITS: ExitRow[] = [[0, 'removed, nothing left, or nothing could be asked'], [1, 'a removal failed or was declined'], [2, 'a usage error']]
 
 // `wt up` and `wt down`, of one worktree or with --all of each in turn.
 async function startOrStop(verb: 'up' | 'down', args: string[]): Promise<number> {
-  const { values, positionals: [task] } = parse(args, verb === 'up' ? UP_USAGE : DOWN_USAGE, { project: PROJECT_OPTION, all: ALL_OPTION, bg: BG_OPTION }, { positionals: ['[task]'], candidates: TASK })
+  const { values, positionals: [task] } = parse(args, verb === 'up' ? UP_USAGE : DOWN_USAGE, { project: PROJECT_OPTION, all: ALL_OPTION, bg: BG_OPTION }, { positionals: ['[task]'], candidates: TASK, exits: verb === 'up' ? UP_EXITS : DOWN_EXITS })
   const act = async (worktree: Worktree) => asWorktreeJob(verb, worktree, values, [verb, worktree.task], async () => {
     const { downTask, upTask } = await commands()
 
@@ -229,57 +230,57 @@ async function startOrStop(verb: 'up' | 'down', args: string[]): Promise<number>
 
 const SHELL_USAGE = `wt shell <shell>
 
-Prints the shell function that lets \`wt cd\` change directory and \`wt rm\` leave the folder it removes, with wt's completion. Save it where the shell reads it at start, so no process runs then, and again after upgrading wt: \`wt shell fish > ~/.config/fish/conf.d/wt.fish\`; for bash or zsh, a file sourced from ~/.bashrc, or from ~/.zshrc.
+Prints the shell function that lets \`wt cd\` change directory and \`wt rm\` leave the folder it removes, with wt's completion. Save it where the shell reads it at start, so no process runs then, and again after upgrading wt: \`wt shell fish > ~/.config/fish/conf.d/wt.fish\`; for bash or zsh, a file sourced from ~/.bashrc, or from ~/.zshrc.`
 
-Exits 0 when it printed the wrapper, 1 for a shell it has none for (fish, bash and zsh have one), 2 on a usage error.`
+const SHELL_EXITS: ExitRow[] = [[0, 'printed the wrapper'], [1, 'unsupported shell (fish, bash and zsh are supported)'], [2, 'a usage error']]
 
 const LS_USAGE = `wt ls [-a] [-p <name>] [--json]
 
-Lists main and the worktrees of the current project, or of every project, with their changed files.
+Lists main and the worktrees of the current project, or of every project, with their changed files.`
 
-Exits 0 when it listed them, 1 when a manifest does not load, 2 on a usage error.`
+const LS_EXITS: ExitRow[] = [[0, 'listed'], [1, 'a manifest did not load'], [2, 'a usage error']]
 
 const PATH_USAGE = `wt path [task] [-p <name>]
 
-Prints the directory of a worktree, or of main when no task is given.
+Prints the directory of a worktree, or of main when no task is given.`
 
-Exits 0 when it printed it, 1 when there is no such worktree or project, 2 on a usage error.`
+const PATH_EXITS: ExitRow[] = [[0, 'printed'], [1, 'no such worktree or project'], [2, 'a usage error']]
 
 const INIT_USAGE = `wt init [dir] [--name <name>] [--print]
 
-Drafts a JSON .wt.json manifest for a compose project in the directory (the current one by default). Plain git repos need no manifest at all.
+Drafts a JSON .wt.json manifest for a compose project in the directory (the current one by default). Plain git repos need no manifest at all.`
 
-Exits 0 once it is written or printed, 1 when the folder holds no compose project, 2 on a usage error.`
+const INIT_EXITS: ExitRow[] = [[0, 'written or printed'], [1, 'the folder holds no compose project'], [2, 'a usage error']]
 
 const RUN_USAGE = `wt run <task> [-p <name>] -- <command>...
 
-Runs a command inside a worktree directory (or in its configured compose run service when .wt.json defines one). Use \`slot\` to queue heavy commands across sessions.
+Runs a command inside a worktree directory (or in its configured compose run service when .wt.json defines one). Use \`slot\` to queue heavy commands across sessions.`
 
-Exits with the command's code, 1 when setup fails, 2 on a usage error.`
+const RUN_EXITS: ExitRow[] = [['its own', 'the code of the command it ran'], [1, 'setup failed'], [2, 'a usage error']]
 
 const OPEN_USAGE = `wt open [task] [-p <name>]
 
-Opens the worktree's main URL in the browser ($BROWSER, else the system's opener). The task defaults to the checkout the current directory is in, \`main\` naming main's.
+Opens the worktree's main URL in the browser ($BROWSER, else the system's opener). The task defaults to the checkout the current directory is in, \`main\` naming main's.`
 
-Exits 0 once the browser is started, 1 when there is no such worktree, no URL or no browser, 2 on a usage error.`
+const OPEN_EXITS: ExitRow[] = [[0, 'browser started'], [1, 'no such worktree, no URL or no browser'], [2, 'a usage error']]
 
 const CD_USAGE = `wt cd [task] [-p <name>]
 
-Goes to a worktree's directory, or main's when no task is given. A program cannot change its shell's directory, so this runs in the shell function \`wt shell\` prints; run as a program, it says so.
+Goes to a worktree's directory, or main's when no task is given. A program cannot change its shell's directory, so this runs in the shell function \`wt shell\` prints; run as a program, it says so.`
 
-Exits 0 once there, 1 when there is no such worktree or the shell function is missing, 2 on a usage error.`
+const CD_EXITS: ExitRow[] = [[0, 'changed directory'], [1, 'no such worktree or the shell function is missing'], [2, 'a usage error']]
 
 const URL_USAGE = `wt url [task] [-p <name>]
 
-Prints the URLs of a worktree.
+Prints the URLs of a worktree.`
 
-Exits 0 when it printed it, 1 when there is no such worktree or project, 2 on a usage error.`
+const URL_EXITS: ExitRow[] = [[0, 'printed'], [1, 'no such worktree or project'], [2, 'a usage error']]
 
 const TASKS_USAGE = `wt tasks [-p <name>]
 
-Prints the worktree names of the project, one per line, nothing when it has none.
+Prints the worktree names of the project, one per line, nothing when it has none.`
 
-Exits 0 when it printed them, 1 when there is no such project or its manifest does not load, 2 on a usage error.`
+const TASKS_EXITS: ExitRow[] = [[0, 'printed'], [1, 'no such project or its manifest did not load'], [2, 'a usage error']]
 
 process.exitCode = await runCli({
   name: APP,
@@ -289,13 +290,14 @@ process.exitCode = await runCli({
   commands: {
     add: {
       summary: 'create a worktree, copy its files and data from main, and route its subdomains',
+      group: 'Worktrees',
       run: async (args) => {
         const { values, positionals: [task, branch] } = parse(args, ADD_USAGE, {
           project: PROJECT_OPTION,
           up: { type: 'boolean', description: 'start its stack once it is ready, as `wt up` does' },
           from: { type: 'string', description: 'the commit, branch or tag a new branch forks from, main\'s current commit by default' },
           bg: BG_OPTION,
-        }, { positionals: ['<task>', '[branch]'] })
+        }, { positionals: ['<task>', '[branch]'], exits: ADD_EXITS })
 
         return guarded(async () => {
           const worktree = worktreeOf((await locate(currentDir(), values.project)).project, task)
@@ -306,8 +308,9 @@ process.exitCode = await runCli({
     },
     sync: {
       summary: 'provision a worktree again after a manifest change',
+      group: 'Worktrees',
       run: async (args) => {
-        const { values, positionals: [task] } = parse(args, SYNC_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: TASK })
+        const { values, positionals: [task] } = parse(args, SYNC_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: TASK, exits: SYNC_EXITS })
 
         return guarded(async () => {
           const worktree = await locateWorktree(currentDir(), task, values.project)
@@ -320,13 +323,14 @@ process.exitCode = await runCli({
     },
     rm: {
       summary: 'delete a worktree (and its compose stack if any); -b deletes its branch too',
+      group: 'Worktrees',
       run: async (args) => {
         const { values, positionals: [task] } = parse(args, RM_USAGE, {
           'project': PROJECT_OPTION,
           'force': { type: 'boolean', short: 'f', description: 'remove even with uncommitted changes or commits on no branch' },
           'delete-branch': { type: 'boolean', short: 'b', description: 'delete the worktree branch after removing the worktree' },
           'bg': BG_OPTION,
-        }, { positionals: ['<task>'], candidates: TASK })
+        }, { positionals: ['<task>'], candidates: TASK, exits: RM_EXITS })
 
         return guarded(async () => {
           const { assertRemovable, removeTask } = await commands()
@@ -337,21 +341,37 @@ process.exitCode = await runCli({
         }, bgName(values, 'rm', task))
       },
     },
+    prune: {
+      summary: 'remove what worktrees removed by hand left behind',
+      group: 'Worktrees',
+      run: async (args) => {
+        const { values } = parse(args, PRUNE_USAGE, {
+          project: PROJECT_OPTION,
+          all: { type: 'boolean', short: 'a', description: 'every project, even from inside one' },
+          yes: { type: 'boolean', short: 'y', description: 'remove without asking' },
+        }, { positionals: [], exits: PRUNE_EXITS })
+
+        return guarded(async () => prune(values))
+      },
+    },
     up: {
       summary: 'start a worktree stack',
+      group: 'Stack and run',
       run: async args => startOrStop('up', args),
     },
     down: {
       summary: 'stop a worktree stack',
+      group: 'Stack and run',
       run: async args => startOrStop('down', args),
     },
     logs: {
       summary: 'print the log of a worktree\'s last --bg job, or follow its stack\'s compose logs',
+      group: 'Stack and run',
       run: async (args) => {
         const { values, positionals: [task] } = parse(args, LOGS_USAGE, {
           project: PROJECT_OPTION,
           follow: { type: 'boolean', short: 'f', description: 'follow the stack\'s compose logs instead, from their last 100 lines' },
-        }, { positionals: ['[task]'], candidates: TASK })
+        }, { positionals: ['[task]'], candidates: TASK, exits: LOGS_EXITS })
 
         return guarded(async () => {
           const worktree = await locateWorktree(currentDir(), task, values.project)
@@ -369,34 +389,51 @@ process.exitCode = await runCli({
         })
       },
     },
-    prune: {
-      summary: 'remove what worktrees removed by hand left behind',
+    run: {
+      summary: 'run a command inside a worktree directory (or its configured run service)',
+      group: 'Stack and run',
       run: async (args) => {
-        const { values } = parse(args, PRUNE_USAGE, {
-          project: PROJECT_OPTION,
-          all: { type: 'boolean', short: 'a', description: 'every project, even from inside one' },
-          yes: { type: 'boolean', short: 'y', description: 'remove without asking' },
-        }, { positionals: [] })
+        const { values, positionals: [task], rest } = parse(args, RUN_USAGE, { project: PROJECT_OPTION }, {
+          positionals: ['<task>'],
+          candidates: TASK,
+          rest: true,
+          exits: RUN_EXITS,
+          examples: [['wt run planning -- bun test', 'run tests inside the planning worktree']],
+        })
 
-        return guarded(async () => prune(values))
+        if (rest === undefined || rest.length === 0)
+          badUsage('give the command after --')
+
+        return guarded(async () => (await import('./run')).runTask(task, rest, values.project))
       },
     },
     ls: {
       summary: 'list main and the worktrees of the current project, or of every project',
+      group: 'Inspect and navigate',
       run: async (args) => {
         const { values } = parse(args, LS_USAGE, {
           project: PROJECT_OPTION,
           all: { type: 'boolean', short: 'a', description: 'every project, even from inside one' },
           json: jsonOption('{ project, checkouts }, project being the one the directory is in, null outside every one'),
-        }, { positionals: [] })
+        }, { positionals: [], exits: LS_EXITS })
 
         return guarded(async () => (await import('./list')).listWorktrees(values))
       },
     },
+    tasks: {
+      summary: 'print the worktree names of the project',
+      group: 'Inspect and navigate',
+      run: async (args) => {
+        const { values } = parse(args, TASKS_USAGE, { project: PROJECT_OPTION }, { positionals: [], exits: TASKS_EXITS })
+
+        return guarded(async () => (await printing()).printTasks(values))
+      },
+    },
     cd: {
       summary: 'go to a worktree, or main (through the shell function of `wt shell`)',
+      group: 'Inspect and navigate',
       run: async (args) => {
-        const { values, positionals: [task] } = parse(args, CD_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: { '[task]': async () => [...await taskNames(), 'main'] } })
+        const { values, positionals: [task] } = parse(args, CD_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: { '[task]': async () => [...await taskNames(), 'main'] }, exits: CD_EXITS })
 
         return guarded(async () => {
           const { printPath } = await printing()
@@ -409,71 +446,52 @@ process.exitCode = await runCli({
     },
     path: {
       summary: 'print the directory of a worktree, or of main',
+      group: 'Inspect and navigate',
       run: async (args) => {
-        const { values, positionals: [task] } = parse(args, PATH_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: TASK })
+        const { values, positionals: [task] } = parse(args, PATH_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: TASK, exits: PATH_EXITS })
 
         return guarded(async () => (await printing()).printPath(task, values))
       },
     },
-    init: {
-      summary: 'draft a manifest for the project checked out in a directory',
-      run: async (args) => {
-        const { values, positionals: [dir] } = parse(args, INIT_USAGE, {
-          name: { type: 'string', description: 'the manifest\'s name, also hashed into the dev server port (the checkout\'s folder name)' },
-          print: { type: 'boolean', description: 'print the draft instead of writing it' },
-        }, { positionals: ['[dir]'] })
-
-        return guarded(async () => (await import('./init')).initProject(dir ?? currentDir(), values))
-      },
-    },
-    run: {
-      summary: 'run a command inside a worktree directory (or its configured run service)',
-      run: async (args) => {
-        const { values, positionals: [task], rest } = parse(args, RUN_USAGE, { project: PROJECT_OPTION }, {
-          positionals: ['<task>'],
-          candidates: TASK,
-          rest: true,
-          examples: [['wt run planning -- bun test', 'run tests inside the planning worktree']],
-        })
-
-        if (rest === undefined || rest.length === 0)
-          badUsage('give the command after --')
-
-        return guarded(async () => (await import('./run')).runTask(task, rest, values.project))
-      },
-    },
-    shell: {
-      summary: 'print the shell function letting `wt cd` change directory',
-      run: async (args) => {
-        const { positionals: [shell] } = parse(args, SHELL_USAGE, {}, { positionals: ['<shell>'], candidates: { '<shell>': async () => Promise.resolve(['fish', 'bash', 'zsh']) } })
-
-        return guarded(async () => {
-          console.log((await import('./shell')).shellWrapper(shell))
-        })
-      },
-    },
     open: {
       summary: 'open a worktree\'s main URL in the browser',
+      group: 'Inspect and navigate',
       run: async (args) => {
-        const { values, positionals: [task] } = parse(args, OPEN_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: TASK })
+        const { values, positionals: [task] } = parse(args, OPEN_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: TASK, exits: OPEN_EXITS })
 
         return guarded(async () => (await printing()).openTask(task, values))
       },
     },
     url: {
       summary: 'print the URLs of a worktree',
+      group: 'Inspect and navigate',
       run: async (args) => {
-        const { values, positionals: [task] } = parse(args, URL_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: TASK })
+        const { values, positionals: [task] } = parse(args, URL_USAGE, { project: PROJECT_OPTION }, { positionals: ['[task]'], candidates: TASK, exits: URL_EXITS })
 
         return guarded(async () => (await printing()).printUrls(task, values))
       },
     },
-    tasks: {
-      summary: 'print the worktree names of the project',
+    init: {
+      summary: 'draft a manifest for the project checked out in a directory',
+      group: 'Setup',
       run: async (args) => {
-        const { values } = parse(args, TASKS_USAGE, { project: PROJECT_OPTION }, { positionals: [] })
+        const { values, positionals: [dir] } = parse(args, INIT_USAGE, {
+          name: { type: 'string', description: 'the manifest\'s name, also hashed into the dev server port (the checkout\'s folder name)' },
+          print: { type: 'boolean', description: 'print the draft instead of writing it' },
+        }, { positionals: ['[dir]'], exits: INIT_EXITS })
 
-        return guarded(async () => (await printing()).printTasks(values))
+        return guarded(async () => (await import('./init')).initProject(dir ?? currentDir(), values))
+      },
+    },
+    shell: {
+      summary: 'print the shell function letting `wt cd` change directory',
+      group: 'Setup',
+      run: async (args) => {
+        const { positionals: [shell] } = parse(args, SHELL_USAGE, {}, { positionals: ['<shell>'], candidates: { '<shell>': async () => Promise.resolve(['fish', 'bash', 'zsh']) }, exits: SHELL_EXITS })
+
+        return guarded(async () => {
+          console.log((await import('./shell')).shellWrapper(shell))
+        })
       },
     },
   },

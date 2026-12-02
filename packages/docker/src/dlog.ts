@@ -4,14 +4,15 @@ import type { Container, Service } from './stack'
 import process from 'node:process'
 import { loadKnown } from '@kaynooo/cli-env/files'
 import { maskLine, PEM_BEGIN, PEM_END } from '@kaynooo/cli-env/mask'
-import { badUsage, configuredNumber, fail, jsonOption, paint, parse, printHeader, printJson, stripAnsi, wholeNumber, writeErr } from '@kaynooo/cli-kit'
+import { configuredNumber, fail, jsonOption, paint, parse, printHeader, printJson, stripAnsi, wholeNumber, writeErr } from '@kaynooo/cli-kit'
 import { truncate } from '@kaynooo/utils/text'
+import { compileGrep, serviceCandidates } from './helpers'
 import { allServices, attempt, containers, key, stateColor } from './stack'
 
-const usage = `dlog [service...]
+const usage = `dc health [service...]
 
 One line per compose service with its state and health, then the last distinct error lines of those that log some or are not healthy, repeats collapsed with a count and secrets masked.
-The stacks are the ones dx lists, and service names narrow it to those. The exit gates a script on --fail-on; a service that exited with code 0 (a migration, an init) is not down.`
+The stacks are the ones dc lists, and service names narrow it to those. The exit gates a script on --fail-on; a service that exited with code 0 (a migration, an init) is not down.`
 
 const EXITS: ExitRow[] = [[0, 'nothing the --fail-on list names: every service is up and quiet'], [1, 'a service is down, unhealthy or still starting, logged a matching line or has logs compose could not read (as --fail-on keeps them), or there is no compose service here'], [2, 'a usage error']]
 
@@ -34,8 +35,8 @@ const options = {
 const ERROR = /(?<!\b(?:0|no) )\berrors?\b|\b(?:err|fatal|panic|critical|crit|traceback|failed|failure|refused|denied|timeout|timed out|oom|killed|oomkilled|segfault|segmentation fault|unhandled|uncaught)\b|\w*exception\b|\bERR_\w+|\bE(?:CONN|ADDR|NOENT|ACCES|PIPE|TIMEDOUT|HOSTUNREACH|NETUNREACH|MFILE|NOMEM|NOSPC)\w*/i
 const WARNING = /\b(?:warn|warning|deprecated|deprecation)\b/i
 const LEVELS = { error: ERROR, warn: new RegExp(`${ERROR.source}|${WARNING.source}`, 'i') }
-const TAIL = configuredNumber('dlog', 'tail', 500)
-const MAX_WIDTH = configuredNumber('dlog', 'width', 220)
+const TAIL = configuredNumber('dc', 'tail', configuredNumber('dlog', 'tail', 500))
+const MAX_WIDTH = configuredNumber('dc', 'width', configuredNumber('dlog', 'width', 220))
 const TIMESTAMP = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}[/-][A-Za-z]{3}[/-]\d{4}:\d{2}:\d{2}:\d{2}(?: [+-]\d{4})?|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?/g
 const IDENTIFIER = /\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|0x[0-9a-f]+|[0-9a-f]{12,})\b/gi
 const NUMBER = /\d+/g
@@ -119,15 +120,7 @@ export function needsLook(report: Report, failOn: ReadonlySet<FailOn>): boolean 
 }
 
 function matcherOf(level: keyof typeof LEVELS, grep: string | undefined): RegExp {
-  if (grep === undefined)
-    return LEVELS[level]
-
-  try {
-    return new RegExp(grep, 'i')
-  }
-  catch {
-    return badUsage(`--grep takes a regex, ${grep} is not one`)
-  }
+  return compileGrep(grep) ?? LEVELS[level]
 }
 
 /** Whether the log fills the tail limit, and the timestamp its first line starts at. */
@@ -169,7 +162,7 @@ function line(report: Report): string {
 }
 
 function show(reports: Report[]): void {
-  printHeader('dlog', `${reports.length} ${reports.length === 1 ? 'service' : 'services'}`)
+  printHeader('dc health', `${reports.length} ${reports.length === 1 ? 'service' : 'services'}`)
 
   const colors = paint(process.stdout)
 
@@ -190,17 +183,8 @@ function show(reports: Report[]): void {
   }
 }
 
-async function serviceCandidates(): Promise<[string, string][]> {
-  try {
-    return (await allServices()).map(service => [key(service), service.state])
-  }
-  catch {
-    return []
-  }
-}
-
 export async function dlog(args: string[]): Promise<number> {
-  const parsed = parse(args, usage, options, { positionals: ['[service...]'], candidates: { '[service...]': serviceCandidates }, exits: EXITS, replaces: 'docker compose ps, logs --tail | grep -i error and docker inspect for health', examples: ['dlog', ['dlog php db', 'only those services'], ['dlog -n 10 --since 15m', 'ten error lines of the last quarter of an hour'], ['dlog --level warn', 'warnings too'], ['dlog --grep "timeout|5\\d\\d"', 'the lines matching a regex'], ['dlog --fail-on down --fail-on unhealthy', 'a gate that ignores old errors'], ['dlog --json', 'the report as JSON']] })
+  const parsed = parse(args, usage, options, { positionals: ['[service...]'], candidates: { '[service...]': serviceCandidates }, exits: EXITS, replaces: 'docker compose ps, logs --tail | grep -i error and docker inspect for health', examples: ['dc health', ['dc health php db', 'only those services'], ['dc health -n 10 --since 15m', 'ten error lines of the last quarter of an hour'], ['dc health --level warn', 'warnings too'], ['dc health --grep "timeout|5\\d\\d"', 'the lines matching a regex'], ['dc health --fail-on down --fail-on unhealthy', 'a gate that ignores old errors'], ['dc health --json', 'the report as JSON']] })
   const limit = wholeNumber(parsed.values.lines, 'lines', 5)
   const matches = matcherOf(parsed.values.level === 'warn' ? 'warn' : 'error', parsed.values.grep)
   const failOn = new Set<FailOn>((parsed.values['fail-on'] ?? []).length > 0 ? parsed.values['fail-on'] ?? FAIL_ON : FAIL_ON)

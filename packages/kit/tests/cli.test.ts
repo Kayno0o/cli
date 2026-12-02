@@ -174,6 +174,23 @@ describe('runMain', () => {
     expect((await capture(async () => runCli({ name: 'demo', version: '1.0.0', about: 'a demo', commands: { boom: { summary: 'fails', run: async () => fail('it broke', 4) } } }, ['boom', '--json']))).err).toBe('{"error":"it broke","code":4,"command":"demo boom"}\n')
     expect(await capture(async () => runCli(cli, ['nope', '--json']))).toEqual({ result: 2, out: '', err: '{"error":"no command nope","code":2,"command":"demo","hint":"run demo --help for its commands"}\n' })
     expect(await capture(async () => runCli(cli, ['--color', 'sometimes', 'echo', '--json']))).toEqual({ result: 2, out: '', err: '{"error":"--color takes auto, always or never, not sometimes","code":2,"command":"demo","hint":"run demo --help for its options"}\n' })
+    // `--json` passed as the value of `--color` is not a `--json` flag.
+    expect(await capture(async () => runCli(cli, ['--color', '--json', 'echo']))).toEqual({ result: 2, out: '', err: 'error: demo: --color takes auto, always or never, not --json\n  hint: run demo --help for its options\n' })
+    // `--json` passed as the value of a string option on a command without `--json` does not turn errors into JSON.
+    const sub = {
+      name: 'sub',
+      version: '1.0.0',
+      run: async (args: string[]) => {
+        parse(args, 'sub', { from: { type: 'string' }, to: { type: 'string' } })
+
+        return fail('no match', 1)
+      },
+    }
+
+    expect(await capture(async () => runMain(sub, ['--from', '--json', '--to', 'x']))).toEqual({ result: 1, out: '', err: 'error: sub: no match\n' })
+    expect(await capture(async () => runMain(sub, ['--from', '--json', '--bad']))).toEqual({ result: 2, out: '', err: 'error: sub: unknown option \'--bad\'\n  hint: run sub --help for its options\n' })
+    // `--no-json` cancels an earlier `--json`.
+    expect(await capture(async () => runMain(main(async () => fail('boom', 1)), ['--json', '--no-json']))).toEqual({ result: 1, out: '', err: 'error: solo: boom\n' })
   })
 })
 
@@ -343,6 +360,36 @@ describe('__complete', () => {
     expect((await capture(async () => runCli(choosing, ['__complete', 'pick', '--name', '']))).out).toBe('__files__\n')
   })
 
+  test('completes a nested group\'s default command candidates and options', async () => {
+    const nested = {
+      ...cli,
+      commands: {
+        ...cli.commands,
+        db: {
+          summary: 'database',
+          defaultCommand: 'query',
+          commands: {
+            query: {
+              summary: 'runs SQL',
+              run: async (args: string[]) => {
+                parse(args, 'demo db query <sql>', { format: { type: 'string', description: 'output format' } }, {
+                  positionals: ['<sql>'],
+                  candidates: { '<sql>': () => [['users', 'users table'], 'tables'] },
+                })
+
+                return 0
+              },
+            },
+            tables: { summary: 'lists tables', run: async () => 0 },
+          },
+        },
+      },
+    }
+
+    expect((await capture(async () => runCli(nested, ['__complete', 'db', '']))).out).toBe('query\truns SQL\ntables\tlists tables\nusers\tusers table\n')
+    expect((await capture(async () => runCli(nested, ['__complete', 'db', '--']))).out).toContain('--format\toutput format\n')
+  })
+
   test('lists the commands, or a group\'s, with their summaries', async () => {
     expect((await capture(async () => runCli(parsing, ['__complete', '']))).out).toBe('echo\tprints its arguments\nboom\tfails\nplan\ta group\nport\tparses first\n')
     expect((await capture(async () => runCli(parsing, ['__complete', 'plan', 'a']))).out).toBe('add\tadds\nbad\tfails\n')
@@ -367,23 +414,6 @@ describe('__complete', () => {
   })
 })
 
-// Runs `body` with NO_COLOR and FORCE_COLOR put back after, as the output flags set them on process.env.
-async function keepingColorEnv<T>(body: () => Promise<T>): Promise<T> {
-  const saved = { NO_COLOR: process.env.NO_COLOR, FORCE_COLOR: process.env.FORCE_COLOR }
-
-  try {
-    return await body()
-  }
-  finally {
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined)
-        Reflect.deleteProperty(process.env, key)
-      else
-        process.env[key] = value
-    }
-  }
-}
-
 describe('output flags', () => {
   test('--plain and --color set what the colours read, each choice dropping the other', () => {
     const env: Record<string, string | undefined> = { FORCE_COLOR: '1' }
@@ -398,20 +428,29 @@ describe('output flags', () => {
   })
 
   test('are taken before the command name and by every command\'s parse, a command\'s own --plain left to it', async () => {
-    await keepingColorEnv(async () => {
-      expect(await capture(async () => runCli(cli, ['--plain', 'echo', 'hi']))).toEqual({ result: 0, out: 'hi\n', err: '' })
-      expect(process.env.NO_COLOR).toBe('1')
+    // Run in a subprocess so setting FORCE_COLOR=1 never leaks across parallel test threads sharing process.env.
+    const script = [
+      'import { parse, runCli } from "./packages/kit/src"',
+      'const cli = { name: "demo", version: "1", summary: "d", commands: { echo: { summary: "e", run: async (a: string[]) => { console.log(a.join(" ")); return 0 } } } }',
+      'const results = []',
+      'results.push(await runCli(cli, ["--plain", "echo", "hi"]))',
+      'results.push(process.env.NO_COLOR)',
+      'parse(["--color=always"], "u", {})',
+      'results.push([process.env.FORCE_COLOR, process.env.NO_COLOR])',
+      'results.push(parse(["--plain"], "u", { plain: { type: "boolean", description: "its own" } }).values.plain)',
+      'results.push(process.env.NO_COLOR)',
+      'results.push(await runCli(cli, ["--color", "sometimes", "echo"]))',
+      'console.log(JSON.stringify(results))',
+    ].join('\n')
+    const ran = Bun.spawnSync([process.execPath, '-e', script], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: undefined, FORCE_COLOR: undefined } })
 
-      parse(['--color=always'], 'u', {})
-      expect([process.env.FORCE_COLOR, process.env.NO_COLOR]).toEqual(['1', undefined])
-      expect(parse(['--plain'], 'u', { plain: { type: 'boolean', description: 'its own' } }).values.plain).toBe(true)
-      expect(process.env.NO_COLOR).toBeUndefined()
+    expect(ran.exitCode).toBe(0)
+    expect(ran.stderr.toString()).toContain('--color takes auto, always or never, not sometimes')
 
-      const refused = await capture(async () => runCli(cli, ['--color', 'sometimes', 'echo']))
+    const lines = ran.stdout.toString().trim().split('\n')
 
-      expect(refused.result).toBe(2)
-      expect(refused.err).toContain('--color takes auto, always or never, not sometimes')
-    })
+    expect(lines[0]).toBe('hi')
+    expect(JSON.parse(lines.at(-1)!)).toEqual([0, '1', ['1', null], true, null, 2])
   })
 })
 
@@ -465,7 +504,7 @@ describe('the help screen', () => {
       return 0
     }
 
-    const expectedMain = { synopsis: 'demo [file]', summary: 'prints a file', replaces: 'cat', examples: [{ line: 'demo a' }, { line: 'demo', note: 'stdin' }], options: expect.arrayContaining([{ name: 'help', short: 'h', description: 'show this help' }]) }
+    const expectedMain = { synopsis: 'demo [file]', summary: 'prints a file', replaces: 'cat', examples: [{ line: 'demo a' }, { line: 'demo', note: 'stdin' }], options: expect.arrayContaining([{ name: 'help', type: 'boolean', short: 'h', description: 'show this help' }]) }
     const expectedCli = { synopsis: 'demo <command> [options]', summary: 'a demo', examples: [{ line: 'demo echo hi' }] }
 
     expect(JSON.parse((await capture(async () => runMain({ name: 'demo', version: '1', run: described }, ['--help=json']))).out)).toEqual(expectedMain)

@@ -4,9 +4,8 @@ import type { Colors } from './style'
 import { readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
-import { applyOutput, description, exampleRows, Exit, heading, HelpShown, optionRows, OUTPUT_OPTIONS, UsageError, usageLine, wantsHelpJson } from './args'
+import { applyOutput, description, exampleRows, Exit, heading, HelpShown, optionRows, OUTPUT_OPTIONS, parseContext, UsageError, usageLine, wantsHelpJson } from './args'
 import { scriptArgs } from './argv'
-import { askpassClient } from './askpass'
 import { candidates, COMPLETE, COMPLETIONS, expand, FILES, flagValue, leafCandidates, lookup, optionsOf, printCandidates, printCompletionScript, resolveSummary, scopeOf, shown } from './complete'
 import { COMPLETION_SHELLS } from './completions'
 import { outputMode } from './mode'
@@ -168,11 +167,56 @@ export function printJsonError(message: string, hint?: string, cause?: string, e
   }))
 }
 
-// Whether the arguments ask for JSON, read before parsing so even a parse error prints as JSON.
-function wantsJson(argv: readonly string[]): boolean {
-  const end = argv.indexOf('--')
+// Level-wide string options whose next argument is a value, never a flag.
+const LEVEL_VALUE_FLAGS = new Set(['--color', '--completions'])
 
-  return (end === -1 ? argv : argv.slice(0, end)).includes('--json')
+// Whether the arguments ask for JSON, read before parsing so even a parse error prints as JSON.
+// Skips values of known string options, stops at `--`, and respects `--no-json`.
+function wantsJson(argv: readonly string[], options?: Options): boolean {
+  let json = false
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+
+    if (arg === '--')
+      break
+
+    if (arg === '--json') {
+      json = true
+
+      continue
+    }
+
+    if (arg === '--no-json') {
+      json = false
+
+      continue
+    }
+
+    if (LEVEL_VALUE_FLAGS.has(arg)) {
+      i++
+
+      continue
+    }
+
+    if (options !== undefined && arg.startsWith('-') && !arg.includes('=')) {
+      const takesValue = Object.entries(options).some(([name, { short, type }]) => type === 'string' && (arg === `--${name}` || arg === `-${short}`))
+
+      if (takesValue && argv[i + 1] !== undefined && !(argv[i + 1] === '--json' && Object.hasOwn(options, 'json')))
+        i++
+    }
+  }
+
+  return json
+}
+
+async function maybeAskpass(argv: string[]): Promise<number | undefined> {
+  if (process.env.KAYNOOO_ASKPASS_SOCKET === undefined)
+    return undefined
+
+  const { askpassClient } = await import('./askpass')
+
+  return askpassClient(argv)
 }
 
 // What a thrown error prints as and exits with: an Exit its own code and hint, a UsageError pointed at the help, HelpShown nothing at all and 0, anything else 1.
@@ -198,33 +242,44 @@ function reportThrown(prefix: string, error: unknown, redact: (text: string) => 
   return code
 }
 
-async function dispatch(level: Level, typed: string[], { version, redact }: { version: () => string, redact: Cli['redact'] | undefined }): Promise<{ code: number, meta: boolean }> {
+async function dispatch(level: Level, typed: string[], { version, redact }: { version: () => string, redact: Cli['redact'] | undefined }): Promise<{ code: number, meta: boolean, command: string | undefined }> {
   const prefix = level.path.join(' ')
+  const currentPath = level.path.length > 1 ? level.path.slice(1).join(' ') : undefined
   let argv: string[]
 
   try {
     argv = takeOutputFlags(typed)
   }
   catch (error) {
-    return { code: reportThrown(prefix, error, redact, wantsJson(typed)), meta: false }
+    return { code: reportThrown(prefix, error, redact, wantsJson(typed)), meta: false, command: currentPath }
   }
 
   const [name, ...args] = argv
-  const fallback = level.defaultCommand === undefined ? undefined : level.commands[level.defaultCommand]
+  const defaultName = level.defaultCommand
+  let fallback = defaultName === undefined ? undefined : level.commands[defaultName]
 
-  if (name === undefined && level.runBare && fallback !== undefined && 'run' in fallback) {
-    try {
-      return { code: await fallback.run([]), meta: false }
-    }
-    catch (error) {
-      return { code: reportThrown(`${prefix} ${level.defaultCommand}`, error, redact, false), meta: error instanceof HelpShown }
-    }
+  if (name === undefined && level.runBare && defaultName !== undefined && fallback === undefined && level.lazy.length > 0) {
+    level = await expand(level, [...level.path.slice(1), ...argv])
+    fallback = level.commands[defaultName]
+  }
+
+  if (name === undefined && level.runBare && fallback !== undefined && 'run' in fallback && defaultName !== undefined) {
+    const resolved = [...level.path.slice(1), defaultName].join(' ')
+
+    return parseContext.run({}, async () => {
+      try {
+        return { code: await fallback.run([]), meta: false, command: resolved }
+      }
+      catch (error) {
+        return { code: reportThrown(`${prefix} ${defaultName}`, error, redact, false), meta: error instanceof HelpShown, command: resolved }
+      }
+    })
   }
 
   if (name === undefined && level.path.length > 1) {
     writeErr(await help(await expand(level, [...level.path.slice(1), ...argv]), process.stderr))
 
-    return { code: 2, meta: true }
+    return { code: 2, meta: true, command: currentPath }
   }
 
   if (name === 'help' && args.length > 0 && args[0] !== '--json')
@@ -233,13 +288,13 @@ async function dispatch(level: Level, typed: string[], { version, redact }: { ve
   if (name === undefined || name === 'help' || name === '--help' || name === '-h' || name === '--help=json') {
     console.log(await help(await expand(level, [...level.path.slice(1), ...argv]), process.stdout, wantsHelpJson(process.env, argv)))
 
-    return { code: 0, meta: true }
+    return { code: 0, meta: true, command: currentPath }
   }
 
   if (level.path.length === 1 && (name === '--version' || name === '-v')) {
     console.log(version())
 
-    return { code: 0, meta: true }
+    return { code: 0, meta: true, command: undefined }
   }
 
   let command = lookup(level, name)
@@ -266,21 +321,29 @@ async function dispatch(level: Level, typed: string[], { version, redact }: { ve
     else
       printError(prefix, `no command ${name}`, hint)
 
-    return { code: 2, meta: false }
+    return { code: 2, meta: false, command: currentPath }
   }
 
   if ('commands' in command) {
     const { summary } = command
 
-    return dispatch({ path: [...level.path, name], header: (colors, text) => `${colors.bold(`${prefix} ${name}`)}  ${text}`, summary, ...scopeOf(command.commands, command.extraCommands, command.aliases), defaultCommand: command.defaultCommand, runBare: command.runBare === true, examples: command.examples, replaces: undefined }, rest, { version, redact })
+    return dispatch({ path: [...level.path, ran], header: (colors, text) => `${colors.bold(`${prefix} ${ran}`)}  ${text}`, summary, ...scopeOf(command.commands, command.extraCommands, command.aliases), defaultCommand: command.defaultCommand, runBare: command.runBare === true, examples: command.examples, replaces: undefined }, rest, { version, redact })
   }
 
-  try {
-    return { code: await command.run(rest), meta: false }
-  }
-  catch (error) {
-    return { code: reportThrown(`${prefix} ${ran}`, error, redact, wantsJson(rest)), meta: error instanceof HelpShown }
-  }
+  const resolved = [...level.path.slice(1), ran].join(' ')
+  const leaf = command
+
+  return parseContext.run({}, async () => {
+    try {
+      return { code: await leaf.run(rest), meta: false, command: resolved }
+    }
+    catch (error) {
+      const ctx = parseContext.getStore()
+      const json = ctx?.json ?? wantsJson(rest, ctx?.options)
+
+      return { code: reportThrown(`${prefix} ${ran}`, error, redact, json), meta: error instanceof HelpShown, command: resolved }
+    }
+  })
 }
 
 // The version of the nearest package.json above the entry file (symlinks resolved) that holds one, `0.0.0` when none does, an entry that is no file included, such as a `bun build --compile` binary's `/$bunfs/root/<name>`.
@@ -308,7 +371,7 @@ export function packageVersion(entry = Bun.main): string {
 
 // Runs the command argv names and returns the exit code: 0 for help and version, 2 for an unknown command.
 export async function runCli(cli: Cli, argv = scriptArgs()): Promise<number> {
-  const answered = await askpassClient(argv)
+  const answered = await maybeAskpass(argv)
 
   if (answered !== undefined)
     return answered
@@ -322,8 +385,7 @@ export async function runCli(cli: Cli, argv = scriptArgs()): Promise<number> {
   // Version is read lazily so a normal command never walks the filesystem for package.json.
   const version = () => cli.version ?? packageVersion()
   const started = performance.now()
-  const { code, meta } = await dispatch({ path: [cli.name], header: (colors, about) => `${colors.bold(cli.name)} ${colors.dim(version())}  ${about}`, summary: cli.about, ...scopeOf(cli.commands, cli.extraCommands, cli.aliases), defaultCommand: cli.defaultCommand, runBare: cli.runBare === true, examples: cli.examples, replaces: cli.replaces }, argv, { version, redact: cli.redact })
-  const command = commandPath(scopeOf(cli.commands, cli.extraCommands, cli.aliases), argv)
+  const { code, meta, command } = await dispatch({ path: [cli.name], header: (colors, about) => `${colors.bold(cli.name)} ${colors.dim(version())}  ${about}`, summary: cli.about, ...scopeOf(cli.commands, cli.extraCommands, cli.aliases), defaultCommand: cli.defaultCommand, runBare: cli.runBare === true, examples: cli.examples, replaces: cli.replaces }, argv, { version, redact: cli.redact })
 
   notifyEnd(command === undefined ? cli.name : `${cli.name} ${command}`, code, performance.now() - started)
 
@@ -335,28 +397,6 @@ export async function runCli(cli: Cli, argv = scriptArgs()): Promise<number> {
   }
 
   return code
-}
-
-// The command words the arguments start with, a group's subcommand included; lazy commands are not loaded for it.
-function commandPath(scope: Pick<Level, 'commands' | 'aliases'>, argv: readonly string[]): string | undefined {
-  const path: string[] = []
-  let level = scope
-
-  for (const word of argv.filter(each => !each.startsWith('-'))) {
-    const command = lookup(level, word)
-
-    if (command === undefined)
-      break
-
-    path.push(word)
-
-    if (!('commands' in command))
-      break
-
-    level = scopeOf(command.commands, command.extraCommands, command.aliases)
-  }
-
-  return path.length === 0 ? undefined : path.join(' ')
 }
 
 export interface Main {
@@ -386,7 +426,7 @@ export async function mainArgs<T>(main: Omit<Main, 'run'>, parseArgv: (args: str
 
 // Runs a CLI that is a single command: `--version` or `-v` alone prints the version, an `Exit` or any error prints as `error: <name>: <message>`. Returns the exit code.
 export async function runMain({ name, version, run, redact, usage }: Main, argv = scriptArgs()): Promise<number> {
-  const answered = await askpassClient(argv)
+  const answered = await maybeAskpass(argv)
 
   if (answered !== undefined)
     return answered
@@ -409,25 +449,30 @@ export async function runMain({ name, version, run, redact, usage }: Main, argv 
 
   heading.bin = { name, version: () => version ?? packageVersion() }
 
-  try {
-    code = await run(argv)
-  }
-  catch (error) {
-    meta = error instanceof HelpShown
-    code = reportThrown(name, error, redact, wantsJson(argv))
-  }
-  finally {
-    heading.bin = undefined
-  }
+  await parseContext.run({}, async () => {
+    try {
+      code = await run(argv)
+    }
+    catch (error) {
+      const ctx = parseContext.getStore()
+      const json = ctx?.json ?? wantsJson(argv, ctx?.options)
 
-  notifyEnd(name, code, performance.now() - started)
+      meta = error instanceof HelpShown
+      code = reportThrown(name, error, redact, json)
+    }
+    finally {
+      heading.bin = undefined
+    }
+  })
+
+  notifyEnd(name, code!, performance.now() - started)
 
   if (usage !== false && !meta) {
     try {
-      recordUsage(usageEntry(name, undefined, argv, code, { ms: performance.now() - started, mode: outputMode() }))
+      recordUsage(usageEntry(name, undefined, argv, code!, { ms: performance.now() - started, mode: outputMode() }))
     }
     catch {}
   }
 
-  return code
+  return code!
 }

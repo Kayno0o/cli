@@ -28,25 +28,36 @@ describe('maskedLogs', () => {
 })
 
 describe('followMasked', () => {
-  test('masks the known secrets of the folder in the followed output', async () => {
-    const written: string[] = []
-    const write = process.stdout.write.bind(process.stdout)
+  test('masks the known secrets of the folder in both stdout and stderr', async () => {
+    const outWritten: string[] = []
+    const errWritten: string[] = []
+    const outWrite = process.stdout.write.bind(process.stdout)
+    const errWrite = process.stderr.write.bind(process.stderr)
 
     process.stdout.write = (chunk: string) => {
-      written.push(chunk)
+      outWritten.push(chunk)
+
+      return true
+    }
+
+    process.stderr.write = (chunk: string) => {
+      errWritten.push(chunk)
 
       return true
     }
 
     try {
-      expect(await followMasked(['echo', `login ${SECRET} failed`])).toBe(0)
+      expect(await followMasked(['sh', '-c', `echo "login ${SECRET} failed"; echo "stderr ${SECRET} leak" >&2`])).toBe(0)
     }
     finally {
-      process.stdout.write = write
+      process.stdout.write = outWrite
+      process.stderr.write = errWrite
     }
 
-    expect(written.join('')).toContain('login')
-    expect(written.join('')).not.toContain(SECRET)
+    expect(outWritten.join('')).toContain('login')
+    expect(outWritten.join('')).not.toContain(SECRET)
+    expect(errWritten.join('')).toContain('stderr')
+    expect(errWritten.join('')).not.toContain(SECRET)
   })
 })
 

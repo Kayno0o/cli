@@ -60,6 +60,12 @@ const HTML_EXTENSIONS = new Set(['', '.html', '.htm'])
 // The width a script line is cut to in the summary.
 const LINE_WIDTH = 120
 
+interface ExecResult {
+  code: number
+  stdout: string
+  stderr: string
+}
+
 interface Report {
   path: string
   size: number
@@ -74,6 +80,7 @@ interface Report {
   extracted?: string
   installed?: string
   script?: Summary
+  exec?: ExecResult
   archiveEntries?: string[]
 }
 
@@ -93,7 +100,7 @@ function parseHeaders(raw: readonly string[] | undefined): Record<string, string
   return headers
 }
 
-export async function get(args: string[]): Promise<number> {
+export async function get(args: string[], options: { quiet?: boolean } = {}): Promise<number> {
   const { values, positionals: [given], rest = [] } = parse(args, USAGE, OPTIONS, {
     positionals: ['<url>'],
     rest: true,
@@ -175,6 +182,8 @@ export async function get(args: string[]): Promise<number> {
   remember(url, file)
 
   const targetBinDir = binDir(values.dir)
+  const quiet = options.quiet === true
+  const json = values.json === true
 
   if (values.inspect === true) {
     if (file.text && !file.html)
@@ -187,7 +196,8 @@ export async function get(args: string[]): Promise<number> {
       catch {}
     }
 
-    print(report, given, values.json === true, targetBinDir)
+    if (!quiet)
+      print(report, given, json, targetBinDir)
 
     if (created)
       rmSync(dir, { recursive: true, force: true })
@@ -211,15 +221,32 @@ export async function get(args: string[]): Promise<number> {
   if (values.exec === true)
     report.script = summarize(await Bun.file(file.path).text())
 
-  print(report, given, values.json === true, targetBinDir)
+  if (values.exec !== true) {
+    if (!quiet)
+      print(report, given, json, targetBinDir)
 
-  if (values.exec !== true)
     return 0
+  }
 
-  if (!verified && values.yes !== true)
+  if (!verified && values.yes !== true) {
+    if (!quiet)
+      print(report, given, json, targetBinDir)
+
     return fail('not run: no --sha256, --sums or --sig pins this script', 1, `read ${file.path}, then: dl ${url} --exec --sha256 ${file.sha256}`)
+  }
 
-  return runScript(file, url, rest, checkedBy(file, values))
+  if (!json && !quiet)
+    print(report, given, false, targetBinDir)
+
+  const exec = await runScript(file, url, rest, checkedBy(file, values), json || quiet)
+
+  if (exec !== undefined)
+    report.exec = exec
+
+  if (json && !quiet)
+    print(report, given, true, targetBinDir)
+
+  return exec !== undefined && exec.code !== 0 ? fail(`the script exited ${exec.code}`, 1) : 0
 }
 
 function releaseLine(release: Resolved): string {
@@ -384,20 +411,36 @@ function print(report: Report, url: string, json: boolean, targetBinDir = binDir
     console.log(`reads: ${env.join(', ')}`)
 }
 
-// Runs the script by its shebang, or with sh without one, on the terminal, and records it in the ledger once it succeeds.
-async function runScript(file: Downloaded, url: string, args: string[], checked: Partial<LedgerEntry>): Promise<number> {
+// Runs the script by its shebang, or with sh without one, and records it in the ledger once it succeeds.
+// Under JSON or quiet mode its output is captured instead of inherited so stdout stays valid JSON.
+async function runScript(file: Downloaded, url: string, args: string[], checked: Partial<LedgerEntry>, capture: boolean): Promise<ExecResult | undefined> {
   const shebang = (await Bun.file(file.path).text()).startsWith('#!')
+  const command = shebang ? [file.path, ...args] : ['sh', file.path, ...args]
 
   chmodSync(file.path, 0o700)
 
-  const code = await Bun.spawn(shebang ? [file.path, ...args] : ['sh', file.path, ...args], { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).exited
+  let code: number
+  let result: ExecResult | undefined
 
-  if (code !== 0)
-    return fail(`the script exited ${code}`, 1)
+  if (capture) {
+    const child = Bun.spawn(command, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+    const [stdout, stderr, exited] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited])
 
-  const { host, pathname } = new URL(url)
+    code = exited
+    result = { code, stdout, stderr }
+  }
+  else {
+    code = await Bun.spawn(command, { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).exited
 
-  record({ kind: 'script', name: `${host}${pathname}`, url, sha256: file.sha256, at: new Date().toISOString(), ...checked, ...args.length > 0 ? { args } : {} })
+    if (code !== 0)
+      return fail(`the script exited ${code}`, 1)
+  }
 
-  return 0
+  if (code === 0) {
+    const { host, pathname } = new URL(url)
+
+    record({ kind: 'script', name: `${host}${pathname}`, url, sha256: file.sha256, at: new Date().toISOString(), ...checked, ...args.length > 0 ? { args } : {} })
+  }
+
+  return result
 }

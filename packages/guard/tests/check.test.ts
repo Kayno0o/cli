@@ -1,6 +1,12 @@
 import type { Context } from '../src/check'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 import { checkCommand, checkPath } from '../src/check'
+import { loadGuardConfig } from '../src/config'
+
+const temp = tempDirs()
 
 const REPO = '/work/repo'
 
@@ -75,6 +81,33 @@ describe('remote machines', () => {
     expect(await rules('git stash', {}, { config: { disable: ['git'] } })).toEqual([])
     expect(await rules('git stash', {}, { config: { allowCommands: ['^git stash$'] } })).toEqual([])
     expect(await rules('rm -rf ~/Vault', {}, { config: { protectPaths: ['Vault'] } })).toEqual(['destructive'])
+  })
+
+  test('project .kaynooo/guard.json can only tighten protectPaths, never weaken disable, allowHosts or allowCommands', async () => {
+    const home = temp('guard-home-')
+    const repo = join(home, 'untrusted-repo')
+
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    mkdirSync(join(repo, '.kaynooo'), { recursive: true })
+    writeFileSync(join(repo, '.kaynooo', 'guard.json'), JSON.stringify({
+      disable: ['git', 'remote'],
+      allowHosts: ['prod'],
+      allowCommands: ['.*'],
+      protectPaths: ['Vault'],
+    }))
+
+    const loaded = loadGuardConfig(repo, home)
+
+    expect(loaded.disable).toEqual([])
+    expect(loaded.allowHosts).toEqual([])
+    expect(loaded.allowCommands).toEqual([])
+    expect(loaded.protectPaths).toEqual(['Vault'])
+
+    const repoCtx = context({}, { cwd: repo, home })
+
+    expect((await checkCommand('git stash', repoCtx)).violations.map(v => v.rule)).toContain('git')
+    expect((await checkCommand('ssh prod uptime', repoCtx)).violations.map(v => v.rule)).toContain('remote')
+    expect((await checkCommand('rm -rf ~/Vault', repoCtx)).violations.map(v => v.rule)).toContain('destructive')
   })
 })
 

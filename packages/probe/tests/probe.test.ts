@@ -3,6 +3,7 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { parseRecordTypes } from '../src/commands/dns'
 
 const CLI = new URL('../src/probe.ts', import.meta.url).pathname
 const temp = tempDirs()
@@ -71,6 +72,13 @@ const server = Bun.serve({
       const asked = request.headers.get('access-control-request-method') !== null
 
       return new Response(null, { status: 204, headers: origin === 'https://app.test' && asked ? { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'GET, PUT', 'access-control-allow-headers': 'content-type', 'vary': 'Origin' } : {} })
+    }
+
+    // Allows the echoed origin but omits Vary: Origin, triggering a CORS warning.
+    if (pathname === '/cors-warn' && request.method === 'OPTIONS') {
+      const origin = request.headers.get('origin')
+
+      return new Response(null, { status: 204, headers: origin === null ? {} : { 'access-control-allow-origin': origin, 'access-control-allow-headers': 'content-type' } })
     }
 
     if (pathname === '/nohead' && request.method === 'HEAD')
@@ -156,9 +164,13 @@ describe('probe against a local http server', () => {
 
   test('--json is the same object for one target and an array for several, an unreachable one being {target, error}', async () => {
     const one = parsed((await probe([`${base}/final`, '--json'])).out)
+    const singleFailed = await probe(['http://127.0.0.1:1/', '--json'])
     const several = JSON.parse((await probe([`${base}/final`, 'http://127.0.0.1:1/', '--json'])).out) as [Json, { target: string, error: string }]
 
     expect(one.status).toBe(200)
+    expect(singleFailed.code).toBe(1)
+    expect(singleFailed.err).toBe('')
+    expect(JSON.parse(singleFailed.out)).toMatchObject({ target: 'http://127.0.0.1:1/', error: expect.stringContaining('could not reach') })
     expect(several[0].status).toBe(200)
     expect(several[1]).toMatchObject({ target: 'http://127.0.0.1:1/', error: expect.stringContaining('could not reach') })
   })
@@ -200,6 +212,35 @@ describe('probe against a local http server', () => {
     const bare = JSON.parse((await probe(['cors', 'https://app.test', `${base}/cors`, '--method', 'get', '--cors-headers', '', '--json'])).out) as { request: unknown, allowed: boolean }
 
     expect(bare).toMatchObject({ request: { origin: 'https://app.test', method: 'GET', headers: [] }, allowed: true })
+
+    const failedJson = await probe(['cors', 'https://app.test', 'http://127.0.0.1:1/', '--json'])
+
+    expect(failedJson.code).toBe(1)
+    expect(failedJson.err).toBe('')
+    expect(JSON.parse(failedJson.out)).toMatchObject({ target: 'http://127.0.0.1:1/', error: expect.stringContaining('could not reach') })
+  })
+
+  test('probe cors --fail-on-warn exits 1 when allowed preflight reports warnings', async () => {
+    const clean = await probe(['cors', 'https://app.test', `${base}/cors`, '--method', 'put', '--fail-on-warn'])
+
+    expect(clean.code).toBe(0)
+
+    const warned = await probe(['cors', 'https://app.test', `${base}/cors-warn`])
+
+    expect(warned.code).toBe(0)
+    expect(warned.out).toContain('warning: if the origin is echoed back from the request, vary lacks origin')
+
+    const failed = await probe(['cors', 'https://app.test', `${base}/cors-warn`, '--fail-on-warn'])
+
+    expect(failed.code).toBe(1)
+
+    const failedJson = await probe(['cors', 'https://app.test', `${base}/cors-warn`, '--fail-on-warn', '--json'])
+
+    expect(failedJson.code).toBe(1)
+    expect(JSON.parse(failedJson.out)).toMatchObject({
+      allowed: true,
+      warnings: ['if the origin is echoed back from the request, vary lacks origin: a cache may hand this answer to another origin'],
+    })
   })
 
   test('probe cors and probe dns validate their arguments', async () => {
@@ -290,12 +331,77 @@ describe('probe against a local http server', () => {
     expect(parsed(json.out).warnings).toContain('the site is not served over https')
   })
 
-  test('probe dns accepts --fail-on-warn in help and option parsing', async () => {
+  test('probe dns accepts --fail-on-warn and -t in help and option parsing', async () => {
     const help = await probe(['dns', '--help'])
 
     expect(help.code).toBe(0)
     expect(help.out).toContain('--fail-on-warn')
+    expect(help.out).toContain('-t, --type')
     expect((await probe(['dns', '--fail-on-warn', '127.0.0.1'])).code).toBe(2)
+    expect(parseRecordTypes(['mx,txt,MX'])).toEqual(['MX', 'TXT'])
+    expect(parseRecordTypes(['a', 'aaaa,ns'])).toEqual(['A', 'AAAA', 'NS'])
+    expect(() => parseRecordTypes(['NOPE'])).toThrow()
+    expect(() => parseRecordTypes([''])).toThrow()
+
+    const typed = await probe(['dns', '-t', 'MX,TXT', '--timeout', '1s', 'nonexistent.invalid', '--json'])
+
+    expect(typed.code).toBe(1)
+    expect(typed.err).toBe('')
+    expect(JSON.parse(typed.out)).toMatchObject({
+      target: 'nonexistent.invalid',
+      records: [
+        { type: 'MX', values: [] },
+        { type: 'TXT', values: [] },
+      ],
+    })
+  })
+
+  test('probe ip declares -4/--ipv4 and -6/--ipv6 cleanly and rejects passing both', async () => {
+    const help = await probe(['ip', '--help'])
+
+    expect(help.code).toBe(0)
+    expect(help.out).toContain('-4, --ipv4')
+    expect(help.out).toContain('-6, --ipv6')
+    expect(help.out).not.toContain('--4')
+    expect(help.out).not.toContain('--6')
+
+    const both = await probe(['ip', '-4', '-6'])
+
+    expect(both.code).toBe(2)
+    expect(both.err).toContain('--ipv4 cannot be used with --ipv6')
+  })
+
+  test('probe tls outputs structured JSON on single-target error and propagates socket error details', async () => {
+    const temp = createServer()
+
+    await new Promise<void>(resolve => temp.listen(0, '127.0.0.1', resolve))
+    const closedPort = (temp.address() as AddressInfo).port
+
+    await new Promise<void>(resolve => temp.close(() => resolve()))
+
+    const refusedJson = await probe(['tls', `127.0.0.1:${closedPort}`, '--json'])
+
+    expect(refusedJson.code).toBe(1)
+    expect(refusedJson.err).toBe('')
+    expect(JSON.parse(refusedJson.out)).toMatchObject({
+      target: `127.0.0.1:${closedPort}`,
+      error: expect.stringContaining('ECONNREFUSED'),
+    })
+
+    const refusedText = await probe(['tls', `127.0.0.1:${closedPort}`])
+
+    expect(refusedText.code).toBe(1)
+    expect(refusedText.err).toContain('ECONNREFUSED')
+
+    const plainJson = await probe(['tls', `127.0.0.1:${server.port}`, '--json'])
+
+    expect(plainJson.code).toBe(1)
+    expect(plainJson.err).toBe('')
+
+    const plainParsed = JSON.parse(plainJson.out) as { target: string, error: string }
+
+    expect(plainParsed.target).toBe(`127.0.0.1:${server.port}`)
+    expect(plainParsed.error).toMatch(/EPROTO|SSL|WRONG_VERSION_NUMBER|ECONNRESET|closed/i)
   })
 
   test('exits 1 when nothing answers and 2 on bad input', async () => {

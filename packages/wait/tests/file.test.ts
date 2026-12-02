@@ -53,11 +53,28 @@ describe('waitfor --file', () => {
     expect(await waitfor(['--file', path, '--until', 'listening', '--quiet'])).toEqual({ code: 0, out: `${path}:2: Server listening\n`, err: '' })
   })
 
-  test('--json on a --fail line prints met false and that line, exiting 1', async () => {
+  test('--json on a --fail line prints met false and that line without human problem stderr, exiting 1', async () => {
     const result = await waitfor(['-f', log('boot\nFATAL: no db\n'), '-u', 'ready', '-e', 'FATAL', '--json'])
 
     expect(result.code).toBe(1)
-    expect(JSON.parse(result.out)).toEqual({ met: false, ms: expect.any(Number), line: { number: 2, text: 'FATAL: no db' } })
+    expect(result.err).toBe('')
+    expect(JSON.parse(result.out)).toEqual({ met: false, ms: expect.any(Number), reason: 'fail', line: { number: 2, text: 'FATAL: no db' }, conditions: [] })
+  })
+
+  test('--json on a timeout emits {met: false, reason: "timeout"} on stdout with exit 124 and clean stderr', async () => {
+    const path = log('one\ntwo\n')
+    const result = await waitfor(['-f', path, '-u', 'ready', '-t', '400ms', '--json'])
+
+    expect(result.code).toBe(124)
+    expect(result.err).toBe('')
+    expect(JSON.parse(result.out)).toEqual({
+      met: false,
+      ms: expect.any(Number),
+      reason: 'timeout',
+      line: null,
+      conditions: [],
+      pending: [`no line of ${path} matched --until`],
+    })
   })
 
   test('ends with 1 on a --fail line, printing the lines around it', async () => {
@@ -81,7 +98,7 @@ describe('waitfor --file', () => {
     const result = await waitfor(['-f', path, '-u', 'ready', '-t', '600ms'])
 
     expect(result.code).toBe(124)
-    expect(result.err).toBe(`error: waitfor: gave up after 0.6s: no line of ${path} matched --until\nlast lines of ${path}:\n  1  one\n  2  two\n`)
+    expect(result.err).toBe(`error: waitfor wait: gave up after 0.6s: no line of ${path} matched --until\nlast lines of ${path}:\n  1  one\n  2  two\n`)
   })
 
   test('--from-end ignores lines already in the file and matches newly appended ones', async () => {
