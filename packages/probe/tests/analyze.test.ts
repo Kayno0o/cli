@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { altSvcProtocols, cdnHint, certInfo, daysLeftLabel, headersOf, httpRedirectOf, namesOf, nextUrl, offersOf, parseCurl, parseTarget, timingsOf, versionLabel, wantsHttpCheck, warningsOf, worthKnowing, WRITE_OUT } from '../src/analyze'
+import { altSvcProtocols, auditCookie, auditCookies, cdnHint, certInfo, daysLeftLabel, headersOf, httpRedirectOf, namesOf, nextUrl, offersOf, parseCurl, parseHeaderJson, parseTarget, timingsOf, versionLabel, wantsHttpCheck, warningsOf, worthKnowing, WRITE_OUT } from '../src/analyze'
 
 const SEPARATOR = '\n---HEADERS---\n'
 
@@ -51,6 +51,22 @@ describe('parseCurl', () => {
 
   test('tolerates broken header json', () => {
     expect(headersOf('nope')).toEqual({})
+    expect(parseHeaderJson('nope')).toEqual({ headers: {}, setCookies: [] })
+  })
+
+  test('preserves each Set-Cookie header separately, even with commas in Expires', () => {
+    const raw = JSON.stringify({
+      'Set-Cookie': [
+        'sid=abc; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly',
+        'theme=dark; Secure; SameSite=Lax',
+      ],
+    })
+    const { hop } = parseCurl(`${JSON.stringify(info)}${SEPARATOR}${raw}`)
+
+    expect(hop?.setCookies).toEqual([
+      'sid=abc; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly',
+      'theme=dark; Secure; SameSite=Lax',
+    ])
   })
 })
 
@@ -144,5 +160,76 @@ describe('warnings', () => {
 
   test('warns on an untrusted certificate and a redirect loop', () => {
     expect(warningsOf({ authorizationError: 'self signed certificate', tooManyRedirects: true })).toEqual(['certificate not trusted: self signed certificate', 'more than 10 redirects'])
+  })
+
+  test('warns on insecure cookies and stays silent on clean cookies', () => {
+    const cookies = auditCookies([
+      'good=1; HttpOnly; Secure; SameSite=Strict',
+      'bad=2; Path=/',
+    ], true)
+
+    expect(warningsOf({ cookies, tooManyRedirects: false })).toEqual([
+      'cookie "bad": missing HttpOnly, missing Secure, missing SameSite',
+    ])
+  })
+})
+
+describe('auditCookies', () => {
+  test('flags missing HttpOnly, Secure (over HTTPS), and SameSite', () => {
+    expect(auditCookie('session=secret; Path=/', true)).toEqual({
+      name: 'session',
+      httpOnly: false,
+      secure: false,
+      sameSite: null,
+      issues: ['missing HttpOnly', 'missing Secure', 'missing SameSite'],
+    })
+  })
+
+  test('does not require Secure over plain HTTP unless SameSite=None', () => {
+    expect(auditCookie('session=secret; HttpOnly; SameSite=Lax', false)).toEqual({
+      name: 'session',
+      httpOnly: true,
+      secure: false,
+      sameSite: 'Lax',
+      issues: [],
+    })
+
+    expect(auditCookie('cross=1; HttpOnly; SameSite=None', false)).toEqual({
+      name: 'cross',
+      httpOnly: true,
+      secure: false,
+      sameSite: 'None',
+      issues: ['SameSite=None without Secure'],
+    })
+  })
+
+  test('accepts properly hardened cookies regardless of attribute casing', () => {
+    expect(auditCookie('auth=tok; httponly; SECURE; samesite=strict; Expires=Wed, 21 Oct 2026 07:28:00 GMT', true)).toEqual({
+      name: 'auth',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Strict',
+      issues: [],
+    })
+
+    expect(auditCookie('third=tok; HttpOnly; Secure; SameSite=None', true)).toEqual({
+      name: 'third',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'None',
+      issues: [],
+    })
+  })
+
+  test('handles empty SameSite, unnamed cookies and filters blank entries', () => {
+    expect(auditCookie('=val; SameSite=', false)).toEqual({
+      name: '(unnamed)',
+      httpOnly: false,
+      secure: false,
+      sameSite: null,
+      issues: ['missing HttpOnly', 'missing SameSite'],
+    })
+
+    expect(auditCookies(['', '   ', 'a=1; HttpOnly; SameSite=Lax'], false)).toHaveLength(1)
   })
 })

@@ -1,27 +1,28 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 
 import type { ExitRow } from '@kaynooo/cli-kit'
-import type { CertInfo, Headers, Hop, HttpRedirect, Offers, SecurityAudit, Target, Timings } from './analyze'
+import type { CertInfo, CookieAudit, Headers, Hop, HttpRedirect, Offers, SecurityAudit, Target, Timings } from './analyze'
 import type { CorsRequest, CorsVerdict } from './cors'
 import type { DnsReport, RecordType, TypedRecords } from './dns'
 import type { Addresses, TlsInfo, Wire } from './net'
 import { isIP } from 'node:net'
 import process from 'node:process'
 import { badUsage, duration, fail, jsonOption, marked, paint, parse, printJson, role, runCli, table, writeErr } from '@kaynooo/cli-kit'
-import { cdnHint, daysLeftLabel, httpRedirectOf, isRedirect, MAX_HOPS, nextUrl, offersOf, parseTarget, securityAudit, versionLabel, wantsHttpCheck, warningsOf, worthKnowing } from './analyze'
+import { auditCookies, cdnHint, daysLeftLabel, httpRedirectOf, isRedirect, MAX_HOPS, nextUrl, offersOf, parseTarget, securityAudit, versionLabel, wantsHttpCheck, warningsOf, worthKnowing } from './analyze'
 import { corsVerdict, methodOf, originOf, requestedHeaders } from './cors'
 import { dnsReport, known, network, queryRecordTypes, RECORD_TYPES } from './dns'
 import { publicIp } from './ip'
 import { addressesOf, curlHasHttp3, curlHop, curlPreflight, portOf, tlsInfo } from './net'
+import { DEFAULT_TCP_TIMEOUT_MS, parseTcpTarget, tcpProbe } from './tcp'
 
 const LABEL_WIDTH = 13
 
-const HTTP_USAGE = `probe [http] [options] <url|domain>...: reports each site's HTTP version, redirect chain, timings, addresses, TLS, certificate, headers, security headers and warnings
+const HTTP_USAGE = `probe [http] [options] <url|domain>...: reports each site's HTTP version, redirect chain, timings, addresses, TLS, certificate, headers, security headers, cookies and warnings
 
 A single target prints the full summary by default (--compact forces one line); multiple targets print one line each (--verbose forces full summaries).
 A bare domain is tried over https first, then http, following up to ${MAX_HOPS} redirects.`
 
-const HTTP_EXITS: ExitRow[] = [[0, 'every site answered, warnings or not'], [1, 'a site could not be reached or redirects where nothing answers'], [2, 'a usage error']]
+const HTTP_EXITS: ExitRow[] = [[0, 'every site answered (and had no warnings with --fail-on-warn)'], [1, 'a site could not be reached, redirects where nothing answers, or warned with --fail-on-warn'], [2, 'a usage error']]
 
 const HTTP_OPTIONS = {
   'insecure': { type: 'boolean', short: 'k', description: 'let curl go on with a certificate it does not trust' },
@@ -31,15 +32,17 @@ const HTTP_OPTIONS = {
   'verbose': { type: 'boolean', description: 'print the full table for every target (default for a single target)' },
   'compact': { type: 'boolean', description: 'print one line per target (default for multiple targets)' },
   'all-headers': { type: 'boolean', description: 'include all response headers, not just the notable ones' },
-  'json': jsonOption('one object per target {target, url, version, status, chain, timings, addresses, tls, certificate, headers, securityHeaders, cdn, offers, httpRedirect, failedHop, warnings}, or an array for several'),
+  'fail-on-warn': { type: 'boolean', description: 'exit 1 when any target reports a warning' },
+  'json': jsonOption('one object per target {target, url, version, status, chain, timings, addresses, tls, certificate, headers, securityHeaders, cookies, cdn, offers, httpRedirect, failedHop, warnings}, or an array for several'),
 } as const
 
 const DNS_USAGE = `probe dns [options] <domain>...: compares DNS answers across system, public and authoritative resolvers, or queries specific record types (-t MX,TXT,CAA,NS,SOA)`
-const DNS_EXITS: ExitRow[] = [[0, 'every domain resolved'], [1, 'no resolver found records for a domain'], [2, 'a usage error']]
+const DNS_EXITS: ExitRow[] = [[0, 'every domain resolved (and had no warnings with --fail-on-warn)'], [1, 'no resolver found records for a domain or warned with --fail-on-warn'], [2, 'a usage error']]
 const DNS_OPTIONS = {
-  type: { type: 'string', short: 't', description: `record types to query, comma separated: ${RECORD_TYPES.join(', ')}` },
-  timeout: { type: 'string', description: 'per-query timeout (3s): 5s, 500ms, a bare number in seconds' },
-  json: jsonOption('resolver comparison report (with records when -t is passed)'),
+  'type': { type: 'string', short: 't', description: `record types to query, comma separated: ${RECORD_TYPES.join(', ')}` },
+  'timeout': { type: 'string', description: 'per-query timeout (3s): 5s, 500ms, a bare number in seconds' },
+  'fail-on-warn': { type: 'boolean', description: 'exit 1 when any target reports a warning' },
+  'json': jsonOption('resolver comparison report (with records when -t is passed)'),
 } as const
 
 const CORS_USAGE = `probe cors [options] <origin> <url>...: sends a browser CORS preflight and reports whether the request would be allowed, and why not`
@@ -55,11 +58,20 @@ const CORS_OPTIONS = {
 } as const
 
 const TLS_USAGE = `probe tls [options] <host[:port]|url>...: inspects TLS protocol, cipher, ALPN and certificate directly without sending an HTTP request`
-const TLS_EXITS: ExitRow[] = [[0, 'TLS handshake succeeded'], [1, 'could not complete TLS handshake'], [2, 'a usage error']]
+const TLS_EXITS: ExitRow[] = [[0, 'TLS handshake succeeded (and had no warnings with --fail-on-warn)'], [1, 'could not complete TLS handshake or warned with --fail-on-warn'], [2, 'a usage error']]
 const TLS_OPTIONS = {
+  'resolve': { type: 'string', multiple: true, description: 'host:ip override, repeatable' },
+  'timeout': { type: 'string', short: 't', description: 'handshake timeout (10s)' },
+  'fail-on-warn': { type: 'boolean', description: 'exit 1 when any target reports a warning' },
+  'json': jsonOption('{target, host, port, protocol, cipher, alpn, certificate, authorizationError, warnings}'),
+} as const
+
+const TCP_USAGE = `probe tcp [options] <host:port>...: opens a direct non-TLS TCP connection and reports remote IP, port and DNS/connect latency`
+const TCP_EXITS: ExitRow[] = [[0, 'every target accepted a TCP connection'], [1, 'a target refused, timed out or could not be resolved'], [2, 'a usage error']]
+const TCP_OPTIONS = {
   resolve: { type: 'string', multiple: true, description: 'host:ip override, repeatable' },
-  timeout: { type: 'string', short: 't', description: 'handshake timeout (10s)' },
-  json: jsonOption('{target, host, port, protocol, cipher, alpn, certificate, authorizationError, warnings}'),
+  timeout: { type: 'string', short: 't', description: `connect timeout (${DEFAULT_TCP_TIMEOUT_MS / 1000}s): 5s, 500ms, a bare number in seconds` },
+  json: jsonOption('{target, host, port, connected, remoteIp, remotePort, timings} (or {target, host, port, connected, error, timings} on failure), or an array for several'),
 } as const
 
 const IP_USAGE = `probe ip [-4|-6] [--json]: prints this machine's public IP address`
@@ -85,6 +97,7 @@ interface Report {
   certificate: CertInfo | null
   headers: Headers
   securityHeaders: SecurityAudit
+  cookies: CookieAudit[]
   cdn: string | null
   offers: Offers
   httpRedirect: HttpRedirect | null
@@ -160,7 +173,8 @@ async function probeOne(target: Target, input: string, settings: Settings): Prom
   ])
   const httpRedirect = httpRedirectOf(twin)
   const offers = offersOf({ alpn: tls?.alpn, version: final.version, altSvc: final.headers['alt-svc'] })
-  const warnings = warningsOf({ cert: tls?.cert, authorizationError: tls?.authorizationError, httpRedirect, tooManyRedirects: followed.tooMany })
+  const cookies = auditCookies(final.setCookies ?? [], secure)
+  const warnings = warningsOf({ cert: tls?.cert, authorizationError: tls?.authorizationError, httpRedirect, cookies, tooManyRedirects: followed.tooMany })
 
   if (followed.failed !== undefined)
     warnings.unshift(`the redirect to ${followed.failed.url} got no answer: ${followed.failed.error}`)
@@ -180,6 +194,7 @@ async function probeOne(target: Target, input: string, settings: Settings): Prom
     certificate: tls?.cert ?? null,
     headers: settings.allHeaders ? final.headers : worthKnowing(final.headers),
     securityHeaders: securityAudit(final.headers, secure),
+    cookies,
     cdn: cdnHint(final.headers) ?? null,
     offers,
     httpRedirect: httpRedirect ?? null,
@@ -285,6 +300,9 @@ function print(report: Report): void {
   else
     row('security', 'all key headers present')
 
+  if (report.cookies.length > 0)
+    row('cookies', report.cookies.map(cookie => cookie.issues.length === 0 ? `${cookie.name} (ok)` : `${cookie.name} (${cookie.issues.join(', ')})`).join('; '))
+
   if (report.cdn !== null)
     row('cdn', report.cdn)
 
@@ -299,7 +317,7 @@ async function httpCmd(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, HTTP_USAGE, HTTP_OPTIONS, {
     positionals: ['<url|domain>...'],
     exits: HTTP_EXITS,
-    examples: ['probe example.com', ['probe a.test b.test', 'one line each'], ['probe https://example.com --all-headers', 'include every response header']],
+    examples: ['probe example.com', ['probe a.test b.test', 'one line each'], ['probe https://example.com --all-headers', 'include every response header'], ['probe example.com --fail-on-warn', 'exit 1 on any warning']],
   })
 
   if (values.verbose === true && values.compact === true)
@@ -309,6 +327,7 @@ async function httpCmd(args: string[]): Promise<number> {
 
   validateHeaders(headers)
 
+  const failOnWarn = values['fail-on-warn'] === true
   const timeoutMs = values.timeout === undefined ? undefined : duration(values.timeout, 'timeout', 0, 's')
   const wire: Wire = { headers, resolve: resolvesOf(values.resolve ?? []), ...(timeoutMs === undefined ? {} : { timeoutS: timeoutMs / 1000 }) }
   const targets = positionals.map((input) => {
@@ -325,10 +344,12 @@ async function httpCmd(args: string[]): Promise<number> {
   if (reports.length === 1 && only !== undefined && 'error' in only)
     fail(only.error, 1)
 
+  const hasFailure = reports.some(report => unreached(report) || (failOnWarn && !('error' in report) && report.warnings.length > 0))
+
   if (values.json === true) {
     printJson(reports.length === 1 ? only : reports)
 
-    return reports.some(unreached) ? 1 : 0
+    return hasFailure ? 1 : 0
   }
 
   const detailed = values.verbose === true || (values.compact !== true && reports.length === 1)
@@ -354,7 +375,7 @@ async function httpCmd(args: string[]): Promise<number> {
     first = false
   }
 
-  return reports.some(unreached) ? 1 : 0
+  return hasFailure ? 1 : 0
 }
 
 function printDns(report: DnsReport, records?: TypedRecords[]): void {
@@ -391,8 +412,9 @@ async function dnsCmd(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, DNS_USAGE, DNS_OPTIONS, {
     positionals: ['<domain>...'],
     exits: DNS_EXITS,
-    examples: ['probe dns example.com', ['probe dns -t MX,TXT,CAA example.com', 'query mail, TXT and CAA records']],
+    examples: ['probe dns example.com', ['probe dns -t MX,TXT,CAA example.com', 'query mail, TXT and CAA records'], ['probe dns example.com --fail-on-warn', 'exit 1 if resolvers disagree or fail']],
   })
+  const failOnWarn = values['fail-on-warn'] === true
   const timeoutMs = values.timeout === undefined ? undefined : duration(values.timeout, 'timeout', 0, 's')
   let types: RecordType[] | undefined
 
@@ -434,7 +456,7 @@ async function dnsCmd(args: string[]): Promise<number> {
       }
     }
 
-    return results.every(r => r.records.some(rec => rec.values.length > 0)) ? 0 : 1
+    return results.every(r => r.records.some(rec => rec.values.length > 0) && (!failOnWarn || r.records.every(rec => rec.error === undefined))) ? 0 : 1
   }
 
   const client = network(timeoutMs)
@@ -452,7 +474,7 @@ async function dnsCmd(args: string[]): Promise<number> {
     }
   }
 
-  return reports.every(known) ? 0 : 1
+  return reports.every(report => known(report) && (!failOnWarn || report.warnings.length === 0)) ? 0 : 1
 }
 
 interface CorsReport extends CorsVerdict {
@@ -538,8 +560,9 @@ async function tlsCmd(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, TLS_USAGE, TLS_OPTIONS, {
     positionals: ['<host[:port]|url>...'],
     exits: TLS_EXITS,
-    examples: ['probe tls example.com', 'probe tls localhost:8443 --json'],
+    examples: ['probe tls example.com', 'probe tls localhost:8443 --json', ['probe tls example.com --fail-on-warn', 'exit 1 if cert is expiring or untrusted']],
   })
+  const failOnWarn = values['fail-on-warn'] === true
   const timeoutMs = values.timeout === undefined ? undefined : duration(values.timeout, 'timeout', 0, 's')
   const resolveMap = resolvesOf(values.resolve ?? [])
   const targets = positionals.map((input) => {
@@ -567,10 +590,12 @@ async function tlsCmd(args: string[]): Promise<number> {
   if (results.length === 1 && only !== undefined && 'error' in only)
     fail(only.error, 1)
 
+  const hasFailure = results.some(r => 'error' in r || (failOnWarn && r.warnings.length > 0))
+
   if (values.json === true) {
     printJson(results.length === 1 ? only : results)
 
-    return results.some(r => 'error' in r) ? 1 : 0
+    return hasFailure ? 1 : 0
   }
 
   const label = role('label', process.stdout)
@@ -603,7 +628,52 @@ async function tlsCmd(args: string[]): Promise<number> {
       console.log(marked('warn', warning, process.stdout))
   }
 
-  return results.some(r => 'error' in r) ? 1 : 0
+  return hasFailure ? 1 : 0
+}
+
+async function tcpCmd(args: string[]): Promise<number> {
+  const { values, positionals } = parse(args, TCP_USAGE, TCP_OPTIONS, {
+    positionals: ['<host:port>...'],
+    exits: TCP_EXITS,
+    examples: ['probe tcp example.com:443', ['probe tcp localhost:5432 localhost:6379', 'check multiple ports'], 'probe tcp db.internal:5432 --resolve db.internal:127.0.0.1 --json'],
+  })
+  const timeoutMs = values.timeout === undefined ? DEFAULT_TCP_TIMEOUT_MS : duration(values.timeout, 'timeout', 0, 's')
+  const resolveMap = resolvesOf(values.resolve ?? [])
+  const targets = positionals.map((input) => {
+    const parsed = parseTcpTarget(input)
+
+    if (parsed === undefined)
+      badUsage(`expected host:port, not ${input}`)
+
+    return { input, ...parsed }
+  })
+
+  const results = await Promise.all(targets.map(async ({ input, host, port }) => tcpProbe(input, host, port, { address: resolveMap.get(host.toLowerCase()), timeoutMs })))
+  const [only] = results
+
+  if (values.json === true) {
+    printJson(results.length === 1 ? only : results)
+
+    return results.some(result => !result.connected) ? 1 : 0
+  }
+
+  if (results.length === 1 && only !== undefined && !only.connected)
+    fail(`${only.target}: ${only.error}`, 1)
+
+  for (const result of results) {
+    if (!result.connected) {
+      writeErr(marked('problem', `${result.target}: ${result.error}`, process.stderr))
+
+      continue
+    }
+
+    const remote = `${isIP(result.remoteIp) === 6 ? `[${result.remoteIp}]` : result.remoteIp}:${result.remotePort}`
+    const { timings } = result
+
+    console.log(`${marked('ok', 'connected', process.stdout)} ${role('path', process.stdout)(result.target)}  ${role('value', process.stdout)(remote)}  dns ${ms(timings.dns)}, connect ${ms(timings.connect)}, total ${ms(timings.total)}`)
+  }
+
+  return results.some(result => !result.connected) ? 1 : 0
 }
 
 async function ipCmd(args: string[]): Promise<number> {
@@ -640,15 +710,16 @@ async function ipCmd(args: string[]): Promise<number> {
 
 process.exitCode = await runCli({
   name: 'probe',
-  about: 'HTTP, DNS, CORS, TLS and public IP diagnostics',
-  replaces: 'curl -sI chains, openssl s_client, dig @server one-liners and ip lookups',
+  about: 'HTTP, DNS, CORS, TLS, TCP and public IP diagnostics',
+  replaces: 'curl -sI chains, openssl s_client, nc -zv, dig @server one-liners and ip lookups',
   defaultCommand: 'http',
-  examples: ['probe example.com', ['probe a.test b.test', 'one line each'], 'probe dns -t MX,TXT example.com', 'probe cors https://app.test https://api.test/items', 'probe tls example.com', 'probe ip'],
+  examples: ['probe example.com', ['probe a.test b.test', 'one line each'], 'probe dns -t MX,TXT example.com', 'probe cors https://app.test https://api.test/items', 'probe tls example.com', 'probe tcp example.com:443', 'probe ip'],
   commands: {
-    http: { summary: 'HTTP version, redirect chain, timings, TLS, headers and security audit (default)', run: httpCmd },
+    http: { summary: 'HTTP version, redirect chain, timings, TLS, headers, cookies and security audit (default)', run: httpCmd },
     dns: { summary: 'compare DNS resolvers or query specific record types (-t MX,TXT,CAA,NS,SOA)', run: dnsCmd },
     cors: { summary: 'send a browser CORS preflight and explain whether it succeeds', run: corsCmd },
     tls: { summary: 'direct TLS handshake and certificate inspection without HTTP', run: tlsCmd },
+    tcp: { summary: 'direct non-TLS TCP connect check with DNS and connect latency', run: tcpCmd },
     ip: { summary: 'public IPv4/IPv6 address of this machine', run: ipCmd },
   },
 })

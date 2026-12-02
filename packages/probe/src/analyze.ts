@@ -18,6 +18,7 @@ export interface Hop {
   remoteIp?: string
   timings: Timings
   headers: Headers
+  setCookies?: string[]
 }
 
 export interface CertInfo {
@@ -91,24 +92,33 @@ export function timingsOf(info: Record<string, unknown>): Timings {
   }
 }
 
-export function headersOf(json: string): Headers {
+export function parseHeaderJson(json: string): { headers: Headers, setCookies: string[] } {
   const headers: Headers = {}
+  const setCookies: string[] = []
 
   try {
     const parsed: unknown = JSON.parse(json)
 
     if (typeof parsed !== 'object' || parsed === null)
-      return headers
+      return { headers, setCookies }
 
     for (const [name, value] of Object.entries(parsed)) {
       const values = Array.isArray(value) ? value.map(String) : [String(value)]
+      const lower = name.toLowerCase()
 
-      headers[name.toLowerCase()] = values.join(', ')
+      headers[lower] = values.join(', ')
+
+      if (lower === 'set-cookie')
+        setCookies.push(...values)
     }
   }
   catch {}
 
-  return headers
+  return { headers, setCookies }
+}
+
+export function headersOf(json: string): Headers {
+  return parseHeaderJson(json).headers
 }
 
 export function parseCurl(stdout: string): CurlResult {
@@ -130,7 +140,7 @@ export function parseCurl(stdout: string): CurlResult {
   if (exitcode !== 0 || status === 0)
     return { exitcode: exitcode === 0 ? 1 : exitcode, errormsg: errormsg ?? 'no response' }
 
-  const headers = headersOf(at === -1 ? '' : stdout.slice(at + SEPARATOR.length))
+  const { headers, setCookies } = parseHeaderJson(at === -1 ? '' : stdout.slice(at + SEPARATOR.length))
   const hop: Hop = {
     url: String(info.url_effective ?? info.url ?? ''),
     status,
@@ -138,6 +148,9 @@ export function parseCurl(stdout: string): CurlResult {
     timings: timingsOf(info),
     headers,
   }
+
+  if (setCookies.length > 0)
+    hop.setCookies = setCookies
 
   if (typeof info.redirect_url === 'string' && info.redirect_url !== '')
     hop.location = info.redirect_url
@@ -381,10 +394,86 @@ export function wantsHttpCheck(target: Target): boolean {
   return target.url.protocol === 'https:' && target.url.port === ''
 }
 
+export interface CookieAudit {
+  name: string
+  httpOnly: boolean
+  secure: boolean
+  sameSite: string | null
+  issues: string[]
+}
+
+function normalizeSameSite(value: string): string | null {
+  const trimmed = value.trim()
+
+  if (trimmed === '')
+    return null
+
+  const lower = trimmed.toLowerCase()
+
+  if (lower === 'strict')
+    return 'Strict'
+
+  if (lower === 'lax')
+    return 'Lax'
+
+  return lower === 'none' ? 'None' : trimmed
+}
+
+/** Audits one `Set-Cookie` header for missing `HttpOnly`, `Secure` (over HTTPS) and `SameSite` flags. */
+export function auditCookie(header: string, isHttps: boolean): CookieAudit {
+  const parts = header.split(';')
+  const first = (parts[0] ?? '').trim()
+  const eq = first.indexOf('=')
+  const rawName = (eq === -1 ? first : first.slice(0, eq)).trim()
+  const name = rawName === '' ? '(unnamed)' : rawName
+  let httpOnly = false
+  let secure = false
+  let sameSite: string | null = null
+
+  for (const part of parts.slice(1)) {
+    const trimmed = part.trim()
+
+    if (trimmed === '')
+      continue
+
+    const attrEq = trimmed.indexOf('=')
+    const key = (attrEq === -1 ? trimmed : trimmed.slice(0, attrEq)).trim().toLowerCase()
+    const val = attrEq === -1 ? '' : trimmed.slice(attrEq + 1)
+
+    if (key === 'httponly')
+      httpOnly = true
+    else if (key === 'secure')
+      secure = true
+    else if (key === 'samesite')
+      sameSite = normalizeSameSite(val)
+  }
+
+  const issues: string[] = []
+
+  if (!httpOnly)
+    issues.push('missing HttpOnly')
+
+  if (isHttps && !secure)
+    issues.push('missing Secure')
+
+  if (sameSite === null)
+    issues.push('missing SameSite')
+  else if (sameSite.toLowerCase() === 'none' && !secure)
+    issues.push('SameSite=None without Secure')
+
+  return { name, httpOnly, secure, sameSite, issues }
+}
+
+/** Audits all `Set-Cookie` headers from a response. */
+export function auditCookies(setCookies: readonly string[], isHttps: boolean): CookieAudit[] {
+  return setCookies.filter(header => header.trim() !== '').map(header => auditCookie(header, isHttps))
+}
+
 export interface WarningInput {
   cert?: CertInfo | undefined
   authorizationError?: string | undefined
   httpRedirect?: HttpRedirect | undefined
+  cookies?: readonly CookieAudit[] | undefined
   tooManyRedirects: boolean
 }
 
@@ -409,6 +498,11 @@ export function warningsOf(input: WarningInput): string[] {
 
   if (input.tooManyRedirects)
     warnings.push(`more than ${MAX_HOPS} redirects`)
+
+  for (const cookie of input.cookies ?? []) {
+    if (cookie.issues.length > 0)
+      warnings.push(`cookie "${cookie.name}": ${cookie.issues.join(', ')}`)
+  }
 
   return warnings
 }

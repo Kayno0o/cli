@@ -1,3 +1,5 @@
+import type { AddressInfo } from 'node:net'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -20,6 +22,7 @@ interface Json {
   tls: { protocol: string } | null
   certificate: { names: string[], daysLeft: number } | null
   headers: Record<string, string>
+  cookies: { name: string, httpOnly: boolean, secure: boolean, sameSite: string | null, issues: string[] }[]
   failedHop: { url: string, error: string } | null
   warnings: string[]
 }
@@ -72,6 +75,16 @@ const server = Bun.serve({
 
     if (pathname === '/nohead' && request.method === 'HEAD')
       return new Response(null, { status: 405 })
+
+    if (pathname === '/cookies') {
+      const headers = new Headers({ 'content-type': 'text/plain' })
+
+      headers.append('set-cookie', 'sid=secret; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT')
+      headers.append('set-cookie', 'prefs=dark; HttpOnly; SameSite=Lax')
+      headers.append('set-cookie', 'cross=1; HttpOnly; SameSite=None')
+
+      return new Response('ok', { headers })
+    }
 
     return new Response('hello', { headers: { 'content-type': 'text/plain', 'cache-control': 'max-age=60', 'alt-svc': 'h3=":443"; ma=60', 'via': '1.1 testproxy' } })
   },
@@ -243,10 +256,121 @@ describe('probe against a local http server', () => {
     expect(report.warnings.some(warning => warning.startsWith('the site is not served over https: '))).toBe(true)
   })
 
+  test('audits Set-Cookie headers when present and stays silent when none are set', async () => {
+    const clean = await probe([`${base}/final`])
+
+    expect(clean.out).not.toContain('cookies')
+    expect(parsed((await probe([`${base}/final`, '--json'])).out).cookies).toEqual([])
+
+    const res = await probe([`${base}/cookies`, '--json'])
+    const report = parsed(res.out)
+
+    expect(res.code).toBe(0)
+    expect(report.cookies).toEqual([
+      { name: 'sid', httpOnly: false, secure: false, sameSite: null, issues: ['missing HttpOnly', 'missing SameSite'] },
+      { name: 'prefs', httpOnly: true, secure: false, sameSite: 'Lax', issues: [] },
+      { name: 'cross', httpOnly: true, secure: false, sameSite: 'None', issues: ['SameSite=None without Secure'] },
+    ])
+    expect(report.warnings).toContain('cookie "sid": missing HttpOnly, missing SameSite')
+    expect(report.warnings).toContain('cookie "cross": SameSite=None without Secure')
+    expect(report.warnings.some(w => w.includes('"prefs"'))).toBe(false)
+
+    const text = await probe([`${base}/cookies`])
+
+    expect(text.out).toContain('cookies       sid (missing HttpOnly, missing SameSite); prefs (ok); cross (SameSite=None without Secure)')
+  })
+
+  test('--fail-on-warn exits 1 when http target reports warnings', async () => {
+    expect((await probe([`${base}/final`])).code).toBe(0)
+    expect((await probe([`${base}/final`, '--fail-on-warn'])).code).toBe(1)
+
+    const json = await probe([`${base}/final`, '--fail-on-warn', '--json'])
+
+    expect(json.code).toBe(1)
+    expect(parsed(json.out).warnings).toContain('the site is not served over https')
+  })
+
+  test('probe dns accepts --fail-on-warn in help and option parsing', async () => {
+    const help = await probe(['dns', '--help'])
+
+    expect(help.code).toBe(0)
+    expect(help.out).toContain('--fail-on-warn')
+    expect((await probe(['dns', '--fail-on-warn', '127.0.0.1'])).code).toBe(2)
+  })
+
   test('exits 1 when nothing answers and 2 on bad input', async () => {
     expect((await probe(['http://127.0.0.1:1/'])).code).toBe(1)
     expect((await probe(['ftp://a.test'])).code).toBe(2)
     expect((await probe(['http'])).code).toBe(2)
+  })
+})
+
+describe('probe tcp against a local TCP server', () => {
+  const tcpServer = createServer((socket) => {
+    socket.end()
+  })
+  let openPort = 0
+  let closedPort = 0
+
+  beforeAll(async () => {
+    await new Promise<void>(resolve => tcpServer.listen(0, '127.0.0.1', resolve))
+    openPort = (tcpServer.address() as AddressInfo).port
+
+    const tempServer = createServer()
+
+    await new Promise<void>(resolve => tempServer.listen(0, '127.0.0.1', resolve))
+    closedPort = (tempServer.address() as AddressInfo).port
+    await new Promise<void>(resolve => tempServer.close(() => resolve()))
+  })
+
+  afterAll(async () => {
+    await new Promise<void>(resolve => tcpServer.close(() => resolve()))
+  })
+
+  test('connects to an open port and reports IP, port and timings in text and JSON', async () => {
+    const text = await probe(['tcp', `127.0.0.1:${openPort}`])
+
+    expect(text.code).toBe(0)
+    expect(text.out).toMatch(new RegExp(`ok: connected 127\\.0\\.0\\.1:${openPort}\\s+127\\.0\\.0\\.1:${openPort}\\s+dns \\d+ms, connect \\d+ms, total \\d+ms`))
+
+    const json = await probe(['tcp', `127.0.0.1:${openPort}`, '--json'])
+
+    expect(json.code).toBe(0)
+    expect(JSON.parse(json.out)).toMatchObject({
+      target: `127.0.0.1:${openPort}`,
+      host: '127.0.0.1',
+      port: openPort,
+      connected: true,
+      remoteIp: '127.0.0.1',
+      remotePort: openPort,
+    })
+  })
+
+  test('supports --resolve and reports closed ports with exit 1', async () => {
+    const resolved = await probe(['tcp', `db.test:${openPort}`, '--resolve', 'db.test:127.0.0.1', '--json'])
+
+    expect(resolved.code).toBe(0)
+    expect(JSON.parse(resolved.out)).toMatchObject({ host: 'db.test', remoteIp: '127.0.0.1', connected: true })
+
+    const refused = await probe(['tcp', `127.0.0.1:${closedPort}`, '-t', '2s', '--json'])
+
+    expect(refused.code).toBe(1)
+    expect(JSON.parse(refused.out)).toMatchObject({ target: `127.0.0.1:${closedPort}`, connected: false, error: expect.any(String) })
+
+    const mixed = await probe(['tcp', `127.0.0.1:${openPort}`, `127.0.0.1:${closedPort}`, '--json'])
+
+    expect(mixed.code).toBe(1)
+
+    const items = JSON.parse(mixed.out) as { connected: boolean }[]
+
+    expect(items.map(i => i.connected)).toEqual([true, false])
+  })
+
+  test('exits 2 on invalid tcp targets or options', async () => {
+    expect((await probe(['tcp'])).code).toBe(2)
+    expect((await probe(['tcp', 'example.com'])).code).toBe(2)
+    expect((await probe(['tcp', 'example.com:0'])).code).toBe(2)
+    expect((await probe(['tcp', `127.0.0.1:${openPort}`, '--resolve', 'bad'])).code).toBe(2)
   })
 })
 
@@ -262,7 +386,23 @@ describe.skipIf(openssl === null)('probe against a local tls server', () => {
 
   beforeAll(() => {
     Bun.spawnSync([openssl ?? 'openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '5', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { stdout: 'ignore', stderr: 'ignore' })
-    secure = Bun.serve({ port: 0, hostname: '127.0.0.1', tls: { key: Bun.file(key), cert: Bun.file(cert) }, fetch: () => new Response('ok', { headers: { 'strict-transport-security': 'max-age=1', 'server': 'bun-test' } }) })
+    secure = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      tls: { key: Bun.file(key), cert: Bun.file(cert) },
+      fetch(request) {
+        if (new URL(request.url).pathname === '/cookies') {
+          const headers = new Headers({ 'strict-transport-security': 'max-age=1' })
+
+          headers.append('set-cookie', 'weak=1; HttpOnly; SameSite=Lax')
+          headers.append('set-cookie', 'strong=1; HttpOnly; Secure; SameSite=Strict')
+
+          return new Response('ok', { headers })
+        }
+
+        return new Response('ok', { headers: { 'strict-transport-security': 'max-age=1', 'server': 'bun-test' } })
+      },
+    })
   })
 
   afterAll(async () => secure.stop(true))
@@ -296,5 +436,21 @@ describe.skipIf(openssl === null)('probe against a local tls server', () => {
     expect(info.protocol).toBe('TLSv1.3')
     expect(info.certificate.names).toEqual(['localhost', '127.0.0.1'])
     expect(info.warnings.some(w => w.includes('expires in'))).toBe(true)
+
+    expect((await probe(['tls', `localhost:${secure.port}`, '--fail-on-warn'])).code).toBe(1)
+    expect((await probe(['tls', `localhost:${secure.port}`, '--fail-on-warn', '--json'])).code).toBe(1)
+  })
+
+  test('audits missing Secure flag on cookies served over HTTPS', async () => {
+    const res = await probe([`https://localhost:${secure.port}/cookies`, '--insecure', '--json'])
+    const report = parsed(res.out)
+
+    expect(res.code).toBe(0)
+    expect(report.cookies).toEqual([
+      { name: 'weak', httpOnly: true, secure: false, sameSite: 'Lax', issues: ['missing Secure'] },
+      { name: 'strong', httpOnly: true, secure: true, sameSite: 'Strict', issues: [] },
+    ])
+    expect(report.warnings).toContain('cookie "weak": missing Secure')
+    expect((await probe([`https://localhost:${secure.port}/cookies`, '--insecure', '--fail-on-warn'])).code).toBe(1)
   })
 })
