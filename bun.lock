@@ -186,7 +186,7 @@
     },
     "packages/guard": {
       "name": "@kaynooo/cli-guard",
-      "version": "0.15.5",
+      "version": "0.15.6",
       "bin": {
         "guard": "./dist/cli.js",
       },
