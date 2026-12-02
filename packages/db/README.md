@@ -25,6 +25,7 @@ bun install -g @kaynooo/cli-db
 | `db tables` | tables and views with an estimated row count (Postgres: outside the system schemas, MySQL: the connected database) |
 | `db sample <table>` | a few rows of a table (`-n`, `--where`), sensitive columns masked; `db count <table>` the number of rows |
 | `db describe <table>` | columns with type, nullability, default and primary key, then the indexes and foreign keys (`schema.table` to pick a schema, the database on MySQL); `--json` adds `indexes` and `foreignKeys` |
+| `db indexes [table]` | lists indexes across Postgres, MySQL/MariaDB and SQLite (`[sqlite-file] [table]` or `-f <file>` supported, plus `schema.table`), with index size and scan counts (`idx_scan`) on Postgres; flags unused indexes (Postgres: `idx_scan = 0`, non-primary, non-unique) and foreign keys missing a leading index; `--unused` and `--missing-fk` filter to those issues, `--json` prints `{ indexes, unused, missingFkIndexes }` |
 | `db search <text>` | tables and columns whose name contains the text, case insensitive, to find where a field lives |
 | `db explain "<sql>"` | the plan of one read without running it: `EXPLAIN` alone through the read-only guard (a statement not starting with SELECT, WITH, VALUES or TABLE, and a hand-written EXPLAIN or ANALYZE, are refused); `--analyze` runs the read to time it, inside the same rolled-back `READ ONLY` transaction (`EXPLAIN ANALYZE` on Postgres and MySQL 8.0.18+, `ANALYZE` on MariaDB, refused on an older MySQL) |
 | `db dbs` | databases the connection may open, with their size, the one read marked `current` |
@@ -52,6 +53,6 @@ A write runs, and commits, on every route (`DATABASE_URL`, `-s`, `-c`) when the 
 
 Exit codes: 0 done, 1 the database refused or was unreachable or the statement was not run because it would write, 2 bad usage.
 
-## Other databases
+## SQLite
 
-SQLite is not supported: a `sqlite://` URL is refused.
+Local SQLite files are supported via `-f ./app.db`, a `sqlite://` URL, or passing the file path first (`db ./app.db "select 1"`, `db indexes ./app.db`). Writes run only when the file stem ends in `_test` (`app_test.db`).

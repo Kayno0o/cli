@@ -3,6 +3,7 @@
 import process from 'node:process'
 import { runCli } from '@kaynooo/cli-kit'
 import { explain } from './commands/explain'
+import { indexes } from './commands/indexes'
 import { activity, ddl, diff, locks, migrations, schema, sizes } from './commands/inspect'
 import { query } from './commands/query'
 import { databases, describe, search, tables } from './commands/schema'
@@ -17,6 +18,7 @@ process.exitCode = await runCli({
     ['db ./app.db "select count(*) from users"', 'query a local SQLite file directly'],
     ['db schema', 'compact map of all tables, columns, PKs, and FKs'],
     ['db describe users', 'columns, indexes and foreign keys of a table'],
+    ['db indexes --missing-fk', 'indexes, unused indexes (Postgres), and unindexed foreign keys'],
     ['db sample users --latest', 'newest rows of a table, sensitive columns masked'],
     ['db explain "select * from users where email = \'a\'"', 'the plan, nothing executed'],
   ],
@@ -25,6 +27,7 @@ process.exitCode = await runCli({
     schema: { run: schema, summary: 'compact 1-shot map of all tables, columns, primary keys, and foreign keys' },
     tables: { run: tables, summary: 'list tables and views with an estimated row count' },
     describe: { run: describe, summary: 'columns, indexes and foreign keys of a table (one connection)' },
+    indexes: { run: indexes, summary: 'list indexes, unused indexes (Postgres), and foreign keys missing a leading index' },
     ddl: { run: ddl, summary: 'CREATE TABLE and CREATE INDEX DDL for a table' },
     search: { run: search, summary: 'find tables and columns whose name contains a text' },
     explain: { run: explain, summary: 'query plan of one read, run and timed with --analyze' },
