@@ -277,7 +277,7 @@
     },
     "packages/probe": {
       "name": "@kaynooo/cli-probe",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "bin": {
         "probe": "./dist/probe.js",
       },
