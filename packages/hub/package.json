@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-hub",
   "type": "module",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "description": "cli: hub for @kaynooo/cli-* packages — discover, install, remove, update, configure, and diagnose (cli doctor).",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
