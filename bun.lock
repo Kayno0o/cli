@@ -246,7 +246,7 @@
     },
     "packages/proc": {
       "name": "@kaynooo/cli-proc",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "bin": {
         "proc": "./dist/proc-cli.js",
       },
