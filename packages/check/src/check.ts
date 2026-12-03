@@ -1,21 +1,20 @@
 import type { ExitRow, HeldSignals } from '@kaynooo/cli-kit'
-import type { Placement } from '@kaynooo/cli-kit/compose'
-import type { Outcome } from './run'
+import type { Outcome, Planned } from './run'
 import type { Project, Step } from './steps'
 import { existsSync, watch } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import process from 'node:process'
 import { duration, exitCodeOf, fail, formatDuration, header, holdSignals, ignoredFolders, paint, parse, printJson, table, wholeNumber } from '@kaynooo/cli-kit'
-import { place, placeSettings, programOf, shellIn, Stack } from '@kaynooo/cli-kit/compose'
-import { shellQuote } from '@kaynooo/cli-kit/shell'
+import { place, placeSettings, programOf, Stack } from '@kaynooo/cli-kit/compose'
+import { parseThreshold, runCoverage, withCoverageCommand } from './coverage'
 import { runFixers } from './fix'
+import { runFlaky } from './flaky'
 import { changedPaths, narrow } from './narrow'
 import { options, pick } from './options'
-import { lastFailed, lastResults, logDirectory, outcomeJson, printOutcome, refusedStep, RESULTS_FILE, runStep } from './run'
+import { lastFailed, launch, logDirectory, outcomeJson, printOutcome, refusedStep, runStep, saveResults, slotted } from './run'
 import { discoverProjects, loadCheckConfig, STEP_NAMES } from './steps'
 
-const usage = `check [path|workspace...] [--only <steps>] [--changed [--base <ref>]] [--failed] [--fail-fast] [--retry <n>] [--watch] [--quiet] [--timeout <duration>] [--slot | --no-slot] [--lock <name>] [--parallel | --no-parallel] [--in <service> | --host] [--list]
+const usage = `check [path|workspace...] [--only <steps>] [--changed [--base <ref>]] [--failed] [--fail-fast] [--retry <n>] [--flaky <n>] [--coverage [threshold]] [--watch] [--quiet] [--timeout <duration>] [--slot | --no-slot] [--lock <name>] [--parallel | --no-parallel] [--in <service> | --host] [--list]
 check --fix [path|workspace...] [--only <fixers>] [--changed [--base <ref>]] [--timeout <duration>] [--in <service> | --host] [--list]
 check fix [path|workspace...] [...]
 
@@ -26,23 +25,6 @@ With --fix (or \`check fix\`), the project's fix, lint:fix and fmt or format scr
 
 const EXITS: ExitRow[] = [[0, 'every step passed'], [1, 'one failed'], [2, 'bad usage, no step is found or a step timed out']]
 const WATCH_DEBOUNCE_MS = 200
-
-// A step with the folder it runs in, its subfolder's name and the compose service it runs inside, if any.
-interface Planned extends Step {
-  dir: string
-  // `api/lint` for a subfolder's step, the step's name otherwise.
-  label: string
-  placement: Placement | undefined
-  // Said after the command when --changed narrowed it, or could not.
-  note?: string
-}
-
-// The command as `sh -c` takes it inside a slot, optionally holding a named lock.
-function slotted(command: string, lock?: string): string {
-  const lockFlag = lock === undefined ? '' : `--lock ${shellQuote(lock)} `
-
-  return `slot ${lockFlag}-- sh -c ${shellQuote(command)}`
-}
 
 async function plan(steps: (Step & { project: Project })[], settings: ReturnType<typeof placeSettings>): Promise<Planned[]> {
   const planned: Planned[] = []
@@ -76,9 +58,17 @@ async function narrowed(steps: Planned[], base?: string): Promise<Planned[]> {
   return result
 }
 
-// What the shell runs for a step: its command, inside the compose service when it has one.
-function launch(step: Planned): string {
-  return step.placement === undefined ? step.command : shellIn(step.placement, step.command)
+async function withCoverage(steps: Planned[]): Promise<Planned[]> {
+  const result: Planned[] = []
+
+  for (const step of steps) {
+    const adapted = await withCoverageCommand(step, step.dir)
+    const note = [step.note, adapted.note].filter((each): each is string => each !== undefined).join(', ')
+
+    result.push({ ...step, command: adapted.command, ...(note === '' ? {} : { note }) })
+  }
+
+  return result
 }
 
 // The line closing a run on a terminal: what passed, what failed and the time the steps took together.
@@ -186,11 +176,7 @@ async function runOnce(config: RunConfig, held: HeldSignals): Promise<number> {
     }
   }
 
-  // A partial run replaces the entries of the steps it ran and keeps the others', so --failed still knows what failed before.
-  const ran = outcomes.map(({ name, ok }) => ({ name, ok }))
-  const kept = (await lastResults(cwd) ?? []).filter(({ name }) => !ran.some(each => each.name === name))
-
-  await writeFile(join(directory, RESULTS_FILE), JSON.stringify([...kept, ...ran]), { mode: 0o600 })
+  await saveResults(cwd, directory, outcomes.map(({ name, ok }) => ({ name, ok })))
 
   if (json) {
     if (ndjson)
@@ -340,6 +326,8 @@ export async function check(args: string[], cwd = process.cwd()): Promise<number
       'check',
       ['check packages/kit --only lint,test', 'one workspace, two steps'],
       ['check --changed --base main -x', 'narrowed to branch diff, fail fast'],
+      ['check --only test --flaky 5', 'run tests 5 times to spot flakes'],
+      ['check --coverage 80', 'run tests with coverage and list files below 80%'],
       ['check --in app', 'every step inside the app service'],
       ['check --fix --changed', 'fixers on changed files only'],
     ],
@@ -362,12 +350,20 @@ export async function check(args: string[], cwd = process.cwd()): Promise<number
     if (parsed.values.retry !== undefined || parsed.values.lock !== undefined)
       fail('--retry and --lock do not apply to --fix')
 
+    if (parsed.values.flaky !== undefined)
+      fail('--flaky does not apply to --fix')
+
+    if (parsed.values.coverage !== undefined)
+      fail('--coverage does not apply to --fix')
+
     return runFixers(parsed.values, cwd, parsed.positionals, rc)
   }
 
   const timeoutRaw = parsed.values.timeout ?? rc?.timeout
   const timeoutMs = timeoutRaw === undefined ? undefined : duration(timeoutRaw, 'timeout', 0)
   const retries = parsed.values.retry === undefined ? 0 : wholeNumber(parsed.values.retry, '--retry', 0, 0)
+  const flakyRuns = parsed.values.flaky === undefined ? undefined : wholeNumber(parsed.values.flaky, 'flaky', 0, 2)
+  const coverageThreshold = parsed.values.coverage === undefined ? undefined : parseThreshold(parsed.values.coverage)
   const lock = parsed.values.lock ?? rc?.lock
 
   const hasSlot = Bun.which('slot', { PATH: process.env.PATH ?? '' }) !== null
@@ -387,7 +383,8 @@ export async function check(args: string[], cwd = process.cwd()): Promise<number
   if (found.length === 0)
     fail(`no ${STEP_NAMES.join(', ')} step in package.json, composer.json, deno.json, Justfile, Makefile, Taskfile, mise, pyproject.toml, Go, Rust, Python or PHP configs, nor in a subfolder`)
 
-  const only = parsed.values.only ?? (rc?.only !== undefined && rc.only.length > 0 ? rc.only.join(',') : undefined)
+  const rcOnly = rc?.only !== undefined && rc.only.length > 0 ? rc.only.join(',') : undefined
+  const only = parsed.values.only ?? (coverageThreshold !== undefined ? 'test' : rcOnly)
   let wanted = pick(found, only)
 
   if (parsed.values.failed === true) {
@@ -404,7 +401,8 @@ export async function check(args: string[], cwd = process.cwd()): Promise<number
 
   const planned = await plan(wanted, settings)
   const base = parsed.values.base ?? rc?.base
-  const steps = parsed.values.changed === true ? await narrowed(planned, base) : planned
+  const narrowedSteps = parsed.values.changed === true ? await narrowed(planned, base) : planned
+  const steps = coverageThreshold === undefined ? narrowedSteps : await withCoverage(narrowedSteps)
   const json = parsed.values.json === true
 
   if (parsed.values.list === true) {
@@ -416,17 +414,42 @@ export async function check(args: string[], cwd = process.cwd()): Promise<number
     return 0
   }
 
+  const parallel = parsed.values.parallel ?? rc?.parallel === true
+  const quiet = parsed.values.quiet === true
+
+  if (flakyRuns !== undefined) {
+    const held = holdSignals()
+
+    try {
+      return await runFlaky({ cwd, steps, runs: flakyRuns, slotting, lock, timeoutMs, parallel, json, quiet }, held)
+    }
+    finally {
+      held.release()
+    }
+  }
+
+  if (coverageThreshold !== undefined) {
+    const held = holdSignals()
+
+    try {
+      return await runCoverage({ cwd, steps, threshold: coverageThreshold, slotting, lock, timeoutMs, parallel, json, quiet }, held)
+    }
+    finally {
+      held.release()
+    }
+  }
+
   const config: RunConfig = {
     cwd,
     steps,
     slotting,
     lock,
     timeoutMs,
-    parallel: parsed.values.parallel ?? rc?.parallel === true,
+    parallel,
     failFast: parsed.values['fail-fast'] === true || rc?.failFast === true,
     retries,
     json,
-    quiet: parsed.values.quiet === true,
+    quiet,
   }
 
   if (parsed.values.watch === true)

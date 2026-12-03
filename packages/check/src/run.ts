@@ -1,10 +1,36 @@
 import type { HeldSignals } from '@kaynooo/cli-kit'
+import type { Placement } from '@kaynooo/cli-kit/compose'
 import type { ToolError } from '@kaynooo/cli-kit/errors'
+import type { Step } from './steps'
 import { mkdir, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import process from 'node:process'
 import { failureExcerpt, formatDuration, paint, privateLogDirectory, role, runCommand, stripAnsi, sweepLogs } from '@kaynooo/cli-kit'
+import { shellIn } from '@kaynooo/cli-kit/compose'
 import { formatError, parseErrors } from '@kaynooo/cli-kit/errors'
+import { shellQuote } from '@kaynooo/cli-kit/shell'
+
+// A step with the folder it runs in, its subfolder's name and the compose service it runs inside, if any.
+export interface Planned extends Step {
+  dir: string
+  // `api/lint` for a subfolder's step, the step's name otherwise.
+  label: string
+  placement: Placement | undefined
+  // Said after the command when --changed or --coverage adapted it, or could not.
+  note?: string
+}
+
+// The command as `sh -c` takes it inside a slot, optionally holding a named lock.
+export function slotted(command: string, lock?: string): string {
+  const lockFlag = lock === undefined ? '' : `--lock ${shellQuote(lock)} `
+
+  return `slot ${lockFlag}-- sh -c ${shellQuote(command)}`
+}
+
+// What the shell runs for a step: its command, inside the compose service when it has one.
+export function launch(step: Planned): string {
+  return step.placement === undefined ? step.command : shellIn(step.placement, step.command)
+}
 
 export interface Outcome { ok: boolean, ms: number, output: string, timedOut?: boolean }
 
@@ -68,6 +94,13 @@ export async function lastResults(cwd: string): Promise<{ name: string, ok: bool
 // The names of the steps that failed in the folder's latest finished run, undefined when it has none.
 export async function lastFailed(cwd: string): Promise<string[] | undefined> {
   return (await lastResults(cwd))?.filter(result => !result.ok).map(result => result.name)
+}
+
+// Replaces the entries of the steps that just ran while keeping the others', so --failed still knows what failed before.
+export async function saveResults(cwd: string, directory: string, ran: { name: string, ok: boolean }[]): Promise<void> {
+  const kept = (await lastResults(cwd) ?? []).filter(({ name }) => !ran.some(each => each.name === name))
+
+  await writeFile(join(directory, RESULTS_FILE), JSON.stringify([...kept, ...ran]), { mode: 0o600 })
 }
 
 export async function runStep(command: string, cwd: string, logFile: string, { env = {}, timeoutMs, held }: StepSettings = {}): Promise<Outcome> {

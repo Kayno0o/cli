@@ -11,6 +11,8 @@ check --timeout 5m   # end a step still running after 5 minutes, exit 2
 check --no-slot  # run the steps at once; by default each queues behind the machine-wide slots of `slot` (@kaynooo/cli-wait) when it is installed
 check --in app   # run every step in this compose service, whatever is detected
 check --failed   # run again only the steps that failed in this folder's last run
+check --flaky 5  # run each step 5 times to detect flaky steps and report min/median/max durations
+check --coverage # run tests with coverage and list only files below 80% (or pass a threshold, e.g. --coverage 90)
 check --quiet    # print only the failing steps, nothing when all pass
 check --fix      # run the fixers and formatters instead
 check --host     # run on the host even when a compose service mounts the folder
@@ -59,13 +61,17 @@ SIGINT, SIGTERM and SIGHUP go to the running step's whole process group and `che
 
 Exit code 0 when every step passed, 1 when one failed, 2 on bad usage, when no step is found or when a step timed out.
 
-`--json` prints `[{name, command, in?, ok, ms, log, failed?}]` once every step ran, `in` naming the compose service the step ran in; `--list --json` prints `[{name, command, source, in?}]`, and `--fix --json` `{fixers: [{name, command, in?, ok, ms, log, failed?} or {name, command, skipped}], changed}`, `changed` being null outside a git repository.
+`--json` prints `[{name, command, in?, ok, ms, log, failed?}]` once every step ran, `in` naming the compose service the step ran in; `--list --json` prints `[{name, command, source, in?}]`, `--fix --json` `{fixers: [{name, command, in?, ok, ms, log, failed?} or {name, command, skipped}], changed}` (`changed` being null outside a git repository), `--flaky <n> --json` `{runs, ok, steps}`, and `--coverage [threshold] --json` `{threshold, ok, steps}`.
 
 `--failed` reads the last finished run's folder of logs, where each run leaves a `results.json` of its steps' names and results, and runs the steps that failed there again. When that run had none, or there was no run, it says so and exits 2. The re-run leaves its own `results.json`.
 
+`--flaky <n>` runs each selected step `<n>` times (`>= 2`), classifies it as `stable`, `FLAKY`, or `failing`, and reports pass counts plus min, median, and max durations. Exits 1 if any run failed, 0 if all runs passed.
+
+`--coverage [threshold]` runs the `test` step with coverage (appending `--coverage` for `bun test`, `vitest`, or `jest`, or `--cov` for `pytest` when not already set), parses bun test, Vitest/V8/Istanbul, and pytest-cov coverage tables, and prints only files below the threshold (default `80%`) or the overall summary when all pass. Exits 1 if tests fail or overall or any file is below threshold.
+
 ## check --fix
 
-`--only` then names fixers, and `--changed`, `--failed`, `--slot`, `--no-slot` and `--parallel` are refused.
+`--only` then names fixers, and `--changed`, `--failed`, `--flaky`, `--coverage`, `--slot`, `--no-slot` and `--parallel` are refused.
 
 ```sh
 check --fix              # run every fixer that applies to this folder
