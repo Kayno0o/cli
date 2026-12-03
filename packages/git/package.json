@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-git",
   "type": "module",
-  "version": "0.25.1",
+  "version": "0.25.2",
   "description": "g: unified git CLI (st, c, b, p, f, m, cl, d, u, base, proof, bisect, aliases) with message checks, safe undo patches and temporary worktree runs.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
