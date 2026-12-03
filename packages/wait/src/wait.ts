@@ -140,7 +140,7 @@ function parseHeaders(entries: readonly string[]): Record<string, string> {
 const REPEATED_WORDS = ['port', 'port-free', 'url', 'healthy'] as const
 const SINGLE_WORDS = ['file', 'pid', 'cmd'] as const
 
-type ConditionValues = { [K in typeof REPEATED_WORDS[number]]?: string[] | undefined } & { [K in typeof SINGLE_WORDS[number]]?: string | undefined }
+type ConditionValues = Partial<Record<typeof REPEATED_WORDS[number], string[]>> & Partial<Record<typeof SINGLE_WORDS[number], string>>
 
 // `waitfor port 3000` reads as `waitfor --port 3000`: each condition word takes the next argument as its value, added to those its option gave.
 function withConditionWords<T extends ConditionValues>(values: T, positionals: readonly string[]): T {

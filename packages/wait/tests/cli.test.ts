@@ -13,7 +13,7 @@ describe('waitfor usage', () => {
 
     expect(help).toContain('wait')
     expect(help).toContain('task')
-    expect((await waitfor(['wait', '--help'])).out).toContain('waitfor [options]')
+    expect((await waitfor(['wait', '--help'])).out).toContain('waitfor [<condition> <value>]... [options]')
     expect((await waitfor(['task', '--help'])).out).toContain('waitfor task [options]')
 
     const complete = await waitfor(['__complete', ''])
