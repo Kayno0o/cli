@@ -320,7 +320,12 @@ describe('the packument cache', () => {
     }
     finally {
       registry.mockRestore()
-      process.env.XDG_CACHE_HOME = cache
+
+      // Assigning undefined stores the string "undefined", which sends the transpiler cache of every bun spawned later to ./undefined.
+      if (cache === undefined)
+        delete process.env.XDG_CACHE_HOME
+      else
+        process.env.XDG_CACHE_HOME = cache
     }
   })
 })
