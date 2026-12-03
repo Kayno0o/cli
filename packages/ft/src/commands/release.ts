@@ -381,7 +381,7 @@ export async function release(args: string[]): Promise<number> {
 
   // Untracked files cannot reach the bump commit, which stages only package.json (bun pm version, with --force past its own untracked check) and bun.lock.
   if (await git(['status', '--porcelain', '--untracked-files=no']) !== '')
-    fail('the tree has uncommitted changes', 2, runHint('gst', 'see them, then commit them with gc'))
+    fail('the tree has uncommitted changes', 2, runHint('g st', 'see them, then commit them with g c'))
 
   // A push origin would refuse is caught before the bump; a new repository's origin has no branch yet, which the push of HEAD makes.
   if (await fetchBranch(branch) && (await $`git merge-base --is-ancestor ${`origin/${branch}`} HEAD`.quiet().nothrow()).exitCode !== 0)

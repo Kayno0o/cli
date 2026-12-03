@@ -219,7 +219,7 @@ export async function gcl(argv: string[]): Promise<number> {
   const [repo, given] = positionals
 
   if (repo === undefined)
-    fail('gcl needs the repository to clone: gcl owner/name', 2)
+    fail('g cl needs the repository to clone: g cl owner/name', 2)
 
   const depth = values.depth === undefined ? undefined : wholeNumber(values.depth, '--depth', 1, 1)
   const cloneFlags = [

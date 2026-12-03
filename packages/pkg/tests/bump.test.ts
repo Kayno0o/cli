@@ -138,14 +138,14 @@ describe('bumpConsumers --all-consumers', () => {
     return { ran, run }
   }
 
-  test('checks then commits through gc, adding the lockfile the folder has', async () => {
+  test('checks then commits through g c, adding the lockfile the folder has', async () => {
     const { ran, run } = stub()
     const { result, out } = await capture(async () => bumpConsumers(NAME, '0.8.0', settings({ run, isAll: true })))
 
     expect(result).toBe(true)
-    expect(ran.map(([argv]) => argv[0])).toEqual(['git', 'pnpm', 'check', 'gc', 'git', 'bun', 'check', 'gc'])
-    expect(ran[3]).toEqual([['gc', `chore(deps): bump ${NAME} to 0.8.0`, '--', 'package.json', 'pnpm-lock.yaml'], join(root, 'app')])
-    expect(ran[7]).toEqual([['gc', `chore(deps): bump ${NAME} to 0.8.0`, '--', 'package.json', 'bun.lock'], join(root, 'kay')])
+    expect(ran.map(([argv]) => argv[0])).toEqual(['git', 'pnpm', 'check', 'g', 'git', 'bun', 'check', 'g'])
+    expect(ran[3]).toEqual([['g', 'c', `chore(deps): bump ${NAME} to 0.8.0`, '--', 'package.json', 'pnpm-lock.yaml'], join(root, 'app')])
+    expect(ran[7]).toEqual([['g', 'c', `chore(deps): bump ${NAME} to 0.8.0`, '--', 'package.json', 'bun.lock'], join(root, 'kay')])
     expect(stripAnsi(out)).toContain('kay 0.7.3 -> 0.8.0, checked and committed')
     expect(stripAnsi(out)).toContain('summary 2 bumped and committed, 0 bumped and failing, 2 skipped')
   })
@@ -168,7 +168,7 @@ describe('bumpConsumers --all-consumers', () => {
 
     await capture(async () => bumpConsumers(NAME, '0.8.0', settings({ run, isAll: true })))
 
-    expect(ran.find(([argv, cwd]) => argv[0] === 'gc' && cwd === join(root, 'mono/packages/b'))?.[0].slice(3)).toEqual(['package.json', '../../bun.lock'])
+    expect(ran.find(([argv, cwd]) => argv[0] === 'g' && cwd === join(root, 'mono/packages/b'))?.[0].slice(4)).toEqual(['package.json', '../../bun.lock'])
   })
 
   test('a dry run lists what would run and touches nothing', async () => {
@@ -370,9 +370,9 @@ describe('helpers', () => {
     }
 
     expect(await checkAndCommit(NAME, '0.8.0', join(root, 'kay'), root, run('check'))).toBe('check exited 1: broke')
-    expect(await checkAndCommit(NAME, '0.8.0', join(root, 'kay'), root, run('gc'))).toBe('gc exited 1: broke')
+    expect(await checkAndCommit(NAME, '0.8.0', join(root, 'kay'), root, run('g'))).toBe('g c exited 1: broke')
     expect(await checkAndCommit(NAME, '0.8.0', join(root, 'kay'), root, run('none'))).toBeUndefined()
-    expect(calls).toEqual(['check', 'check', 'gc', 'check', 'gc'])
+    expect(calls).toEqual(['check', 'check', 'g', 'check', 'g'])
   })
 })
 

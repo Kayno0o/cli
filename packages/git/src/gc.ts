@@ -26,7 +26,7 @@ const RENAME = /^[RC]\d*$/
 const NOT_A_REPOSITORY = /not a git repository/i
 const TRAILING_SLASHES = /\/+$/
 // What git can be in the middle of that it commits only whole, and what finishes it.
-const SEQUENCES = [['MERGE_HEAD', 'a merge', 'gm --continue'], ['CHERRY_PICK_HEAD', 'a cherry-pick', 'git cherry-pick --continue'], ['REVERT_HEAD', 'a revert', 'git revert --continue']] as const
+const SEQUENCES = [['MERGE_HEAD', 'a merge', 'g m --continue'], ['CHERRY_PICK_HEAD', 'a cherry-pick', 'git cherry-pick --continue'], ['REVERT_HEAD', 'a revert', 'git revert --continue']] as const
 // Every path given is a file name, never a glob or a pathspec magic like :(top).
 const LITERAL = { ...process.env, GIT_LITERAL_PATHSPECS: '1' }
 
@@ -121,7 +121,7 @@ async function checkAmendSafe(): Promise<void> {
     fail(`${sha} is already on the upstream, refusing --amend (make a new commit instead)`, 1)
 
   if (parents.split(' ').filter(Boolean).length > 1)
-    fail(`${sha} is a merge commit, gc does not amend merges`, 1)
+    fail(`${sha} is a merge commit, g c does not amend merges`, 1)
 }
 
 async function reportCommit(values: { json?: boolean | undefined, quiet?: boolean | undefined }, sources: string[]): Promise<void> {
@@ -141,10 +141,10 @@ export async function gc(argv: string[]): Promise<number> {
     rest: true,
     replaces: 'git add, git status and git commit chained',
     examples: [
-      'gc "fix(api): retry a timed-out fetch" -- src/api.ts',
-      ['gc "feat(ui): a dark theme" --staged', 'commit already-staged changes'],
-      ['gc "fix(api): tighten message" --amend', 'amend unpushed HEAD'],
-      ['gc "feat(ui): a dark theme" -m "The toggle sits in the header." --ticket "#12 - Dark theme" -- src/theme.ts src/header.ts', 'a body line and a ticket'],
+      'g c "fix(api): retry a timed-out fetch" -- src/api.ts',
+      ['g c "feat(ui): a dark theme" --staged', 'commit already-staged changes'],
+      ['g c "fix(api): tighten message" --amend', 'amend unpushed HEAD'],
+      ['g c "feat(ui): a dark theme" -m "The toggle sits in the header." --ticket "#12 - Dark theme" -- src/theme.ts src/header.ts', 'a body line and a ticket'],
     ],
   })
 
@@ -208,7 +208,7 @@ export async function gc(argv: string[]): Promise<number> {
     const stagedFiles = (await checked(['diff', '--cached', '--name-only', '-z'])).split('\0').filter(Boolean)
 
     if (staged && stagedFiles.length === 0)
-      fail('nothing staged in the index to commit', 1, runHint('gst', 'see what changed'))
+      fail('nothing staged in the index to commit', 1, runHint('g st', 'see what changed'))
 
     const signals = holdSignals()
 
@@ -222,7 +222,7 @@ export async function gc(argv: string[]): Promise<number> {
         if (values.json === true)
           fail(refusal, 1)
 
-        printError('gc', refusal)
+        printError('g c', refusal)
 
         return 1
       }
@@ -242,7 +242,7 @@ export async function gc(argv: string[]): Promise<number> {
   const addable = given.filter((_, i) => !(statuses[i] ?? '').trimEnd().split('\n').every(line => line.startsWith('D ')))
 
   if (unchanged.length > 0)
-    fail(`nothing staged: no change to commit in ${unchanged.join(', ')} (unchanged, ignored or missing)`, 1, runHint('gst', 'see what changed'))
+    fail(`nothing staged: no change to commit in ${unchanged.join(', ')} (unchanged, ignored or missing)`, 1, runHint('g st', 'see what changed'))
 
   const sources = await renameSources(given)
   const paths = [...given, ...sources]
@@ -276,7 +276,7 @@ export async function gc(argv: string[]): Promise<number> {
       if (values.json === true)
         fail(refusal, 1)
 
-      printError('gc', refusal)
+      printError('g c', refusal)
 
       return 1
     }

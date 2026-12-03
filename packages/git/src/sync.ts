@@ -43,7 +43,7 @@ function whyFailed(stderr: string, fallback: string): string {
   const paths = listed.join(', ')
 
   if (LOCAL_CHANGES.test(line))
-    return `uncommitted changes in files the fast-forward changes (${paths}): commit them first (gc), or set them aside as a patch (gu)`
+    return `uncommitted changes in files the fast-forward changes (${paths}): commit them first (g c), or set them aside as a patch (g u)`
 
   if (UNTRACKED.test(line))
     return `untracked files the fast-forward would overwrite (${paths}): move them aside first`

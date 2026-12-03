@@ -230,7 +230,7 @@ describe('gc', () => {
     file('b.ts')
 
     expect(gc('fix: a', '--', 'a.ts', 'base.ts').err).toContain('no change to commit in base.ts')
-    expect(gc('fix: a', '--', 'a.ts', 'base.ts').err).toContain('hint: run `gst` to see what changed')
+    expect(gc('fix: a', '--', 'a.ts', 'base.ts').err).toContain('hint: run `g st` to see what changed')
 
     git('add', 'b.ts')
     const result = gc('fix: a', '--', 'a.ts')
@@ -304,7 +304,7 @@ describe('gc', () => {
 
     expect(result.code).toBe(1)
     expect(result.err).toContain('nothing staged: a merge is in progress, which git commits only whole')
-    expect(result.err).toContain('hint: run `gm --continue` to finish a merge')
+    expect(result.err).toContain('hint: run `g m --continue` to finish a merge')
     expect(git('status', '--porcelain')).toBe('UU base.ts')
   })
 

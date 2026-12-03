@@ -33,7 +33,7 @@ g b -m [old] <new>
 
 Without a branch, on a terminal, picks one: the recently checked out first, then the other local ones, then the remote ones with no local branch yet (enter switches, ctrl-n creates, ctrl-d deletes a merged local branch with \`git branch -d\`, ctrl-r fetches and prunes); without a terminal it lists them.
 \`g b <branch>\` switches without the picker, \`g b -\` goes back to the previous branch, \`g b -c <name>\` creates one and switches to it, \`g b -d <branch>\` deletes a merged local one (\`-D\` forces), \`g b -m [old] <new>\` renames the current or named branch.
-A branch checked out in another worktree cannot be switched to: gb prints that worktree's path, since a command cannot change its shell's folder.`
+A branch checked out in another worktree cannot be switched to: g b prints that worktree's path, since a command cannot change its shell's folder.`
 
 const EXITS: ExitRow[] = [[0, 'it switched, created, renamed, deleted or listed'], ['git', 'the code of the git command it ran, when that failed'], [1, 'there is no branch by that name or nothing was picked'], [2, 'outside a git repository or a usage error']]
 
@@ -41,7 +41,7 @@ const options = {
   'create': { type: 'boolean', short: 'c', description: 'create the branch named by the rest of the line and switch to it', conflicts: ['delete', 'force-delete', 'rename'] },
   'delete': { type: 'boolean', short: 'd', description: 'delete the local branch with git branch -d', conflicts: ['create', 'force-delete', 'rename'] },
   'force-delete': { type: 'boolean', short: 'D', description: 'force-delete the local branch with git branch -D', conflicts: ['create', 'delete', 'rename'] },
-  'rename': { type: 'boolean', short: 'm', description: 'rename the current branch (gb -m <new>) or another branch (gb -m <old> <new>)', conflicts: ['create', 'delete', 'force-delete'] },
+  'rename': { type: 'boolean', short: 'm', description: 'rename the current branch (g b -m <new>) or another branch (g b -m <old> <new>)', conflicts: ['create', 'delete', 'force-delete'] },
   'json': jsonOption('[{ name, current, remote, worktree, when, subject, date, upstream, track, merged }], or { action, branch?, from?, to?, force?, path?, alreadyCurrent? } for mutations'),
 } as const
 
@@ -307,7 +307,7 @@ function create(name: string): string[] {
 
 function rename(args: string[]): { command: string[], typed: string } {
   if (args.length === 0 || args.length > 2)
-    fail('gb -m takes <new> (to rename the current branch) or <old> <new>', 2)
+    fail('g b -m takes <new> (to rename the current branch) or <old> <new>', 2)
 
   const target = args.at(-1) ?? ''
   const problem = invalid(target)

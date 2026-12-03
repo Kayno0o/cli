@@ -311,7 +311,7 @@ describe('gm', () => {
     const squashed = gm('feature', '--squash')
 
     expect(squashed.code).toBe(1)
-    expect(squashed.out).toContain('gm --abort')
+    expect(squashed.out).toContain('g m --abort')
 
     const aborted = gm('--abort')
 

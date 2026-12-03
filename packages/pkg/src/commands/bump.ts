@@ -30,7 +30,7 @@ export const ROOT_OPTION = { type: 'string', description: 'the folder holding th
 const options = {
   'root': ROOT_OPTION,
   'timeout': { type: 'string', short: 't', description: 'how long to wait for the registry (10m): 30s, 5m, 1h' },
-  'all-consumers': { type: 'boolean', description: 'after each install run the folder\'s check and commit it through gc when it passes' },
+  'all-consumers': { type: 'boolean', description: 'after each install run the folder\'s check and commit it through g c when it passes' },
   'only': { type: 'string', multiple: true, description: 'bump only the folders matching this name or glob, repeatable' },
   'except': { type: 'string', multiple: true, description: 'leave the folders matching this name or glob alone, repeatable' },
   'dry-run': { type: 'boolean', description: 'print what would run, changing nothing' },
@@ -194,9 +194,9 @@ export async function checkAndCommit(name: string, version: string, where: strin
     return `check exited ${checked.code}: ${checked.text.trim().split('\n').at(-1) ?? ''}`
 
   const lockfile = lockfileOf(where, root)
-  const committed = await run(['gc', `chore(deps): bump ${name} to ${version}`, '--', 'package.json', ...lockfile === undefined ? [] : [lockfile]], where)
+  const committed = await run(['g', 'c', `chore(deps): bump ${name} to ${version}`, '--', 'package.json', ...lockfile === undefined ? [] : [lockfile]], where)
 
-  return committed.code === 0 ? undefined : `gc exited ${committed.code}: ${committed.text.trim().split('\n').at(-1) ?? ''}`
+  return committed.code === 0 ? undefined : `g c exited ${committed.code}: ${committed.text.trim().split('\n').at(-1) ?? ''}`
 }
 
 // A test for whether a folder (relative to the root) is named by one of the patterns, as a whole path or by its last segment.
@@ -279,7 +279,7 @@ async function runBumpConsumers(name: string, version: string, settings: BumpSet
       outcomes.push({ ...base, status: 'failed', error: 'package.json or its lockfile has uncommitted changes' })
 
       if (!quiet)
-        problem(consumer.dir, 'package.json or its lockfile has uncommitted changes, left alone so that gc does not commit them')
+        problem(consumer.dir, 'package.json or its lockfile has uncommitted changes, left alone so that g c does not commit them')
     }
     else {
       const ran = await run(argv, where)

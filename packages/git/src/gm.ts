@@ -198,7 +198,7 @@ function conflictReport(branch: string, into: string, conflicts: Conflict[], jso
     verb = `cherry-picking ${branch} onto ${into}`
 
   console.log([marked('problem', `${verb} left ${conflicts.length} conflicted ${conflicts.length === 1 ? 'file' : 'files'}`, process.stdout), ...conflictLines(conflicts)].join('\n').trimEnd())
-  console.log(kind === 'squash' ? '\nresolve the files and commit them with gc --staged, or gm --abort to give up' : '\nresolve the files, then gm --continue, or gm --abort')
+  console.log(kind === 'squash' ? '\nresolve the files and commit them with g c --staged, or g m --abort to give up' : '\nresolve the files, then g m --continue, or g m --abort')
 
   return 1
 }
@@ -304,7 +304,7 @@ async function squashedReport(before: string, branch: string, into: string, json
 
   const list = changed.split('\n').filter(Boolean)
 
-  console.log([marked('ok', `${branch} squashed into the index of ${into}: ${commits} ${commits === 1 ? 'commit' : 'commits'}, ${list.length} ${list.length === 1 ? 'file' : 'files'}, commit them with gc --staged`, process.stdout), ...list.map(fileLine)].join('\n'))
+  console.log([marked('ok', `${branch} squashed into the index of ${into}: ${commits} ${commits === 1 ? 'commit' : 'commits'}, ${list.length} ${list.length === 1 ? 'file' : 'files'}, commit them with g c --staged`, process.stdout), ...list.map(fileLine)].join('\n'))
 
   return 0
 }
@@ -394,7 +394,7 @@ async function refuseUnsafeChanges(branch: string, mode: 'merge' | 'rebase' | 'c
     else if (mode === 'cherry-pick')
       reason = 'prevent cherry-picking'
 
-    fail(`staged changes ${reason} (${staged.join(', ')}): commit them first (gc), or unstage them (gu --staged)`, 1)
+    fail(`staged changes ${reason} (${staged.join(', ')}): commit them first (g c), or unstage them (g u --staged)`, 1)
   }
 
   const dirty = await paths(['diff'])
@@ -403,13 +403,13 @@ async function refuseUnsafeChanges(branch: string, mode: 'merge' | 'rebase' | 'c
     return
 
   if (mode === 'rebase' || mode === 'cherry-pick')
-    fail(`uncommitted changes prevent ${mode === 'rebase' ? 'rebasing' : 'cherry-picking'} (${dirty.join(', ')}): commit them first (gc), or set them aside as a patch (gu)`, 1)
+    fail(`uncommitted changes prevent ${mode === 'rebase' ? 'rebasing' : 'cherry-picking'} (${dirty.join(', ')}): commit them first (g c), or set them aside as a patch (g u)`, 1)
 
   const touched = new Set(await paths(['diff', '--no-renames', `HEAD...${branch}`]))
   const overlap = dirty.filter(path => touched.has(path))
 
   if (overlap.length > 0)
-    fail(`uncommitted changes in files the merge changes (${overlap.join(', ')}): commit them first (gc), or set them aside as a patch (gu)`, 1)
+    fail(`uncommitted changes in files the merge changes (${overlap.join(', ')}): commit them first (g c), or set them aside as a patch (g u)`, 1)
 }
 
 function checkUnresolved(conflicts: Conflict[], into: string, json: boolean): number | undefined {
@@ -490,7 +490,7 @@ export async function gm(argv: string[]): Promise<number> {
     }
 
     if (isSquashConflict)
-      fail('a squash merge is not committed with gm --continue: resolve the files, then commit with gc --staged (or gm --abort to give up)', 1)
+      fail('a squash merge is not committed with g m --continue: resolve the files, then commit with g c --staged (or g m --abort to give up)', 1)
 
     const conflicts = await conflicted()
     const refused = checkUnresolved(conflicts, into, json)
@@ -571,7 +571,7 @@ export async function gm(argv: string[]): Promise<number> {
     }
 
     if (await activeOperation() !== null)
-      fail('a merge, rebase or cherry-pick is already in progress: gm --continue once the conflicts are resolved, or gm --abort', 1)
+      fail('a merge, rebase or cherry-pick is already in progress: g m --continue once the conflicts are resolved, or g m --abort', 1)
 
     await refuseUnsafeChanges(positionals[0]!, 'cherry-pick')
 
@@ -603,7 +603,7 @@ export async function gm(argv: string[]): Promise<number> {
 
   if (branch === undefined) {
     if (await activeOperation() !== null)
-      fail('a merge, rebase or cherry-pick is in progress: gm --continue once the conflicts are resolved, or gm --abort', 1)
+      fail('a merge, rebase or cherry-pick is in progress: g m --continue once the conflicts are resolved, or g m --abort', 1)
 
     if (!isInteractive() || json)
       return listing(json)
@@ -627,7 +627,7 @@ export async function gm(argv: string[]): Promise<number> {
     return dryRun(branch, into, json)
 
   if (await activeOperation() !== null)
-    fail('a merge, rebase or cherry-pick is already in progress: gm --continue once the conflicts are resolved, or gm --abort', 1)
+    fail('a merge, rebase or cherry-pick is already in progress: g m --continue once the conflicts are resolved, or g m --abort', 1)
 
   const isRebase = values.rebase === true
 

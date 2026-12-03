@@ -99,7 +99,7 @@ describe('gf', () => {
     const done = bin('gf', work, '--json')
 
     expect(done.code).toBe(1)
-    expect(json<unknown[]>(done.out)[0]).toMatchObject({ outcome: 'refused', reason: 'uncommitted changes in files the fast-forward changes (a.txt): commit them first (gc), or set them aside as a patch (gu)' })
+    expect(json<unknown[]>(done.out)[0]).toMatchObject({ outcome: 'refused', reason: 'uncommitted changes in files the fast-forward changes (a.txt): commit them first (g c), or set them aside as a patch (g u)' })
     expect(readFileSync(join(work, 'a.txt'), 'utf8')).toBe('changed here\n')
   })
 
