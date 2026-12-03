@@ -64,6 +64,19 @@ pkg bump @kaynooo/cli-kit 0.8.0 --dry-run
 - `pkg check --from <package.json>` checks every registry dependency of a manifest (`dependencies`, `devDependencies` and `optionalDependencies`, each as `name@range` so it resolves what an install would; peer ranges and `workspace:`, `link:`, `file:`, git, URL and `npm:` sources left out). Names also come from stdin, separated by spaces or lines, with `-` as the argument or when nothing else names a package and stdin is piped; the three sources add up.
 - `pkg outdated [dir]` lists the dependencies of the folder's `package.json` (the nearest one above when the folder has none, named on stderr; the lockfile is the nearest one above too) with a newer version safe to take: the `safe` of `pkg check` (the highest stable version at least `--min-age` days old, 14 by default), with the change (`major`, `minor`, `patch`), its age and, while the newest version is still too fresh, that `latest`. The version in use is the highest one the folder's `bun.lock` pins that the range allows, else the exact version written, else the first version of the range. It reads the registry's metadata only (no advisories), changes nothing, exits 0 whether or not something is outdated and 2 when the registry could not be read. 50 rows at most (`--limit`, `--full`), `--json` for the rows.
 
+## Tracing, licences and unused dependencies
+
+```sh
+pkg why minimatch
+pkg why zod --json
+pkg licenses --allow MIT,Apache-2.0 --fail-on-disallowed
+pkg unused --ignore @types/*
+```
+
+- `pkg why <name> [dir]` traces why a package is installed in the nearest lockfile (`bun.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `composer.lock`, `Cargo.lock` or `uv.lock`), printing installed version(s) and direct or transitive dependency chains (`app -> pkgA@1.2.0 -> target@3.4.0`), handling cycles and bounding excessive chain explosion. Supports `--limit <n>`, `--full` and `--json`; exits 0 if found, 1 if not found and 2 on a missing/unreadable lockfile or usage error.
+- `pkg licenses [dir]` audits the licences of installed dependencies (from `node_modules/*/package.json` including `@scope/*`, or lockfile metadata in `package-lock.json`, `composer.lock`, `Cargo.lock` and `uv.lock`), checks them against the configured allowlist (`licenses` in `.pkgrc.json` / config plus `--allow <list>`), summarizes counts and flags disallowed, missing and copyleft licences. `--fail-on-disallowed` exits 1 when any disallowed or missing licence is found; `--json` prints the structured report.
+- `pkg unused [dir]` scans JS/TS/Vue/Svelte/Astro source files (`import`, `export ... from`, dynamic `import(...)`, `require(...)`), config files (`tsconfig.json`, Babel/ESLint/Prettier/PostCSS configs) and `package.json` `scripts`/`bin` references, reporting declared `dependencies` and `devDependencies` that appear unused as well as undeclared imports. Supports `--ignore <pkg>` (repeatable or comma-separated, supports globs) and `--json`; exits 0 when clean, 1 on findings and 2 on a missing/unreadable `package.json` or usage error.
+
 ## Registries
 
 The metadata comes from the registry the name is installed from. A `@scope/` name follows `@scope:registry=` in the nearest `.npmrc` or `[install.scopes]` in the nearest `bunfig.toml`, walking up from the current directory and ending at the home directory, and a scope key wins over a nearer plain `registry=`, as it does for npm; the token (`_authToken`, or `token` in bunfig, with `${VAR}` or `$VAR` expanded) is sent to that registry only, matched on a path boundary, over https (or http to localhost) only, and never printed. Environment variables are expanded in tokens only, never in a registry address. Every request has a 10 s deadline. Downloads come from the npmjs.org API, so they show `-` for any other registry. A registry that does not return publish times (Forgejo's does not) leaves the age unchecked, which `pkg` says in a warning.

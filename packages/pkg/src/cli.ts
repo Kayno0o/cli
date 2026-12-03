@@ -18,5 +18,8 @@ process.exitCode = await runCli({
     bump: { summary: 'wait for a release on the registry, then add it in every bun/pnpm/yarn/npm consumer', run: async args => (await import('./commands/bump')).bump(args) },
     consumers: { summary: 'list the folders depending on a package, with the version each asks for', run: async args => (await import('./commands/consumers')).consumers(args) },
     manager: { summary: 'the command this folder\'s package manager runs to install, remove, update or exec', run: async args => (await import('./commands/manager')).manager(args) },
+    why: { summary: 'trace why a package is installed in the project lockfile', run: async args => (await import('./commands/why')).why(args) },
+    licenses: { summary: 'audit licences of installed dependencies against the allowlist', run: async args => (await import('./commands/licenses')).licenses(args) },
+    unused: { summary: 'find unused dependencies and undeclared imports in a package.json project', run: async args => (await import('./commands/unused')).unused(args) },
   },
 })
