@@ -1,7 +1,8 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import type { Repo } from './repos'
+import { accessSync, constants, statSync } from 'node:fs'
 import process from 'node:process'
-import { jsonOption, marked, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
+import { failureExcerpt, jsonOption, marked, paint, parse, printJson, role, table } from '@kaynooo/cli-kit'
 import { askpass } from '@kaynooo/cli-kit/askpass'
 import { progressLine } from '@kaynooo/cli-kit/progress'
 import { branchCandidates } from './branch'
@@ -19,7 +20,7 @@ const EXITS: ExitRow[] = [[0, 'every push went through, or there was nothing to 
 const OPTIONS = {
   'branch': { type: 'string', short: 'b', multiple: true, description: 'push this local branch instead of the current one', candidates: () => branchCandidates(false) },
   'dry-run': { type: 'boolean', description: 'say what would be pushed, pushing nothing' },
-  'json': jsonOption('one {path, branch, remote, commits, outcome, reason?} per repository, outcome being pushed, would-push, skipped or refused'),
+  'json': jsonOption('one {path, branch, remote, commits, outcome, reason?, output?} per repository, outcome being pushed, would-push, skipped or refused'),
 } as const
 
 type Outcome = 'pushed' | 'would-push' | 'skipped' | 'refused'
@@ -33,15 +34,53 @@ interface Result {
   commits: number | null
   outcome: Outcome
   reason?: string
+  output?: string
 }
 
+const REMOTE_REJECTION = /^ ! \[(?:rejected|remote rejected|remote failure)\]/
+const FAILED_TO_PUSH = /^error: failed to push some refs to /
 const GIT_FAILURE = /^(?: ! |error: |fatal: )/
 
-// The line of git's output saying why a push failed.
-function whyRefused(stderr: string): string {
-  const lines = stderr.split('\n').map(line => line.trimEnd()).filter(Boolean)
+async function hasPrePushHook(dir: string): Promise<boolean> {
+  const hook = await git(['-C', dir, 'rev-parse', '--path-format=absolute', '--git-path', 'hooks/pre-push'])
 
-  return (lines.find(line => GIT_FAILURE.test(line)) ?? lines.at(-1) ?? 'git push failed').trim()
+  if (hook.code !== 0)
+    return false
+
+  const path = hook.stdout.trim()
+  const info = statSync(path, { throwIfNoEntry: false })
+
+  if (info === undefined || !info.isFile())
+    return false
+
+  try {
+    accessSync(path, constants.X_OK)
+
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
+// The line of git's output saying why a push failed, plus the hook's failing lines when a local pre-push hook refused it.
+async function whyRefused(dir: string, stdout: string, stderr: string, extra: string[]): Promise<{ reason: string, output?: string }> {
+  const lines = stderr.split('\n').map(line => line.trimEnd()).filter(Boolean)
+  const rejection = lines.find(line => REMOTE_REJECTION.test(line))
+
+  if (rejection !== undefined)
+    return { reason: rejection.trim() }
+
+  const hookEnabled = extra.lastIndexOf('--no-verify') <= extra.lastIndexOf('--verify')
+
+  if (hookEnabled && FAILED_TO_PUSH.test(lines.at(-1) ?? '') && await hasPrePushHook(dir)) {
+    const raw = [stdout.trimEnd(), lines.slice(0, -1).join('\n')].filter(Boolean).join('\n')
+    const excerpt = raw === '' ? '' : failureExcerpt(raw)
+
+    return excerpt === '' ? { reason: 'pre-push hook refused the push' } : { reason: 'pre-push hook refused the push', output: excerpt }
+  }
+
+  return { reason: (lines.find(line => GIT_FAILURE.test(line)) ?? lines.at(-1) ?? 'git push failed').trim() }
 }
 
 // The remote a branch with no upstream goes to: origin, else the only remote there is.
@@ -146,7 +185,10 @@ async function push(repo: Repo, asked: string | undefined, { dryRun, extra, env 
 
   const pushed = await git(['-C', dir, ...args], env)
 
-  return pushed.code === 0 ? { path, branch, remote, commits, outcome: 'pushed' } : { path, branch, remote, commits, outcome: 'refused', reason: whyRefused(pushed.stderr) }
+  if (pushed.code === 0)
+    return { path, branch, remote, commits, outcome: 'pushed' }
+
+  return { path, branch, remote, commits, outcome: 'refused', ...await whyRefused(dir, pushed.stdout, pushed.stderr, extra) }
 }
 
 function line(result: Result): string[] {
@@ -188,10 +230,21 @@ export async function gp(argv: string[]): Promise<number> {
     progress.stop()
   }
 
-  if (values.json === true)
+  if (values.json === true) {
     printJson(results)
-  else
+  }
+  else {
     console.log(table(results.map(line)))
+
+    for (const result of results) {
+      if (result.output === undefined)
+        continue
+
+      const header = results.length > 1 ? `\n${role('path', process.stdout)(result.path)}:\n` : '\n'
+
+      console.log(`${header}${result.output.split('\n').map(text => `  ${text}`).join('\n')}`)
+    }
+  }
 
   return results.some(result => result.outcome === 'refused') ? 1 : 0
 }

@@ -129,6 +129,65 @@ describe('g p', () => {
     expect(refused[0]).toMatchObject({ outcome: 'refused', reason: expect.stringContaining('rejected') })
   })
 
+  test('a failing pre-push hook reports the hook refusal and its output, not its first error: line', () => {
+    remote(root, 'project')
+    mkdirSync(join(root, '.git/hooks'), { recursive: true })
+    writeFileSync(join(root, '.git/hooks/pre-push'), '#!/bin/sh\necho "running checks"\necho "error: SMTP down" >&2\necho "FAIL tests/api.test.ts" >&2\nexit 1\n', { mode: 0o755 })
+    commit(root, 'second')
+
+    const asJson = gp('--json')
+    const [first] = JSON.parse(asJson.out) as { outcome: string, reason?: string, output?: string }[]
+
+    expect(asJson.code).toBe(1)
+    expect(first?.outcome).toBe('refused')
+    expect(first?.reason).toContain('pre-push hook')
+    expect(first?.reason).not.toContain('error: SMTP down')
+    expect(first?.output).toContain('FAIL tests/api.test.ts')
+
+    const plain = gp()
+
+    expect(plain.code).toBe(1)
+    expect(plain.out).toContain('pre-push hook')
+    expect(plain.out).toContain('FAIL tests/api.test.ts')
+
+    writeFileSync(join(root, '.git/hooks/pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    const [silent] = JSON.parse(gp('--json').out) as { outcome: string, reason?: string, output?: string }[]
+
+    expect(silent?.outcome).toBe('refused')
+    expect(silent?.reason).toContain('pre-push hook')
+    expect(silent?.output).toBeUndefined()
+  })
+
+  test('a passing pre-push hook with error: lines pushes cleanly, and a subsequent remote rejection reports the rejection line', () => {
+    const bare = remote(root, 'project')
+
+    mkdirSync(join(root, '.git/hooks'), { recursive: true })
+    writeFileSync(join(root, '.git/hooks/pre-push'), '#!/bin/sh\necho "error: SMTP down" >&2\nexit 0\n', { mode: 0o755 })
+    commit(root, 'clean')
+
+    const ok = gp('--json')
+
+    expect(ok.code).toBe(0)
+    expect(JSON.parse(ok.out)).toEqual([{ path: '.', branch: 'main', remote: 'origin/main', commits: 1, outcome: 'pushed' }])
+
+    const other = join(top, 'other')
+
+    git(top, 'clone', '-q', bare, other)
+    commit(other, 'theirs')
+    git(other, 'push', '-q')
+    commit(root, 'mine')
+    git(root, 'fetch', '-q')
+
+    const refused = gp('--json')
+    const [first] = JSON.parse(refused.out) as { outcome: string, reason?: string }[]
+
+    expect(refused.code).toBe(1)
+    expect(first?.outcome).toBe('refused')
+    expect(first?.reason).toContain('rejected')
+    expect(first?.reason).not.toContain('error: SMTP down')
+    expect(first?.reason).not.toContain('pre-push hook')
+  })
+
   test('a detached HEAD is skipped, and what follows -- goes to git push even with nothing ahead', () => {
     const bare = remote(root, 'project')
 
