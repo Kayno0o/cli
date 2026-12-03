@@ -235,7 +235,7 @@
     },
     "packages/pick": {
       "name": "@kaynooo/cli-pick",
-      "version": "0.14.0",
+      "version": "0.14.1",
       "bin": {
         "pick": "./dist/pick.js",
       },
