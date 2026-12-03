@@ -300,7 +300,7 @@
     },
     "packages/view": {
       "name": "@kaynooo/cli-view",
-      "version": "0.10.0",
+      "version": "0.10.1",
       "bin": {
         "view": "./dist/view.js",
       },
