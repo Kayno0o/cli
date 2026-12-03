@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { detectFormatFromPath, normalizeFormat, parseAutoStdin, parseCsv, parseData, stringifyData } from '../src/formats'
+import { cloneData, detectFormatFromPath, normalizeFormat, parseAutoStdin, parseCsv, parseData } from '../src/formats'
 
 describe('format detection and normalization', () => {
   test('normalizes aliases', () => {
@@ -23,6 +23,20 @@ describe('format detection and normalization', () => {
     expect(detectFormatFromPath('users.csv')).toBe('csv')
     expect(detectFormatFromPath('-')).toBeUndefined()
     expect(detectFormatFromPath(undefined)).toBeUndefined()
+  })
+})
+
+describe('cloneData', () => {
+  test('copies tables and arrays, keeps a __proto__ key as data and shares dates', () => {
+    const date = (Bun.TOML.parse('d = 1979-05-27') as { d: object }).d
+    const source = JSON.parse('{"__proto__": {"x": 1}, "list": [{"y": 2}], "d": null}') as Record<string, unknown>
+    const copy = cloneData({ ...source, d: date }) as Record<string, unknown>
+
+    expect(Object.keys(copy)).toEqual(['__proto__', 'list', 'd'])
+    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype)
+    expect(copy.d).toBe(date)
+    expect(copy.list).not.toBe(source.list)
+    expect(copy.list).toEqual([{ y: 2 }])
   })
 })
 
@@ -78,15 +92,18 @@ describe('parseData across formats', () => {
     expect(() => parseAutoStdin('{broken')).toThrow()
   })
 
-  test('round-trips JSON, YAML and TOML via stringifyData', () => {
-    const doc = {
-      title: 'demo',
-      server: { host: '127.0.0.1', port: 3000, tls: true },
-      nodes: [{ name: 'n1', weight: 1 }, { name: 'n2', weight: 2 }],
-    }
+  test('keeps comment markers and brackets inside JSONC strings and rejects data after the first value', () => {
+    expect(parseData('jsonc', '{"url": "http://x/*y*/", "s": ",]", "a": [1, /* c */ 2,]} // end')).toEqual({ url: 'http://x/*y*/', s: ',]', a: [1, 2] })
+    expect(parseData('jsonc', '{"q": "say \\"//\\" now" // note\n}')).toEqual({ q: 'say "//" now' })
+    expect(parseData('jsonc', '\uFEFF{"a": 1 /* c */}')).toEqual({ a: 1 })
+    expect(() => parseData('json', '{"a":1}{"a":2}')).toThrow()
+    expect(() => parseData('jsonc', '{"a":1} /* c */ {"a":2}')).toThrow()
+    expect(() => parseData('jsonc', '{"a":1} /* open')).toThrow()
+  })
 
-    expect(parseData('json', stringifyData('json', doc))).toEqual(doc)
-    expect(parseData('yaml', stringifyData('yaml', doc))).toEqual(doc)
-    expect(parseData('toml', stringifyData('toml', doc))).toEqual(doc)
+  test('reads integers a double cannot hold as bigints in JSON, JSONL and YAML only', () => {
+    expect(parseData('json', '{"a":9007199254740993,"b":9007199254740991,"c":1e21,"d":1.5}')).toEqual({ a: 9007199254740993n, b: 9007199254740991, c: 1e21, d: 1.5 })
+    expect(parseData('jsonl', '{"a":-12345678901234567890}\n')).toEqual([{ a: -12345678901234567890n }])
+    expect(parseData('yaml', 'a: 9007199254740993\nb: 3\nc: [12345678901234567890]\n')).toEqual({ a: 9007199254740993n, b: 3, c: [12345678901234567890n] })
   })
 })

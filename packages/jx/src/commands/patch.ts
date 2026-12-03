@@ -1,14 +1,15 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
+import type { EditableFormat } from '../formats'
+import type { Patched } from '../patch'
 import process from 'node:process'
-import { fail, jsonOption, marked, parse, planned, printJson } from '@kaynooo/cli-kit'
+import { fail, jsonOption, marked, parse, planned, printJson, writeAtomic } from '@kaynooo/cli-kit'
 import { renderDiff } from '../diff'
-import { stringifyData } from '../formats'
-import { applyDel, applySet, parseAssignment, writeAtomic } from '../patch'
+import { applyDel, applySet, assertStorable, parseAssignment, renderPatched } from '../patch'
 import { FORMAT_OPTION, loadEditableFile, reading } from './shared'
 
 const SET_USAGE = `jx set <file> <path>=<value>...: atomically set one or more paths in a JSON, YAML or TOML file
 
-Values are parsed as JSON literals (true, 42, ["a"], {"k":"v"}) or plain strings; pass --string to force string values. Writes atomically via temp file + rename.`
+Values are parsed as JSON literals (true, 42, ["a"], {"k":"v"}) or plain strings; pass --string to force string values. Writes atomically via temp file + rename, keeping the file's mode and writing through a symlink. Comments survive in JSON, JSONC and YAML; a TOML file with comments is refused.`
 
 const SET_EXITS: ExitRow[] = [
   [0, 'file updated (or previewed with --dry-run/--diff)'],
@@ -16,13 +17,66 @@ const SET_EXITS: ExitRow[] = [
   [2, 'a usage error'],
 ]
 
+interface Saving {
+  file: string
+  format: EditableFormat
+  text: string
+  data: unknown
+  patched: Patched
+  compact: boolean
+  dryRun: boolean
+  diff: boolean
+  json: boolean
+}
+
+function countChanges(count: number): string {
+  return `(${count} ${count === 1 ? 'change' : 'changes'})`
+}
+
+// Writes the patched file (unless previewing) and prints what changed; a patch that changes nothing leaves the file alone.
+async function save({ file, format, text, data, patched, compact, dryRun, diff, json }: Saving): Promise<number> {
+  const { changes } = patched
+
+  if (changes.length > 0) {
+    const serialized = reading(() => renderPatched(format, text, data, patched, compact))
+
+    if (!dryRun) {
+      try {
+        await writeAtomic(file, serialized)
+      }
+      catch (error) {
+        fail(`could not write ${file}: ${error instanceof Error ? error.message : String(error)}`, 1)
+      }
+    }
+  }
+
+  if (json) {
+    printJson({ file, format, dryRun, changes })
+  }
+  else if (diff) {
+    console.log(renderDiff(changes))
+  }
+  else if (dryRun) {
+    console.log(planned(`update ${file}`, countChanges(changes.length)))
+    console.log(renderDiff(changes))
+  }
+  else if (changes.length === 0) {
+    console.log(marked('ok', `no changes to ${file}`, process.stdout))
+  }
+  else {
+    console.log(marked('ok', `updated ${file}`, process.stdout, countChanges(changes.length)))
+  }
+
+  return 0
+}
+
 export async function setCommand(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, SET_USAGE, {
     'format': FORMAT_OPTION,
     'string': { type: 'boolean', short: 's', description: 'store values as strings without parsing JSON literals' },
     'dry-run': { type: 'boolean', description: 'preview changes without writing the file' },
     'diff': { type: 'boolean', description: 'show path-level diff without writing the file' },
-    'compact': { type: 'boolean', short: 'c', description: 'single-line JSON output when writing JSON' },
+    'compact': { type: 'boolean', short: 'c', description: 'rewrite JSON on a single line instead of patching it in place' },
     'json': jsonOption('{file, format, dryRun, changes}'),
   }, {
     exits: SET_EXITS,
@@ -38,40 +92,26 @@ export async function setCommand(args: string[]): Promise<number> {
 
   const [file, ...rawAssignments] = positionals
   const assignments = reading(() => rawAssignments.map(expr => parseAssignment(expr, values.string === true)))
-  const { format, data } = await loadEditableFile(file, values.format)
-  const { next, changes } = reading(() => applySet(data, assignments))
-  const serialized = reading(() => `${stringifyData(format, next, values.compact === true)}\n`)
-  const dryRun = values['dry-run'] === true || values.diff === true
+  const { format, data, text } = await loadEditableFile(file, values.format)
 
-  if (!dryRun) {
-    try {
-      await writeAtomic(file, serialized)
-    }
-    catch (error) {
-      fail(`could not write ${file}: ${error instanceof Error ? error.message : String(error)}`, 1)
-    }
-  }
+  reading(() => assertStorable(format, assignments))
 
-  if (values.json === true) {
-    printJson({ file, format, dryRun, changes })
-  }
-  else if (values.diff === true) {
-    console.log(renderDiff(changes))
-  }
-  else if (values['dry-run'] === true) {
-    console.log(planned(`update ${file}`, `(${changes.length} ${changes.length === 1 ? 'change' : 'changes'})`))
-    console.log(renderDiff(changes))
-  }
-  else {
-    console.log(marked('ok', `updated ${file}`, process.stdout, `(${changes.length} ${changes.length === 1 ? 'change' : 'changes'})`))
-  }
-
-  return 0
+  return save({
+    file,
+    format,
+    text,
+    data,
+    patched: reading(() => applySet(data, assignments)),
+    compact: values.compact === true,
+    dryRun: values['dry-run'] === true || values.diff === true,
+    diff: values.diff === true,
+    json: values.json === true,
+  })
 }
 
 const DEL_USAGE = `jx del <file> <path>...: atomically delete one or more paths from a JSON, YAML or TOML file
 
-Removes object keys or array elements at the given paths and writes the file atomically via temp file + rename.`
+Removes object keys or array elements at the given paths and writes the file atomically via temp file + rename. Comments survive in JSON, JSONC and YAML; a TOML file with comments is refused.`
 
 const DEL_EXITS: ExitRow[] = [
   [0, 'file updated (or previewed with --dry-run/--diff)'],
@@ -84,7 +124,7 @@ export async function delCommand(args: string[]): Promise<number> {
     'format': FORMAT_OPTION,
     'dry-run': { type: 'boolean', description: 'preview deletions without writing the file' },
     'diff': { type: 'boolean', description: 'show path-level diff without writing the file' },
-    'compact': { type: 'boolean', short: 'c', description: 'single-line JSON output when writing JSON' },
+    'compact': { type: 'boolean', short: 'c', description: 'rewrite JSON on a single line instead of patching it in place' },
     'json': jsonOption('{file, format, dryRun, changes}'),
   }, {
     exits: DEL_EXITS,
@@ -98,33 +138,17 @@ export async function delCommand(args: string[]): Promise<number> {
   })
 
   const [file, ...paths] = positionals
-  const { format, data } = await loadEditableFile(file, values.format)
-  const { next, changes } = reading(() => applyDel(data, paths))
-  const serialized = reading(() => `${stringifyData(format, next, values.compact === true)}\n`)
-  const dryRun = values['dry-run'] === true || values.diff === true
+  const { format, data, text } = await loadEditableFile(file, values.format)
 
-  if (!dryRun) {
-    try {
-      await writeAtomic(file, serialized)
-    }
-    catch (error) {
-      fail(`could not write ${file}: ${error instanceof Error ? error.message : String(error)}`, 1)
-    }
-  }
-
-  if (values.json === true) {
-    printJson({ file, format, dryRun, changes })
-  }
-  else if (values.diff === true) {
-    console.log(renderDiff(changes))
-  }
-  else if (values['dry-run'] === true) {
-    console.log(planned(`update ${file}`, `(${changes.length} ${changes.length === 1 ? 'change' : 'changes'})`))
-    console.log(renderDiff(changes))
-  }
-  else {
-    console.log(marked('ok', `updated ${file}`, process.stdout, `(${changes.length} ${changes.length === 1 ? 'change' : 'changes'})`))
-  }
-
-  return 0
+  return save({
+    file,
+    format,
+    text,
+    data,
+    patched: reading(() => applyDel(data, paths)),
+    compact: values.compact === true,
+    dryRun: values['dry-run'] === true || values.diff === true,
+    diff: values.diff === true,
+    json: values.json === true,
+  })
 }

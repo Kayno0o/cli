@@ -30,6 +30,8 @@ Fish completes it through the bin itself: `jx __complete`, installed for every b
 
 ## Notes
 
-- `jx set` and `jx del` write atomically via a temporary file in the target directory followed by `rename`, so the original file is never truncated on failure.
+- `jx set` and `jx del` write atomically via a temporary file in the target directory followed by `rename`, so the original file is never truncated on failure. The file keeps its mode, and a symlink is written through.
+- They patch in place: comments, trailing commas and indentation survive in JSON and JSONC, and comments, anchors, block scalars and line endings in YAML. A TOML file is rewritten, so one with comments is refused. A `set` that changes nothing leaves the file untouched.
+- Integers above 2^53 are read as bigints in JSON, JSONL and YAML (TOML refuses them), and TOML dates stay dates.
 - `jx shape` masks sample values of secret-named keys (tokens, passwords, keys, credentials, DSNs) and inline secret patterns by default; pass `--no-mask` to inspect them unmasked.
 - Exit codes: 0 success / equal, 1 input read/parse error, path not found, no numeric values or diff found, 2 a usage error.

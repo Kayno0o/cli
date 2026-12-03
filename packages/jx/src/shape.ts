@@ -1,6 +1,6 @@
 import process from 'node:process'
 import { isSecretName, MASK, maskValue, paint, role, takesControlCodes, truncate } from '@kaynooo/cli-kit'
-import { isPlainObject } from './formats'
+import { dateKey, isDateValue, isPlainObject } from './formats'
 
 export type ValueType = 'string' | 'number' | 'boolean' | 'null' | 'object' | 'array' | 'date'
 
@@ -71,13 +71,13 @@ function typeOf(value: unknown): ValueType {
   if (Array.isArray(value))
     return 'array'
 
-  if (value instanceof Date)
+  if (isDateValue(value))
     return 'date'
 
   if (typeof value === 'object')
     return 'object'
 
-  if (typeof value === 'number')
+  if (typeof value === 'number' || typeof value === 'bigint')
     return 'number'
 
   return typeof value === 'boolean' ? 'boolean' : 'string'
@@ -103,7 +103,7 @@ function rawKey(value: unknown): string {
   if (value === null)
     return 'null:'
 
-  return value instanceof Date ? `date:${value.toISOString()}` : `${typeof value}:${String(value)}`
+  return isDateValue(value) ? `date:${dateKey(value)}` : `${typeof value}:${String(value)}`
 }
 
 function observe(collector: Collector, value: unknown, depth: number, maxDepth: number, keyName: string | undefined, mask: boolean): void {

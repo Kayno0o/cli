@@ -189,6 +189,7 @@
       },
       "devDependencies": {
         "@kaynooo/cli-kit": "workspace:*",
+        "yaml": "2.9.1",
       },
     },
     "packages/kit": {

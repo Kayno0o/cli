@@ -1,5 +1,5 @@
 import process from 'node:process'
-import { bar, formatPercent, keyValue, role, sparkline, takesControlCodes, textWidth } from '@kaynooo/cli-kit'
+import { bar, formatPercent, keyValue, rawBigint, role, sparkline, takesControlCodes, textWidth } from '@kaynooo/cli-kit'
 import { evalPredicate, parsePath, parsePredicate, queryPath } from './path'
 
 export interface GroupBucket {
@@ -56,7 +56,7 @@ function keyLabel(value: unknown, found: boolean): string {
   if (typeof value === 'string')
     return value === '' ? '(empty)' : value
 
-  return typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(value)
+  return typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint' ? String(value) : JSON.stringify(value, rawBigint)
 }
 
 export function groupRecords(data: unknown, fieldExpr: string, options: { where?: string, top?: number } = {}): GroupResult {
@@ -100,11 +100,13 @@ export function renderGroup(result: GroupResult, stream: { isTTY?: boolean } = p
   if (result.groups.length === 0)
     return 'no matching records'
 
-  const maxCount = Math.max(...result.groups.map(group => group.count))
-  const keyWidth = Math.max(...result.groups.map(group => textWidth(group.key)))
-  const countWidth = Math.max(...result.groups.map(group => String(group.count).length))
+  // A reduce, not Math.max(...list): spreading a million groups overflows the call stack.
+  const widest = (sizes: number[]): number => sizes.reduce((max, size) => Math.max(max, size), 0)
+  const maxCount = widest(result.groups.map(group => group.count))
+  const keyWidth = widest(result.groups.map(group => textWidth(group.key)))
+  const countWidth = widest(result.groups.map(group => String(group.count).length))
   const pctTexts = result.groups.map(group => formatPercent(group.percent, 1))
-  const pctWidth = Math.max(...pctTexts.map(text => text.length))
+  const pctWidth = widest(pctTexts.map(text => text.length))
   const muted = takesControlCodes(stream) ? role('label', stream) : (text: string) => text
 
   const lines = result.groups.map((group, index) => {

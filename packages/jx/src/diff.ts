@@ -1,7 +1,7 @@
 import type { PathSegment } from './path'
 import process from 'node:process'
-import { marked, role, takesControlCodes, truncate } from '@kaynooo/cli-kit'
-import { isPlainObject } from './formats'
+import { marked, rawBigint, role, takesControlCodes, truncate } from '@kaynooo/cli-kit'
+import { dateKey, isDateValue, isPlainObject } from './formats'
 import { formatPath, parsePath } from './path'
 
 export type DiffKind = 'add' | 'remove' | 'change'
@@ -54,10 +54,7 @@ function isSameScalar(a: unknown, b: unknown): boolean {
   if (typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b))
     return true
 
-  if (a instanceof Date && b instanceof Date)
-    return a.getTime() === b.getTime()
-
-  return false
+  return isDateValue(a) && isDateValue(b) && dateKey(a) === dateKey(b)
 }
 
 export function semanticDiff(left: unknown, right: unknown, { ignore = [] }: DiffOptions = {}): DiffChange[] {
@@ -133,7 +130,7 @@ export function formatValuePreview(value: unknown, maxLen = 80): string {
   if (value instanceof Date)
     return JSON.stringify(value.toISOString())
 
-  return truncate(JSON.stringify(value) ?? String(value), maxLen)
+  return truncate(JSON.stringify(value, rawBigint) ?? String(value), maxLen)
 }
 
 export function renderDiff(changes: readonly DiffChange[], stream: { isTTY?: boolean } = process.stdout): string {

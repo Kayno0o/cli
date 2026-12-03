@@ -3,6 +3,8 @@ import { jsonOption, parse, printJson, wholeNumber } from '@kaynooo/cli-kit'
 import { groupRecords, renderGroup, renderStats, statsRecords } from '../aggregate'
 import { FORMAT_OPTION, loadStructuredInput, reading } from './shared'
 
+const DEFAULT_TOP = 50
+
 const GROUP_USAGE = `jx group <field> [file]: count and rank occurrences by field in JSON arrays, JSONL or CSV
 
 Prints sorted counts, percentages and horizontal bars. Use --where to filter records before grouping and --top to keep only the top N buckets.`
@@ -16,7 +18,7 @@ const GROUP_EXITS: ExitRow[] = [
 export async function groupCommand(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, GROUP_USAGE, {
     format: FORMAT_OPTION,
-    top: { type: 'string', short: 'n', description: 'show only the top N groups' },
+    top: { type: 'string', short: 'n', description: `show only the top N groups (default ${DEFAULT_TOP} in the text output, all in --json)` },
     where: { type: 'string', short: 'w', description: 'filter records before grouping (e.g. status>=400 && env==prod)' },
     json: jsonOption('{field, total, unique, groups, otherGroups, otherCount}'),
   }, {
@@ -31,7 +33,8 @@ export async function groupCommand(args: string[]): Promise<number> {
   })
 
   const field = positionals[0]
-  const top = values.top === undefined ? undefined : wholeNumber(values.top, 'top', 10, 1)
+  const fallbackTop = values.json === true ? undefined : DEFAULT_TOP
+  const top = values.top === undefined ? fallbackTop : wholeNumber(values.top, 'top', 10, 1)
   const { data } = await loadStructuredInput(positionals[1], values.format)
   const result = reading(() => groupRecords(data, field, {
     ...(values.where === undefined ? {} : { where: values.where }),

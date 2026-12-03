@@ -61,7 +61,7 @@ export async function loadStructuredInput(file: string | undefined, explicitForm
   return { format: 'json', data: reading(() => parseData('json', text)) }
 }
 
-export async function loadEditableFile(file: string, explicitFormat: string | undefined): Promise<{ format: EditableFormat, data: unknown }> {
+export async function loadEditableFile(file: string, explicitFormat: string | undefined): Promise<{ format: EditableFormat, data: unknown, text: string }> {
   const source = Bun.file(file)
 
   if (!await source.exists())
@@ -83,5 +83,5 @@ export async function loadEditableFile(file: string, explicitFormat: string | un
     fail(`could not read ${file}: ${error instanceof Error ? error.message : String(error)}`, 1)
   }
 
-  return { format: rawFormat, data: reading(() => parseData(rawFormat, text)) }
+  return { format: rawFormat, data: reading(() => parseData(rawFormat, text)), text }
 }

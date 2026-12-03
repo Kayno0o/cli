@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
@@ -206,7 +206,172 @@ describe('jx set and jx del', () => {
   })
 })
 
+describe('jx set and jx del keep what they do not touch', () => {
+  test('JSON and JSONC comments and trailing commas survive set and del', () => {
+    const dir = temp()
+    const jsoncFile = join(dir, 'a.jsonc')
+    const jsonFile = join(dir, 'a.json')
+    const source = '{\n  // keep me\n  "port": 3000, /* inline */\n  "drop": 1,\n  "tags": ["a"],\n}\n'
+
+    writeFileSync(jsoncFile, source)
+    writeFileSync(jsonFile, source)
+
+    for (const file of [jsoncFile, jsonFile]) {
+      expect(jx(['set', file, 'port=8080']).code).toBe(0)
+      expect(readFileSync(file, 'utf8')).toBe('{\n  // keep me\n  "port": 8080, /* inline */\n  "drop": 1,\n  "tags": ["a"],\n}\n')
+      expect(jx(['del', file, 'drop']).code).toBe(0)
+      expect(readFileSync(file, 'utf8')).toBe('{\n  // keep me\n  "port": 8080, /* inline */\n  "tags": ["a"],\n}\n')
+    }
+  })
+
+  test('YAML comments, anchors, block scalars and CRLF survive set and del', () => {
+    const dir = temp()
+    const file = join(dir, 'a.yaml')
+    const lines = ['# top', '# the base', 'base: &base', '  retries: 3', 'text: |', '  keep', '  this', 'copy: *base', 'port: 3000 # the port', 'drop: 1']
+
+    writeFileSync(file, `${lines.join('\r\n')}\r\n`)
+
+    expect(jx(['set', file, 'port=8080']).code).toBe(0)
+    expect(jx(['del', file, 'drop']).code).toBe(0)
+    expect(readFileSync(file, 'utf8')).toBe(`${lines.slice(0, 8).join('\r\n')}\r\nport: 8080 # the port\r\n`)
+  })
+
+  test('TOML refuses set and del while the file has comments, and keeps table order otherwise', () => {
+    const dir = temp()
+    const commented = join(dir, 'c.toml')
+    const plain = join(dir, 'p.toml')
+    const source = '# note\n[b]\nx = 1\n\n[a]\ny = "# not a comment"\n'
+
+    writeFileSync(commented, source)
+    writeFileSync(plain, '[b]\nx = 1\n\n[a]\ny = "# not a comment"\n')
+
+    for (const args of [['set', commented, 'b.x=2'], ['del', commented, 'b.x']]) {
+      const res = jx(args)
+
+      expect(res.code).toBe(1)
+      expect(res.err).toContain('comments')
+    }
+
+    expect(readFileSync(commented, 'utf8')).toBe(source)
+    expect(jx(['set', plain, 'b.x=2']).code).toBe(0)
+    expect(readFileSync(plain, 'utf8')).toBe('[b]\nx = 2\n\n[a]\ny = "# not a comment"\n')
+  })
+
+  test('set keeps the file mode and writes through a symlink', () => {
+    const dir = temp()
+    const real = join(dir, 'real.json')
+    const link = join(dir, 'link.json')
+
+    writeFileSync(real, '{"a":1}\n')
+    chmodSync(real, 0o600)
+    symlinkSync(real, link)
+
+    expect(jx(['set', link, 'a=2']).code).toBe(0)
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(statSync(real).mode & 0o777).toBe(0o600)
+    expect(readFileSync(real, 'utf8')).toBe('{"a":2}\n')
+  })
+
+  test('a set that changes nothing says so and leaves the file untouched', () => {
+    const dir = temp()
+    const file = join(dir, 'a.json')
+
+    writeFileSync(file, '{ "a":1 }')
+    utimesSync(file, 1000, 1000)
+
+    const res = jx(['set', file, 'a=1'])
+
+    expect(res.code).toBe(0)
+    expect(res.out).toContain('no changes')
+    expect(readFileSync(file, 'utf8')).toBe('{ "a":1 }')
+    expect(statSync(file).mtimeMs).toBe(1_000_000)
+  })
+
+  test('set refuses null in TOML and stores a __proto__ key as data', () => {
+    const dir = temp()
+    const toml = join(dir, 'a.toml')
+    const json = join(dir, 'a.json')
+
+    writeFileSync(toml, 'a = 1\n')
+    writeFileSync(json, '{"a":1}\n')
+
+    const refused = jx(['set', toml, 'b=null'])
+
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('null')
+    expect(readFileSync(toml, 'utf8')).toBe('a = 1\n')
+
+    expect(jx(['set', json, '__proto__=5'])).toMatchObject({ code: 0, out: expect.stringContaining('1 change') })
+    expect(readFileSync(json, 'utf8')).toContain('"__proto__": 5')
+  })
+})
+
+describe('jx parses data without losing it', () => {
+  test('a .json file with trailing data is a parse error and set leaves it alone', () => {
+    const dir = temp()
+    const file = join(dir, 'a.json')
+
+    writeFileSync(file, '{"a":1}{"a":2}')
+
+    expect(jx(['get', '.a', file]).code).toBe(1)
+    expect(jx(['set', file, 'a=3']).code).toBe(1)
+    expect(readFileSync(file, 'utf8')).toBe('{"a":1}{"a":2}')
+  })
+
+  test('TOML dates diff, set and shape as dates', () => {
+    const dir = temp()
+    const a = join(dir, 'a.toml')
+    const b = join(dir, 'b.toml')
+
+    writeFileSync(a, 'day = 1979-05-27\nname = "x"\n')
+    writeFileSync(b, 'day = 1979-05-28\nname = "x"\n')
+
+    const diffed = jx(['diff', a, b])
+
+    expect(diffed.code).toBe(1)
+    expect(diffed.out).toContain('~ $.day: "1979-05-27" -> "1979-05-28"')
+    expect(jx(['diff', a, a]).code).toBe(0)
+    expect(jx(['set', a, 'name=y']).code).toBe(0)
+    expect(readFileSync(a, 'utf8')).toBe('day = 1979-05-27\nname = "y"\n')
+    expect(jx(['shape', b]).out).toContain('day: date')
+    expect(jx(['get', '-r', 'day', b]).out).toBe('1979-05-28\n')
+  })
+
+  test('integers above 2^53 survive get, set on another key and diff', () => {
+    const dir = temp()
+    const json = join(dir, 'a.json')
+    const yaml = join(dir, 'a.yaml')
+    const other = join(dir, 'b.json')
+
+    writeFileSync(json, '{"id": 12345678901234567890, "n": 1}\n')
+    writeFileSync(yaml, 'id: 12345678901234567890\nn: 1\n')
+    writeFileSync(other, '{"id": 12345678901234567891, "n": 1}\n')
+
+    expect(jx(['get', '.id', json]).out).toBe('12345678901234567890\n')
+    expect(jx(['get', '--compact', '.', json]).out).toBe('{"id":12345678901234567890,"n":1}\n')
+    expect(jx(['get', '.id', yaml]).out).toBe('12345678901234567890\n')
+    expect(jx(['set', json, 'n=2']).code).toBe(0)
+    expect(readFileSync(json, 'utf8')).toBe('{"id": 12345678901234567890, "n": 2}\n')
+    expect(jx(['set', yaml, 'n=2']).code).toBe(0)
+    expect(readFileSync(yaml, 'utf8')).toBe('id: 12345678901234567890\nn: 2\n')
+    expect(jx(['diff', json, other])).toMatchObject({ code: 1, out: expect.stringContaining('12345678901234567891') })
+    expect(jx(['diff', json, yaml]).code).toBe(0)
+    expect(jx(['set', json, 'id=12345678901234567891', 'n=1']).code).toBe(0)
+    expect(jx(['diff', json, other]).code).toBe(0)
+  })
+})
+
 describe('jx group and jx stats', () => {
+  test('group on a million distinct keys prints the top groups', () => {
+    const rows = Array.from({ length: 1_000_000 }, (_, i) => `{"k":"key${i}"}`).join('\n')
+    const res = jx(['group', 'k'], rows)
+
+    expect(res.err).toBe('')
+    expect(res.code).toBe(0)
+    expect(res.out).toContain('key0 ')
+    expect(res.out).toContain('999950 more')
+  }, 30_000)
+
   test('groups JSONL from stdin and CSV files with --where and --top', () => {
     const logs = [
       '{"level":"info","route":"/health","latency":10}',

@@ -35,6 +35,7 @@
     "jx": "$npm_execpath src/cli.ts"
   },
   "devDependencies": {
-    "@kaynooo/cli-kit": "workspace:*"
+    "@kaynooo/cli-kit": "workspace:*",
+    "yaml": "2.9.1"
   }
 }

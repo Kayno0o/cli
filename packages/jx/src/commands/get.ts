@@ -1,5 +1,5 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
-import { fail, jsonOption, parse, printJson } from '@kaynooo/cli-kit'
+import { fail, isTemporal, jsonOption, parse, printJson, rawBigint } from '@kaynooo/cli-kit'
 import { parsePath, queryPath } from '../path'
 import { FORMAT_OPTION, loadStructuredInput, reading } from './shared'
 
@@ -17,14 +17,14 @@ function formatRawItem(item: unknown): string {
   if (typeof item === 'string')
     return item
 
-  return item === null || typeof item === 'number' || typeof item === 'boolean' ? String(item) : JSON.stringify(item)
+  return item === null || typeof item === 'number' || typeof item === 'boolean' || typeof item === 'bigint' ? String(item) : JSON.stringify(item, rawBigint)
 }
 
 function formatRaw(value: unknown, compact: boolean): string {
   if (typeof value === 'string')
     return value
 
-  if (value === null || typeof value === 'number' || typeof value === 'boolean')
+  if (value === null || typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint' || isTemporal(value))
     return String(value)
 
   if (value instanceof Date)
@@ -33,7 +33,7 @@ function formatRaw(value: unknown, compact: boolean): string {
   if (Array.isArray(value))
     return value.map(formatRawItem).join('\n')
 
-  return JSON.stringify(value, null, compact ? undefined : 2)
+  return JSON.stringify(value, rawBigint, compact ? undefined : 2)
 }
 
 export async function getCommand(args: string[]): Promise<number> {
@@ -68,7 +68,7 @@ export async function getCommand(args: string[]): Promise<number> {
   else if (values.raw === true)
     console.log(formatRaw(result.value, values.compact === true))
   else
-    console.log(JSON.stringify(result.value, null, values.compact === true ? undefined : 2))
+    console.log(JSON.stringify(result.value, rawBigint, values.compact === true ? undefined : 2))
 
   return 0
 }
