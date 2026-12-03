@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-bench",
   "type": "module",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "bench: command and HTTP benchmarking with git-ref regression comparison and baseline diffing.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
