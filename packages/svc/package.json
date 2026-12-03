@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-svc",
   "type": "module",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "svc: Linux systemd (--user / --system) and journald companion — service listing, health summary, redacted logs, timers, and lifecycle control.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
