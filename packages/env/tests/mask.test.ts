@@ -30,6 +30,21 @@ describe('maskValue', () => {
   test('masks a known token format under a plain key', () => {
     expect(maskValue('NOTE', `ghp_${'a'.repeat(36)}`)).toBe(hint(`ghp_${'a'.repeat(36)}`))
   })
+
+  test('masks app passwords and user:password pairs under plain keys while keeping plain settings shown', () => {
+    expect(maskValue('GMAIL_ACCOUNTS', 'me@example.com:abcd efgh ijkl mnop,other@example.com:qrst uvwx yzab cdef')).toBe('me@example.com:abc***(19),other@example.com:qrs***(19)')
+    expect(maskValue('GMAIL_ACCOUNTS', 'me@example.com:abcdefghijklmnop,other@example.com:qrstuvwxyzabcdef')).toBe('me@example.com:abc***(16),other@example.com:qrs***(16)')
+    expect(maskValue('SMTP_LOGINS', 'alice:hunter22,bob:s3cr3tPass')).toBe('alice:hu***(8),bob:s3***(10)')
+    expect(maskValue('gmail.accounts', 'me@example.com:abcd efgh ijkl mnop')).toBe('me@example.com:abc***(19)')
+    expect(maskValue('GMAIL_APP', 'abcd efgh ijkl mnop')).toBe('abc***(19)')
+    expect(maskValue('GMAIL_PASSWORDS', 'me@example.com:abcd efgh ijkl mnop,other@example.com:qrst uvwx yzab cdef')).toBe('me@***(72)')
+
+    expect(maskValue('GMAIL_ACCOUNTS', 'me@example.com')).toBe('me@example.com')
+    expect(maskValue('GMAIL_ACCOUNTS', 'me@example.com,other@example.com')).toBe('me@example.com,other@example.com')
+    expect(maskValue('SMTP_LOGINS', 'alice,bob')).toBe('alice,bob')
+    expect(maskValue('HOSTS', 'web:8080,db:5432')).toBe('web:8080,db:5432')
+    expect(maskValue('GIT_REMOTE', 'git@github.com:kaynooo/cli.git')).toBe('git@github.com:kaynooo/cli.git')
+  })
 })
 
 describe('findSecrets', () => {
@@ -189,7 +204,18 @@ describe('maskLine keyword values', () => {
   })
 
   test('leaves prose, short values and settings alone', () => {
-    for (const line of ['token: 5', 'auth: true', 'token: expired', 'auth: failed for user', 'password: required', 'author: Bob', 'the password policy: strict', 'credential: invalid', 'mysql -u root db', 'hf_short whsec_x', 'tokens: 1234'])
+    for (const line of ['token: 5', 'auth: true', 'token: expired', 'auth: failed for user', 'password: required', 'author: Bob', 'the password policy: strict', 'credential: invalid', 'mysql -u root db', 'hf_short whsec_x', 'tokens: 1234', 'would not give this file back as it is', 'GMAIL_ACCOUNTS=me@example.com', 'git@github.com:kaynooo/cli.git', 'HOSTS=web:8080,db:5432', 'Contact me@example.com: we will reply'])
       expect(maskLine(line)).toBe(line)
+  })
+
+  test('masks loose email:password pairs, Gmail app passwords and account-key user:password lists', () => {
+    expect(maskLine('GMAIL_ACCOUNTS=me@example.com:abcd efgh ijkl mnop,other@example.com:qrst uvwx yzab cdef')).toBe('GMAIL_ACCOUNTS=me@example.com:abc***(19),other@example.com:qrs***(19)')
+    expect(maskLine('login me@example.com:abcd efgh ijkl mnop to imap.gmail.com')).toBe('login me@example.com:abc***(19) to imap.gmail.com')
+    expect(maskLine('login me@example.com:abcdefghijklmnop failed')).toBe('login me@example.com:abc***(16) failed')
+    expect(maskLine('login alice:abcd efgh ijkl mnop failed')).toBe('login alice:abc***(19) failed')
+    expect(maskLine('SMTP_LOGINS=alice:hunter22,bob:s3cr3tPass')).toBe('SMTP_LOGINS=alice:hu***(8),bob:s3***(10)')
+    expect(maskLine('{"smtpLogins": "alice:hunter22,bob:s3cr3tPass"}')).toBe('{"smtpLogins": "alice:hu***(8),bob:s3***(10)"}')
+    expect(maskLine('GMAIL_APP=abcd efgh ijkl mnop')).toBe('GMAIL_APP=abc***(19)')
+    expect(maskLine('app password: abcd efgh ijkl mnop ok')).toBe('app password: abc***(19) ok')
   })
 })

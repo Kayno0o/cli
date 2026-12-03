@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { isSecretName } from '@kaynooo/cli-kit'
 import { $ } from 'bun'
 import { ENV_FILE, isFileEntry, SKIPPED, TEMPLATE } from './files'
-import { urlPasswords } from './mask'
+import { credentialPasswords, urlPasswords } from './mask'
 
 export interface Exposure {
   path: string
@@ -32,7 +32,7 @@ export function isInlineSecret(name: string, value: string): boolean {
   if (value === '' || value.startsWith('$') || value.startsWith('/run/secrets/') || FLAG.test(value))
     return false
 
-  return (isSecretName(name) && !SETTING_SUFFIX.test(name)) || urlPasswords(value).some(password => !password.startsWith('$'))
+  return (isSecretName(name) && !SETTING_SUFFIX.test(name)) || urlPasswords(value).some(password => !password.startsWith('$')) || credentialPasswords(name, value).some(password => !password.startsWith('$'))
 }
 
 // The names of the secrets a compose file writes out.

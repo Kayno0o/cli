@@ -70,6 +70,24 @@ describe('maskText', () => {
     for (const line of safe)
       expect(maskText(line)).toBe(line)
   })
+
+  test('masks email:password and user:app-password pairs while leaving SSH paths, ports and plain emails alone', () => {
+    expect(maskText('me@example.com:abcd efgh ijkl mnop,other@example.com:qrst uvwx yzab cdef')).toBe(`me@example.com:${MASK},other@example.com:${MASK}`)
+    expect(maskText('me@example.com:abcdefghijklmnop')).toBe(`me@example.com:${MASK}`)
+    expect(maskText('connect alice:abcd efgh ijkl mnop ok')).toBe(`connect alice:${MASK} ok`)
+
+    for (const line of [
+      'me@example.com',
+      'git@github.com:kaynooo/cli.git',
+      'deploy@host.example.com:/var/www/app',
+      'deploy@host.example.com:~/app',
+      'postgres://user@host.example.com:5432/db',
+      'Contact me@example.com: we will reply soon',
+      'web:8080,db:5432',
+      'would not give this file back as it is',
+    ])
+      expect(maskText(line)).toBe(line)
+  })
 })
 
 describe('maskValue and maskEnviron', () => {
@@ -83,5 +101,15 @@ describe('maskValue and maskEnviron', () => {
       ['API_KEY', MASK],
       ['COMMIT', 'a1b2c3d4e5f678901234567890abcdef12345678'],
     ])
+  })
+
+  test('masks user:password pairs under account/login keys and bare Gmail app passwords, keeping plain settings shown', () => {
+    expect(isSecretName('GMAIL_ACCOUNTS')).toBe(false)
+    expect(isSecretName('SMTP_LOGINS')).toBe(false)
+    expect(maskValue('GMAIL_ACCOUNTS', 'me@example.com:abcd efgh ijkl mnop,other@example.com:qrst uvwx yzab cdef')).toBe(`me@example.com:${MASK},other@example.com:${MASK}`)
+    expect(maskValue('SMTP_LOGINS', 'alice:hunter22,bob:s3cr3tPass')).toBe(`alice:${MASK},bob:${MASK}`)
+    expect(maskValue('GMAIL_APP', 'abcd efgh ijkl mnop')).toBe(MASK)
+    expect(maskValue('GMAIL_ACCOUNTS', 'me@example.com')).toBe('me@example.com')
+    expect(maskValue('SMTP_LOGINS', 'alice,bob')).toBe('alice,bob')
   })
 })

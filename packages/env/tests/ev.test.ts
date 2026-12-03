@@ -95,6 +95,45 @@ describe('ev', () => {
     expect(out).toContain('https://example.com/health')
   })
 
+  test('list and get mask Gmail app passwords and user:password pairs under plain keys while keeping plain settings shown', async () => {
+    await write('.env', `${[
+      'GMAIL_ACCOUNTS="me@example.com:abcd efgh ijkl mnop,other@example.com:qrst uvwx yzab cdef"',
+      'GMAIL_COMPACT=me@example.com:abcdefghijklmnop,other@example.com:qrstuvwxyzabcdef',
+      'SMTP_LOGINS=alice:hunter22,bob:s3cr3tPass',
+      'GMAIL_PASSWORDS="third@example.com:wxyz abcd efgh ijkl"',
+      'PLAIN_GMAIL_ACCOUNTS=me@example.com',
+      'PLAIN_SMTP_LOGINS=alice,bob',
+      'HOSTS=web:8080,db:5432',
+    ].join('\n')}\n`)
+
+    const listed = ev(['list', '.env'])
+
+    expect(listed.code).toBe(0)
+    expect(listed.out).toContain('me@example.com:abc***(19),other@example.com:qrs***(19)')
+    expect(listed.out).toContain('me@example.com:abc***(16),other@example.com:qrs***(16)')
+    expect(listed.out).toContain('alice:hu***(8),bob:s3***(10)')
+    expect(listed.out).toContain('thi***(37)')
+    expect(listed.out).toContain('me@example.com\n')
+    expect(listed.out).toContain('alice,bob')
+    expect(listed.out).toContain('web:8080,db:5432')
+
+    for (const secret of ['abcd efgh ijkl mnop', 'qrst uvwx yzab cdef', 'abcdefghijklmnop', 'qrstuvwxyzabcdef', 'hunter22', 's3cr3tPass', 'wxyz abcd efgh ijkl'])
+      expect(listed.out).not.toContain(secret)
+
+    expect(ev(['get', 'GMAIL_ACCOUNTS', '.env']).out).toBe('me@example.com:abc***(19),other@example.com:qrs***(19)\n')
+    expect(ev(['get', 'SMTP_LOGINS', '.env']).out).toBe('alice:hu***(8),bob:s3***(10)\n')
+    expect(ev(['get', 'PLAIN_GMAIL_ACCOUNTS', '.env']).out).toBe('me@example.com\n')
+
+    const rows = JSON.parse(ev(['list', '.env', '--json']).out) as { key: string, value: string, secret: boolean }[]
+    const byKey = new Map(rows.map(item => [item.key, item]))
+
+    expect(byKey.get('GMAIL_ACCOUNTS')).toMatchObject({ value: 'me@example.com:abc***(19),other@example.com:qrs***(19)', secret: true })
+    expect(byKey.get('SMTP_LOGINS')).toMatchObject({ value: 'alice:hu***(8),bob:s3***(10)', secret: true })
+    expect(byKey.get('PLAIN_GMAIL_ACCOUNTS')).toMatchObject({ value: 'me@example.com', secret: false })
+    expect(byKey.get('PLAIN_SMTP_LOGINS')).toMatchObject({ value: 'alice,bob', secret: false })
+    expect(byKey.get('HOSTS')).toMatchObject({ value: 'web:8080,db:5432', secret: false })
+  })
+
   test('list of one file, and a missing file', async () => {
     await write('.env', ENV)
     await write('.env.local', 'ONLY_HERE=1\n')

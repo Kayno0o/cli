@@ -5,7 +5,7 @@ import { chmod, chown, readdir, realpath, rename, rm, stat, writeFile } from 'no
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fail, ignoredFolders, isSecretName } from '@kaynooo/cli-kit'
 import { entries, parseDotenv, serializeDotenv } from './dotenv'
-import { knownSecrets, urlPasswords } from './mask'
+import { credentialPasswords, knownSecrets, urlPasswords } from './mask'
 import { parseStructured, structuredFormat } from './structured'
 
 // A dotenv file's name (`.env`, `.env.local`, `prod.env`, `.envrc`), and the templates among them that hold no values.
@@ -251,7 +251,7 @@ async function acquire(lock: string, path: string): Promise<string> {
   }
 }
 
-// The secrets of a file's keys: values of secret-looking keys and the password of any URL value.
+// The secrets of a file's keys: values of secret-looking keys, URL passwords, and credential-pair or app passwords.
 export function secretPairs(keys: Map<string, string>): [string, string][] {
   const pairs: [string, string][] = []
 
@@ -260,6 +260,8 @@ export function secretPairs(keys: Map<string, string>): [string, string][] {
       pairs.push([key, value])
     else
       pairs.push(...urlPasswords(value).map(password => [key, password] as [string, string]))
+
+    pairs.push(...credentialPasswords(key, value).map(password => [key, password] as [string, string]))
   }
 
   return pairs

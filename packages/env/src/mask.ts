@@ -1,4 +1,4 @@
-import { isSecretName } from '@kaynooo/cli-kit'
+import { credentialPairSpans, inlineCredentialSpans, isAccountPairName, isGmailAppPassword, isSecretName } from '@kaynooo/cli-kit'
 
 export interface Match {
   start: number
@@ -70,6 +70,11 @@ const SETTING_SUFFIX = /[_.-](?:TTL|FILE|PATH|DIR|NAME|URL|TIMEOUT|EXPIRY|EXPIRE
 const NUMBER = /^\d+$/
 // Names of a count rather than of the thing counted: `max_tokens`, `num_sessions`, `tokens`.
 const COUNT_NAME = /(?:^|[_.-])(?:max|min|num)[_.-]|^tokens$/i
+const COMPACT_APP_PASSWORD = /^(?:[a-z]{16}|[A-Z]{16})$/
+const SPACED_APP_PASSWORD_PART = '[a-z]{4}(?: [a-z]{4}){3}|[A-Z]{4}(?: [A-Z]{4}){3}'
+const ASSIGNED_APP_PASSWORD = new RegExp(`^\\s*(?:export\\s+)?[A-Za-z_]\\w{0,60}=["']?(${SPACED_APP_PASSWORD_PART})["']?\\s*$`, 'dg')
+const QUOTED_ACCOUNT_PAIR = new RegExp(`${ANY_NAME}${KEY_VALUE_GAP}(["'])((?:\\\\.|(?!\\2)[^\\\\\\n]){4,})\\2`, 'dgi')
+const INLINE_ACCOUNT_PAIR = new RegExp(`${ANY_NAME}${KEY_VALUE_GAP}([^\\s"'&;,]+(?:,\\s*[^\\s"'&;,]+)*)`, 'dgi')
 
 // A value under a setting's name, or a number under a count's (`max_tokens=4096`), is no secret.
 function isSetting(value: string, name: string): boolean {
@@ -104,6 +109,8 @@ const TOKEN_FORMATS: TokenFormat[] = [
   { kind: 'SendGrid key', pattern: /\bSG\.[\w-]{16,}\.[\w-]{16,}/dg },
   { kind: 'Authorization header', pattern: /\bAuthorization["']?\s*[:=]\s*["']?(?:Bearer|Basic|Token|Digest)\s+([^\s"',;]{8,})/dgi, skip: isPlaceholder },
   { kind: 'Bearer token', pattern: /\bBearer\s+((?=[\w.~+/=-]*\d)[\w.~+/=-]{20,})/dg },
+  { kind: 'password', pattern: keyed(STRONG_NAME, `(${SPACED_APP_PASSWORD_PART})(?=$|[\\s,"';)\\]}>])`), skip: (value, _, name = '') => isSetting(value, name) || isPlaceholder(value) },
+  { kind: 'password', pattern: ASSIGNED_APP_PASSWORD },
   { kind: 'password', pattern: keyed(STRONG_NAME, '([^\\s"\'&;,]{4,})'), skip: (value, before, name = '') => isSetting(value, name) || isProse(value, before) },
   { kind: 'password', pattern: keyed(WEAK_NAME, '([^\\s"\'&;,]{4,})'), skip: (value, before, name = '') => isSetting(value, name) || isWeak(value, before) },
   { kind: 'password', pattern: keyed(STRONG_NAME, '(["\'])((?:\\\\.|(?!\\2)[^\\\\\\n]){4,})\\2'), skip: (value, _, name = '') => isSetting(value, name) || isPlaceholder(value) },
@@ -193,6 +200,83 @@ export function urlPasswords(text: string): string[] {
   return passwordSpans(text).map(([start, end]) => text.slice(start, end))
 }
 
+// Passwords carried in credential pairs (`user:password`) or a Gmail app password value, with both spaced and spaceless 16-letter forms.
+export function credentialPasswords(key: string, value: string): string[] {
+  const found: string[] = []
+
+  if (isGmailAppPassword(value))
+    found.push(value)
+
+  for (const [start, end] of inlineCredentialSpans(value))
+    found.push(value.slice(start, end))
+
+  if (isAccountPairName(key) || isSecretName(key)) {
+    for (const [start, end] of credentialPairSpans(value))
+      found.push(value.slice(start, end))
+  }
+
+  const expanded: string[] = []
+
+  for (const password of found) {
+    expanded.push(password)
+
+    if (isGmailAppPassword(password))
+      expanded.push(password.replaceAll(' ', ''))
+    else if (COMPACT_APP_PASSWORD.test(password))
+      expanded.push(`${password.slice(0, 4)} ${password.slice(4, 8)} ${password.slice(8, 12)} ${password.slice(12, 16)}`)
+  }
+
+  return [...new Set(expanded)]
+}
+
+function accountPairLineMatches(line: string): Match[] {
+  const found: Match[] = []
+
+  for (const pattern of [QUOTED_ACCOUNT_PAIR, INLINE_ACCOUNT_PAIR]) {
+    for (const match of line.matchAll(pattern)) {
+      const name = match.groups?.name ?? ''
+
+      if (!isAccountPairName(name))
+        continue
+
+      const [start, end] = match.indices?.at(-1) ?? []
+
+      if (start === undefined || end === undefined)
+        continue
+
+      for (const [pStart, pEnd] of credentialPairSpans(line.slice(start, end), start))
+        found.push({ start: pStart, end: pEnd, kind: 'password', mask: hint(line.slice(pStart, pEnd)) })
+    }
+  }
+
+  return found
+}
+
+function dedupeMatches(found: Match[]): Match[] {
+  found.sort((a, b) => a.start - b.start || b.end - a.end)
+
+  const kept: Match[] = []
+
+  for (const match of found) {
+    if (match.start >= (kept.at(-1)?.end ?? 0))
+      kept.push(match)
+  }
+
+  return kept
+}
+
+function applyMatches(line: string, matches: Match[]): string {
+  let out = ''
+  let at = 0
+
+  for (const match of matches) {
+    out += line.slice(at, match.start) + match.mask
+    at = match.end
+  }
+
+  return out + line.slice(at)
+}
+
 // The tokens a URL carries outside its password: the secret of a known webhook format, an opaque path segment and the value of a token-like query parameter.
 function urlTokens(line: string): Match[] {
   const found: Match[] = []
@@ -273,21 +357,17 @@ export function findSecrets(line: string, known?: KnownSecrets): Match[] {
 
   found.push(...urlTokens(line))
 
+  for (const [start, end] of inlineCredentialSpans(line))
+    found.push({ start, end, kind: 'password', mask: hint(line.slice(start, end)) })
+
+  found.push(...accountPairLineMatches(line))
+
   if (known?.pattern !== undefined) {
     for (const value of line.matchAll(known.pattern))
       found.push({ start: value.index, end: value.index + value[0].length, kind: `value of ${known.keys.get(value[0])}`, mask: hint(value[0]) })
   }
 
-  found.sort((a, b) => a.start - b.start || b.end - a.end)
-
-  const kept: Match[] = []
-
-  for (const match of found) {
-    if (match.start >= (kept.at(-1)?.end ?? 0))
-      kept.push(match)
-  }
-
-  return kept
+  return dedupeMatches(found)
 }
 
 // When the line opens a private key block it does not close (the last BEGIN marker has no END marker after it), the key text that follows the marker on the line, else undefined.
@@ -303,21 +383,23 @@ export function openKeyBody(line: string): string | undefined {
 }
 
 export function maskLine(line: string, known?: KnownSecrets): string {
-  let out = ''
-  let at = 0
-
-  for (const match of findSecrets(line, known)) {
-    out += line.slice(at, match.start) + match.mask
-    at = match.end
-  }
-
-  return out + line.slice(at)
+  return applyMatches(line, findSecrets(line, known))
 }
 
-// A value shown by ev: wholly masked under a secret-looking key or when it holds a private key, else only the secrets inside it.
+// A value shown by ev: wholly masked under a secret-looking key, when it holds a private key, or when it is a Gmail app password, else only the secrets inside it.
 export function maskValue(key: string, value: string, known?: KnownSecrets): string {
   if (value === '')
     return value
 
-  return isSecretName(key) || PEM_BEGIN.test(value) ? hint(value) : maskLine(value, known)
+  if (isSecretName(key) || PEM_BEGIN.test(value) || isGmailAppPassword(value))
+    return hint(value)
+
+  const found = findSecrets(value, known)
+
+  if (isAccountPairName(key)) {
+    for (const [start, end] of credentialPairSpans(value))
+      found.push({ start, end, kind: 'password', mask: hint(value.slice(start, end)) })
+  }
+
+  return applyMatches(value, dedupeMatches(found))
 }

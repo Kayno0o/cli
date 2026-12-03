@@ -98,6 +98,25 @@ describe('redact', () => {
     expect(redact(['--no-env'], 'pw hunter22\n').out).toBe('pw hunter22\n')
   })
 
+  test('masks Gmail app passwords and user:password pairs found loose in output, with or without .env', async () => {
+    await writeFile(join(dir, '.env'), 'GMAIL_ACCOUNTS=me@example.com:abcd efgh ijkl mnop,other@example.com:qrst uvwx yzab cdef\nSMTP_LOGINS=alice:hunter22,bob:s3cr3tPass\n')
+
+    const withEnv = redact([], 'pair me@example.com:abcd efgh ijkl mnop\nloose qrst uvwx yzab cdef\ncompact abcdefghijklmnop\nsmtp hunter22\nemail me@example.com\nprose would not give this file back\n')
+
+    expect(withEnv.code).toBe(0)
+    expect(withEnv.out).toBe('pair me@example.com:abc***(19)\nloose qrs***(19)\ncompact abc***(16)\nsmtp hu***(8)\nemail me@example.com\nprose would not give this file back\n')
+
+    const checked = redact(['--check'], 'leaked abcd efgh ijkl mnop\n')
+
+    expect(checked.code).toBe(1)
+    expect(checked.out).toBe('stdin:1: value of GMAIL_ACCOUNTS\n')
+
+    const noEnv = redact(['--no-env'], 'me@example.com:abcd efgh ijkl mnop,other@example.com:qrst uvwx yzab cdef\nme@example.com:abcdefghijklmnop\nSMTP_LOGINS=alice:hunter22,bob:s3cr3tPass\nGMAIL_ACCOUNTS=me@example.com\ngit@github.com:kaynooo/cli.git\nHOSTS=web:8080,db:5432\nwould not give this file back\n')
+
+    expect(noEnv.code).toBe(0)
+    expect(noEnv.out).toBe('me@example.com:abc***(19),other@example.com:qrs***(19)\nme@example.com:abc***(16)\nSMTP_LOGINS=alice:hu***(8),bob:s3***(10)\nGMAIL_ACCOUNTS=me@example.com\ngit@github.com:kaynooo/cli.git\nHOSTS=web:8080,db:5432\nwould not give this file back\n')
+  })
+
   test('streams: a line comes out before the input ends', async () => {
     const child = Bun.spawn([process.execPath, CLI, 'redact'], { cwd: dir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
 

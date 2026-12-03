@@ -4,7 +4,7 @@ import process from 'node:process'
 import { badUsage, fail, jsonOption, parse, printJson, role, wholeNumber } from '@kaynooo/cli-kit'
 import { entries, formatAssignment, parseDotenv, serializeDotenv, setLine, unquotable } from '../dotenv'
 import { assertDotenvName, envFiles, loadKnown, readEnv, TEMPLATE, withLocks, writeAtomic, writeEnv } from '../files'
-import { findSecrets, isSecretKey, maskValue } from '../mask'
+import { credentialPasswords, findSecrets, isSecretKey, maskValue } from '../mask'
 import { parseStructured, structuredFormat } from '../structured'
 
 const DEFAULT_ENV = '.env'
@@ -44,7 +44,7 @@ function templateValue(key: string, value: string, placeholder: string): string 
   if (urlMatch !== null)
     return `${urlMatch[1]}changeme${urlMatch[3]}`
 
-  return isSecretKey(key) || findSecrets(value).length > 0 ? placeholder : undefined
+  return isSecretKey(key) || findSecrets(value).length > 0 || credentialPasswords(key, value).length > 0 ? placeholder : undefined
 }
 
 export async function template(args: string[]): Promise<number> {
