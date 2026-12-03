@@ -86,9 +86,15 @@ describe('bench run output', () => {
     expect(lines[1]).toContain('mean')
     expect(lines[1]).toContain('σ')
     expect(lines[2]).toMatch(/^time\s+\d+\.\d ms\s+±\s+\d+\.\d ms\s+\d+\.\d ms\s+…\s+\d+\.\d ms/)
-    expect(lines[3]).toMatch(Bun.which('python3') === null ? /^memory\s+≤ \d+\.\d MiB$/ : /^memory\s+\d+\.\d MiB\s+±\s+\d+\.\d MiB\s+\d+\.\d MiB\s+…\s+\d+\.\d MiB/)
+    expect(lines[3]).toMatch(/^memory\s+≤ \d+\.\d MiB$/)
     expect(res.out).not.toContain('Samples')
     expect(res.out).not.toContain('Distribution')
+  })
+
+  test.skipIf(Bun.which('python3') === null)('prints the memory of a command larger than the launcher as a figure', () => {
+    const res = exec([...quick, '--', 'bun -e 1'], { KIT_MODE: 'pipe' })
+
+    expect(res.out.trimEnd().split('\n')[3]).toMatch(/^memory\s+\d+\.\d MiB\s+±\s+\d+\.\d MiB\s+\d+\.\d MiB\s+…\s+\d+\.\d MiB/)
   })
 
   test('prints plain tab-separated rows for an agent, with no separator glyphs', () => {

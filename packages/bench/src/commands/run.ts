@@ -8,8 +8,8 @@ import { benchmarkCommand, buildCommandSpec, calibrateShell } from '../runner'
 import { welchTTest } from '../stats'
 import { saveJsonReport } from './shared'
 
-// Without python3 the helper's own memory, the floor under every reading, drifted from 42 to 46 MiB over a run (+10%): readings within this margin of the calibrated maximum say nothing.
-const BUN_FLOOR_MARGIN = 1.25
+// A child counts the launcher's resident memory from before its exec, so a reading near the launcher's own says only that the command used no more: about 13 MiB under python3, and 42 to 46 MiB under the Bun helper, whose drift over a run (+10%) takes the wider margin.
+const FLOOR_MARGIN = { python: 1.1, bun: 1.25 } as const
 
 const RUN_USAGE = 'bench run [options] -- <cmd...>\nbench run [options] --cmd <cmd> [--cmd <cmd>...]: time one command or compare several commands side-by-side'
 
@@ -113,7 +113,7 @@ export async function runCmd(args: string[]): Promise<number> {
         stats,
         shell: { mode: shell ? 'shell' : 'none', overheadMs },
         memory,
-        ...launcherKind() === 'bun' ? { memoryFloorBytes: Math.round(calibration.floorBytes * BUN_FLOOR_MARGIN) } : {},
+        memoryFloorBytes: Math.round(calibration.floorBytes * FLOOR_MARGIN[launcherKind()]),
       })
     }
   }
