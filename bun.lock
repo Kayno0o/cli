@@ -135,7 +135,7 @@
     },
     "packages/git": {
       "name": "@kaynooo/cli-git",
-      "version": "0.25.0",
+      "version": "0.25.1",
       "bin": {
         "g": "./dist/g.js",
       },
