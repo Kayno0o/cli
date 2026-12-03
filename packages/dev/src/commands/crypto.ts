@@ -3,13 +3,15 @@ import type { CertInfo } from '../cert'
 import type { Algorithm } from '../hash'
 import type { HmacAlgorithm, HmacEncoding } from '../hmac'
 import type { Format } from '../password'
+import { Buffer } from 'node:buffer'
 import process from 'node:process'
 import { badUsage, copyOption, copyText, fail, isInteractive, jsonOption, oneOf, paint, parse, printJson, wholeNumber, writeErr } from '@kaynooo/cli-kit'
 import { inspectPemChain } from '../cert'
 import { ALGORITHMS, hashHex, hashStream } from '../hash'
 import { computeHmac, HMAC_ALGORITHMS, HMAC_ENCODINGS, verifyHmac } from '../hmac'
-import { claimTimes, decodeJwt } from '../jwt'
+import { claimTimes, decodeJwt, JWT_ALGORITHMS, signJwt, verifyJwt } from '../jwt'
 import { BCRYPT_MAX_BYTES, bcryptHash, DEFAULT_LENGTH, FORMATS, generatePassword } from '../password'
+import { parseDuration } from '../time'
 import { bytesInput, printRows, reading, secretInput, textInput, TRAILING_NEWLINE, ZONE_OPTION, zoneOf } from './shared'
 
 const MAX_PASSWORD_BYTES = 65_536
@@ -71,25 +73,173 @@ export async function password(args: string[]): Promise<number> {
   return 0
 }
 
-const JWT_USAGE = `dev jwt [token]: the header and payload of a JWT, with iat, nbf and exp as local and UTC dates and how far from now
+const JWT_USAGE = `dev jwt [token] [--verify|--sign [json-payload]]: decode, verify or sign a JWT
 
-The token is the argument, what is piped on stdin, or asked for masked on a terminal; a leading "Bearer " is ignored. The signature is not verified.`
+Without --verify or --sign, decodes the header and payload with iat, nbf and exp as local and UTC dates without verifying the signature. The token is the argument, piped stdin, or asked for masked on a terminal; a leading "Bearer " is ignored.
+With --verify, checks HS256/HS384/HS512 signatures in constant time along with exp and nbf claims.
+With --sign [json-payload], mints a signed JWT from the JSON payload argument or stdin.`
 
-const JWT_EXITS: ExitRow[] = [[0, 'it decoded the token'], [1, 'it is not a JWT'], [2, 'a usage error'], [130, 'the prompt was cancelled']]
+const JWT_EXITS: ExitRow[] = [
+  [0, 'it decoded, verified or signed the token'],
+  [1, 'invalid token (decode), verification failed (signature, exp, nbf, alg) or secret source unreadable'],
+  [2, 'a usage error or malformed input'],
+  [130, 'the prompt was cancelled'],
+]
 
 const JWT_OPTIONS = {
-  zone: ZONE_OPTION,
-  json: jsonOption('{header, payload, claims: [{claim, epoch, local, utc, relative}], signatureBytes}'),
+  'verify': { type: 'boolean', conflicts: ['sign', 'alg', 'exp'], description: 'verify an HS256/HS384/HS512 signature and exp/nbf claims' },
+  'sign': { type: 'string', optional: { bare: '', accepts: STDIN_OR_VALUE }, conflicts: ['verify'], description: 'sign a JSON object payload (argument or stdin when omitted) into a JWT' },
+  'alg': { type: 'string', choices: JWT_ALGORITHMS, description: 'HMAC algorithm for --sign (default HS256)' },
+  'exp': { type: 'string', description: 'expiry duration from now for --sign, e.g. 60s, 30m, 1h or 7d' },
+  'secret': { type: 'string', conflicts: ['secret-env', 'secret-file'], description: 'HMAC secret for --verify or --sign (use "-" to prompt or read stdin)' },
+  'secret-env': { type: 'string', conflicts: ['secret', 'secret-file'], description: 'read the HMAC secret from this environment variable' },
+  'secret-file': { type: 'string', conflicts: ['secret', 'secret-env'], description: 'read the HMAC secret from this file' },
+  'zone': ZONE_OPTION,
+  'json': jsonOption('{header, payload, claims, signatureBytes}, with --verify {valid, algorithm, signatureValid, expired, notYetValid, reason?, header, payload, claims, signatureBytes}, or with --sign {token, algorithm, header, payload, claims}'),
 } as const
+
+interface SecretFlags {
+  'secret'?: string | undefined
+  'secret-env'?: string | undefined
+  'secret-file'?: string | undefined
+}
+
+async function loadJwtSecret(flags: SecretFlags, stdinTakenByInput: boolean): Promise<string> {
+  const secretEnv = flags['secret-env']
+
+  if (secretEnv !== undefined)
+    return process.env[secretEnv] ?? fail(`environment variable ${secretEnv} is not set`, 1)
+
+  const secretFile = flags['secret-file']
+
+  if (secretFile !== undefined) {
+    const source = Bun.file(secretFile)
+
+    if (!await source.exists())
+      return fail(`no file ${secretFile}`, 1)
+
+    return (await source.text()).replace(TRAILING_NEWLINE, '')
+  }
+
+  if (flags.secret !== undefined) {
+    if (flags.secret === '-' && stdinTakenByInput && !isInteractive())
+      badUsage('cannot read both input and secret from stdin; pass --secret-env or --secret-file')
+
+    return flags.secret === '-' ? secretInput('the secret') : flags.secret
+  }
+
+  badUsage('give a secret with --secret, --secret-env or --secret-file')
+}
 
 export async function jwt(args: string[]): Promise<number> {
   const { values, positionals } = parse(args, JWT_USAGE, JWT_OPTIONS, {
     exits: JWT_EXITS,
     positionals: ['[token]'],
-    replaces: 'pasting a token into jwt.io or decoding its segments with base64 and jq',
-    examples: ['dev jwt eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3MDAwMDAwMDB9.c2ln', ['pbpaste | dev jwt --json', 'for a script']],
+    replaces: 'pasting a token into jwt.io or decoding/signing JWTs with ad-hoc scripts',
+    examples: [
+      'dev jwt eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3MDAwMDAwMDB9.c2ln',
+      ['pbpaste | dev jwt --json', 'decode a token for a script'],
+      ['dev jwt --sign \'{"sub":"123"}\' --exp 1h --secret mysecret', 'mint an HS256 JWT valid for 1 hour'],
+      ['dev jwt <token> --verify --secret-env JWT_SECRET', 'verify signature, exp and nbf claims'],
+    ],
   })
   const zone = zoneOf(values.zone)
+  const isVerify = values.verify === true
+  const isSign = values.sign !== undefined
+
+  if (!isSign && (values.alg !== undefined || values.exp !== undefined))
+    badUsage('--alg and --exp only go with --sign')
+
+  if (!isVerify && !isSign && (values.secret !== undefined || values['secret-env'] !== undefined || values['secret-file'] !== undefined))
+    badUsage('--secret, --secret-env and --secret-file require --verify or --sign')
+
+  if (isSign) {
+    const rawArg = values.sign === '' ? positionals[0] : values.sign
+
+    if (values.sign !== '' && positionals[0] !== undefined)
+      badUsage(`unexpected argument ${positionals[0]} with --sign`)
+
+    let expMs: number | undefined
+
+    if (values.exp !== undefined) {
+      const parsedDuration = parseDuration(values.exp.trim())
+
+      if (parsedDuration === undefined || parsedDuration < 1000)
+        badUsage(`--exp takes a positive duration of at least 1s such as 60s, 30m, 1h or 7d, not ${values.exp}`)
+
+      expMs = parsedDuration
+    }
+
+    const readsStdinPayload = rawArg === undefined || rawArg === '-'
+    const secret = await loadJwtSecret(values, readsStdinPayload)
+    const rawPayload = readsStdinPayload ? await textInput(undefined, 'the JSON payload') : rawArg
+    let parsedPayload: unknown
+
+    try {
+      parsedPayload = JSON.parse(rawPayload)
+    }
+    catch {
+      badUsage('the payload for --sign must be valid JSON')
+    }
+
+    if (typeof parsedPayload !== 'object' || parsedPayload === null || Array.isArray(parsedPayload))
+      badUsage('the payload for --sign must be a JSON object')
+
+    const signed = signJwt(parsedPayload as Record<string, unknown>, secret, { alg: values.alg, expMs })
+
+    if (values.json === true) {
+      printJson({
+        token: signed.token,
+        algorithm: signed.algorithm,
+        header: signed.header,
+        payload: signed.payload,
+        claims: claimTimes(signed.payload, Date.now(), zone),
+      })
+
+      return 0
+    }
+
+    console.log(signed.token)
+
+    return 0
+  }
+
+  if (isVerify) {
+    const tokenArg = positionals[0]
+    const secret = await loadJwtSecret(values, tokenArg === undefined)
+    const token = tokenArg ?? await secretInput('the token')
+    let result
+
+    try {
+      result = verifyJwt(token, secret, { timeZone: zone })
+    }
+    catch (error) {
+      badUsage(error instanceof Error ? error.message : String(error))
+    }
+
+    if (values.json === true) {
+      printJson(result)
+
+      return result.valid ? 0 : 1
+    }
+
+    const { bold, green, red } = paint(process.stdout)
+
+    printRows([
+      ['status', result.valid ? green('valid') : red('invalid')],
+      ...result.reason === undefined ? [] : [['reason', red(result.reason)] as [string, string]],
+      ['algorithm', result.algorithm ?? '(none)'],
+    ])
+    console.log(`\n${bold('header')}\n${JSON.stringify(result.header, null, 2)}\n\n${bold('payload')}\n${JSON.stringify(result.payload, null, 2)}`)
+
+    if (result.claims.length > 0) {
+      console.log('')
+      printRows(result.claims.map(({ claim, local, utc, relative }) => [claim, [local, utc, relative].filter(Boolean).join('  ')]))
+    }
+
+    return result.valid ? 0 : 1
+  }
+
   const token = positionals[0] ?? await secretInput('the token')
   const decoded = reading(() => decodeJwt(token))
   const claims = claimTimes(decoded.payload, Date.now(), zone)

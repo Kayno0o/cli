@@ -133,6 +133,78 @@ describe('dev jwt', () => {
     expect(dev(['jwt']).code).toBe(2)
     expect(dev(['jwt', SAMPLE, '--zone', 'Nowhere/Land']).code).toBe(2)
   })
+
+  test('--sign mints a JWT from arg or stdin with --alg, --exp, --secret/--secret-env/--secret-file and --json', () => {
+    const signed = dev(['jwt', '--sign', '{"sub":"42"}', '--alg', 'HS384', '--exp', '1h', '--secret', 'mysecret'])
+
+    expect(signed.code).toBe(0)
+    const token = signed.out.trim()
+
+    expect(token.split('.')).toHaveLength(3)
+
+    const verified = dev(['jwt', token, '--verify', '--secret', 'mysecret', '--json'])
+
+    expect(verified.code).toBe(0)
+    expect(JSON.parse(verified.out)).toMatchObject({
+      valid: true,
+      algorithm: 'HS384',
+      signatureValid: true,
+      expired: false,
+      notYetValid: false,
+      payload: { sub: '42', iat: expect.any(Number), exp: expect.any(Number) },
+    })
+
+    const fromStdin = dev(['jwt', '--sign', '--secret-env', 'JWT_TEST_SECRET', '--json'], '{"role":"dev"}\n', { JWT_TEST_SECRET: 'env-secret' })
+
+    expect(fromStdin.code).toBe(0)
+    const fromStdinJson = JSON.parse(fromStdin.out) as { token: string, algorithm: string }
+
+    expect(fromStdinJson.algorithm).toBe('HS256')
+    expect(dev(['jwt', fromStdinJson.token, '--verify', '--secret-env', 'JWT_TEST_SECRET'], undefined, { JWT_TEST_SECRET: 'env-secret' }).code).toBe(0)
+
+    const dir = temp('dev-jwt-')
+    const keyFile = join(dir, 'jwt.key')
+
+    writeFileSync(keyFile, 'file-secret\n')
+    const fileSigned = dev(['jwt', '--sign', '{"a":1}', '--alg', 'HS512', '--secret-file', keyFile])
+
+    expect(fileSigned.code).toBe(0)
+    expect(dev(['jwt', fileSigned.out.trim(), '--verify', '--secret-file', keyFile]).code).toBe(0)
+  })
+
+  test('--verify exits 1 on wrong secret, expired/future claims or alg:none, and 2 on malformed token or usage error', () => {
+    const expiredToken = dev(['jwt', '--sign', '{"sub":"1","exp":1000000}', '--secret', 's']).out.trim()
+    const expiredRes = dev(['jwt', expiredToken, '--verify', '--secret', 's', '--json'])
+
+    expect(expiredRes.code).toBe(1)
+    expect(JSON.parse(expiredRes.out)).toMatchObject({ valid: false, signatureValid: true, expired: true, reason: 'token expired' })
+
+    const futureToken = dev(['jwt', '--sign', '{"sub":"1","nbf":4102444800}', '--secret', 's']).out.trim()
+    const futureRes = dev(['jwt', futureToken, '--verify', '--secret', 's', '--json'])
+
+    expect(futureRes.code).toBe(1)
+    expect(JSON.parse(futureRes.out)).toMatchObject({ valid: false, signatureValid: true, notYetValid: true, reason: 'token not yet valid' })
+
+    const wrongSecret = dev(['jwt', SAMPLE, '--verify', '--secret', 'wrong'])
+
+    expect(wrongSecret.code).toBe(1)
+    expect(wrongSecret.out).toContain('invalid')
+    expect(wrongSecret.out).toContain('invalid signature')
+
+    const noneToken = `${Buffer.from('{"alg":"none"}').toString('base64url')}.${Buffer.from('{"sub":"1"}').toString('base64url')}.`
+    const noneRes = dev(['jwt', noneToken, '--verify', '--secret', 's', '--json'])
+
+    expect(noneRes.code).toBe(1)
+    expect(JSON.parse(noneRes.out)).toMatchObject({ valid: false, algorithm: 'none' })
+
+    expect(dev(['jwt', 'not-a-jwt', '--verify', '--secret', 's']).code).toBe(2)
+    expect(dev(['jwt', SAMPLE, '--verify']).code).toBe(2)
+    expect(dev(['jwt', '--sign', 'not-json', '--secret', 's']).code).toBe(2)
+    expect(dev(['jwt', '--sign', '[1,2]', '--secret', 's']).code).toBe(2)
+    expect(dev(['jwt', '--sign', '{"a":1}', '--exp', 'bad', '--secret', 's']).code).toBe(2)
+    expect(dev(['jwt', SAMPLE, '--verify', '--secret-env', 'UNSET_JWT_SECRET_XYZ']).code).toBe(1)
+    expect(dev(['jwt', SAMPLE, '--verify', '--secret-file', '/nonexistent-jwt-secret']).code).toBe(1)
+  })
 })
 
 describe('dev ts', () => {
@@ -421,6 +493,110 @@ describe('dev regex', () => {
   })
 })
 
+describe('dev color', () => {
+  test('converts hex, rgb, hsl and oklch and supports --json', () => {
+    const res = dev(['color', '#3b82f6'])
+
+    expect(res.code).toBe(0)
+    expect(res.out).toContain('hex        #3b82f6')
+    expect(res.out).toContain('rgb        rgb(59, 130, 246)')
+    expect(res.out).toContain('hsl        hsl(217.2, 91.2%, 59.8%)')
+    expect(res.out).toContain('oklch      oklch(')
+
+    const fromModernRgb = JSON.parse(dev(['color', 'rgb(255 0 0 / 50%)', '--json']).out) as { hex: string, rgb: string }
+
+    expect(fromModernRgb.hex).toBe('#ff000080')
+    expect(fromModernRgb.rgb).toBe('rgba(255, 0, 0, 0.5)')
+  })
+
+  test('--against computes WCAG 2.1 contrast and --fail-below sets exit code', () => {
+    const pass = dev(['color', '#000000', '--against', '#ffffff', '--fail-below', '7'])
+
+    expect(pass.code).toBe(0)
+    expect(pass.out).toContain('21.00:1')
+    expect(pass.out).toContain('AA pass (4.5)')
+    expect(pass.out).toContain('AAA pass (7.0)')
+
+    const fail = dev(['color', '#949494', '--against', '#ffffff', '--fail-below', '4.5', '--json'])
+
+    expect(fail.code).toBe(1)
+    expect(JSON.parse(fail.out)).toMatchObject({
+      hex: '#949494',
+      contrast: {
+        against: '#ffffff',
+        aa: { normal: false, large: true },
+        aaa: { normal: false, large: false },
+      },
+    })
+  })
+
+  test('exits 2 on invalid color or usage errors', () => {
+    expect(dev(['color', 'not-a-color']).code).toBe(2)
+    expect(dev(['color', '#fff', '--against', 'nope']).code).toBe(2)
+    expect(dev(['color', '#fff', '--fail-below', '4.5']).code).toBe(2)
+    expect(dev(['color', '#fff', '--against', '#000', '--fail-below', '99']).code).toBe(2)
+    expect(dev(['color']).code).toBe(2)
+  })
+})
+
+describe('dev semver', () => {
+  test('checks range satisfaction with exit codes 0 and 1', () => {
+    const ok = dev(['semver', '1.2.3', '^1.0.0'])
+
+    expect(ok.code).toBe(0)
+    expect(ok.out).toContain('satisfies  yes')
+
+    const no = dev(['semver', '2.0.0', '^1.0.0', '--json'])
+
+    expect(no.code).toBe(1)
+    expect(JSON.parse(no.out)).toEqual({ version: '2.0.0', range: '^1.0.0', satisfies: false })
+
+    expect(dev(['semver', '1.2.5', '~1.2.0']).code).toBe(0)
+    expect(dev(['semver', '1.5.0', '>=1.0.0 <2.0.0']).code).toBe(0)
+    expect(dev(['semver', '1.2.9', '1.2.x']).code).toBe(0)
+    expect(dev(['semver', '2.5.0', '^1.0.0 || ^2.0.0']).code).toBe(0)
+  })
+
+  test('supports --bump, --compare and --sort with --json', () => {
+    expect(dev(['semver', '--bump', 'patch', '1.2.3']).out).toBe('1.2.4\n')
+    expect(dev(['semver', '--bump', 'minor', '1.2.3']).out).toBe('1.3.0\n')
+    expect(dev(['semver', '--bump', 'major', '1.2.3']).out).toBe('2.0.0\n')
+    expect(dev(['semver', '--bump', 'prerelease', '--preid', 'alpha', '1.2.3']).out).toBe('1.2.4-alpha.0\n')
+    expect(JSON.parse(dev(['semver', '--bump', 'minor', '1.2.3', '--json']).out)).toEqual({
+      from: '1.2.3',
+      release: 'minor',
+      to: '1.3.0',
+    })
+
+    const cmp = dev(['semver', '--compare', '1.2.3', '1.10.0'])
+
+    expect(cmp.code).toBe(0)
+    expect(cmp.out).toContain('1.2.3 < 1.10.0')
+    expect(cmp.out).toContain('-1')
+    expect(JSON.parse(dev(['semver', '--compare', '1.2.3', '1.2.3', '--json']).out)).toEqual({
+      left: '1.2.3',
+      right: '1.2.3',
+      order: 0,
+      symbol: '=',
+    })
+
+    expect(dev(['semver', '--sort', '1.10.0', '1.2.0', '2.0.0-alpha.1']).out).toBe('1.2.0\n1.10.0\n2.0.0-alpha.1\n')
+    expect(JSON.parse(dev(['semver', '--sort', '--desc', '1.10.0', '1.2.0', '2.0.0-alpha.1', '--json']).out)).toEqual([
+      '2.0.0-alpha.1',
+      '1.10.0',
+      '1.2.0',
+    ])
+  })
+
+  test('exits 2 on invalid semver, invalid range or usage errors', () => {
+    expect(dev(['semver', 'nope', '^1.0.0']).code).toBe(2)
+    expect(dev(['semver', '1.2.3', 'bad-range']).code).toBe(2)
+    expect(dev(['semver', '--bump', 'big', '1.2.3']).code).toBe(2)
+    expect(dev(['semver', '--compare', '1.2.3']).code).toBe(2)
+    expect(dev(['semver']).code).toBe(2)
+  })
+})
+
 describe('dev --help', () => {
   test('groups commands under clear headings', () => {
     const { code, out } = dev(['--help'])
@@ -443,6 +619,8 @@ describe('dev __complete', () => {
     expect(commands).toContain('cert')
     expect(commands).toContain('cidr')
     expect(commands).toContain('regex')
+    expect(commands).toContain('color')
+    expect(commands).toContain('semver')
     expect(dev(['__complete', 'password', '']).out).toBe('16\n24\n32\n48\n64\n')
     expect(dev(['__complete', 'password', '16', '']).out).toContain('hex\thexadecimal')
     expect(dev(['__complete', 'hash', '']).out).toContain('sha256')

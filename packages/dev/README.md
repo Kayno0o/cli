@@ -9,7 +9,7 @@ bun add -g @kaynooo/cli-dev
 | Command | What it does |
 | --- | --- |
 | `dev password [length] [format] [-b\|--bcrypt [password]] [--copy]` | `length` random bytes (default 32) as `hex`, `base64` (default) or `base64url`, printed, and copied with `wl-copy` under `--copy`; `--bcrypt` prints the hash of the password given, or of a generated one |
-| `dev jwt [token]` | header and payload of a JWT, `iat`, `nbf` and `exp` as local and UTC dates with how far from now; the signature is not verified |
+| `dev jwt [token] [--verify\|--sign [json-payload]]` | decodes a JWT (`iat`, `nbf`, `exp` as local and UTC dates), verifies HS256/HS384/HS512 signatures and `exp`/`nbf` claims (`--verify`), or mints a signed JWT (`--sign`, `--alg`, `--exp`) using `--secret`, `--secret-env` or `--secret-file` |
 | `dev ts [value]` | epoch seconds or milliseconds (told apart by size), an ISO date or date-time, or a duration such as `90m` or `2h30m`, as local and UTC dates; no value is now, `-` reads stdin |
 | `dev id [uuid\|v7\|ulid\|hex] [-n <count>] [--bytes <n>]` | random or time-ordered identifiers: UUID v4 (default), monotonic UUID v7, ULID or random hex |
 | `dev enc <b64\|b64url\|hex\|url\|html> [text]` | encodes an argument or stdin as base64, base64url, hex, URL-encoded or HTML-escaped text |
@@ -22,6 +22,8 @@ bun add -g @kaynooo/cli-dev
 | `dev regex <pattern> [text] [-f\|--flags <flags>]` | tests a JavaScript regex (or `/pattern/flags` literal) against an argument or stdin, printing match ranges and numbered/named capture groups |
 | `dev cron <expression> [-n <count>] [--zone <iana>]` | explains a 5-field cron schedule (or `@macro`) and lists its upcoming run times |
 | `dev convert <from> <to> [file] [--compact]` | converts structured data between `json` (with JSONC comments), `yaml`/`yml` and `toml` |
+| `dev color <value> [--against <color>] [--fail-below <ratio>]` | converts colors between hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`), `rgb`/`rgba`, `hsl`/`hsla` and `oklch`, and computes WCAG 2.1 contrast ratios and AA/AAA badges |
+| `dev semver <version> <range> \| --bump <kind> <version> \| --compare <a> <b> \| --sort <versions...>` | checks SemVer 2.0.0 ranges (`^`, `~`, `>=`, `x`, hyphens, `\|\|`), bumps (`patch`, `minor`, `major`, `prerelease` + `--preid`), compares and sorts versions |
 | `dev explain [--run-help] <command line>` | explains a shell command line (alias: `dev gloss`), matching each flag against its man page (or `--help` with `--run-help`) |
 
 `--json` prints the structured result of every command. `jwt`, `ts` and `cron` take `--zone <IANA zone>` for the local dates instead of the host's.
@@ -43,4 +45,7 @@ The password is read from `crypto.getRandomValues` and written as `openssl rand 
 - `cert` supports PEM chains with multiple `-----BEGIN CERTIFICATE-----` blocks; `--json` prints an object for a single certificate and an array for a chain.
 - `cidr` handles IPv4 `/31` (RFC 3021, 2 usable hosts) and `/32` (1 usable host) as well as IPv6 subnets up to `/128`.
 - `regex` defaults to `g` when given a plain pattern, or preserves the exact flags of a `/pattern/flags` literal.
-- Exit codes: 0 done / matched / contained, 1 the input could not be read, no match, mismatch or IP outside CIDR, 2 a usage error or invalid regex.
+- `jwt --verify` compares HS256/HS384/HS512 signatures in constant time, rejects `alg: none` and unsupported algorithms, and checks `exp` and `nbf` claims; `jwt --sign` accepts `--exp` durations such as `60s`, `30m`, `1h` or `7d`.
+- `color --against` composites semi-transparent foreground colors over the background before computing WCAG 2.1 luminance contrast; `--fail-below` exits 1 when the ratio falls short.
+- `semver` supports optional leading `v` on input versions and exits 1 when a range check fails.
+- Exit codes: 0 done / matched / valid / satisfied, 1 the input could not be read, no match, verification failed, contrast below threshold, range unsatisfied or IP outside CIDR, 2 a usage error or malformed input.
