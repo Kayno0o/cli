@@ -32,7 +32,7 @@ process.exitCode = await runCli({
     sync: { run: sync, summary: 'append missing keys from .env.example into .env' },
     check: { run: check, summary: 'lint .env* files for duplicates, quoting hazards, and empty secrets' },
     redact: { run: redact, summary: 'stdin copied to stdout with secrets masked, or --check to list where they are' },
-    audit: { run: audit, summary: '.env files others can read or git tracks, compose files writing secrets out' },
+    audit: { run: audit, summary: '.env/compose exposure, staged git changes, or git history secret scan' },
   },
   aliases: { ls: 'list' },
 })

@@ -4,21 +4,26 @@ import type { ComposeFix } from '../fix'
 import { stat } from 'node:fs/promises'
 import { relative, resolve } from 'node:path'
 import process from 'node:process'
-import { fail, jsonOption, parse, printJson, role, warn } from '@kaynooo/cli-kit'
+import { badUsage, fail, jsonOption, parse, printJson, role, warn } from '@kaynooo/cli-kit'
 import { shellQuote } from '@kaynooo/cli-kit/shell'
 import { audit as findExposed } from '../audit'
 import { fixCompose, shutOthersOut } from '../fix'
+import { auditGit, auditStaged } from '../git-audit'
 
-const usage = `ev audit [dir...] [--fix]: lists the .env files any account can read or git tracks and the compose files writing a secret out, never printing a value
+const usage = `ev audit [dir...] [--fix] [--staged] [--git [range]]: lists exposed .env/compose files or scans staged diffs and git history for leaked secrets
 
-It looks under each folder (the current one by default) down to 5 levels, skipping \`node_modules\`, \`vendor\` and \`.git\`, and leaves \`.example\`, \`.sample\`, \`.template\` and \`.dist\` files out.
-With --fix, each secret a listed compose file writes out moves into the .env beside it as \`\${KEY}\` and goes back when \`docker compose config\` resolves differently after; a key the .env already sets to another value stays put.`
+By default, looks under each folder (the current one by default) down to 5 levels, skipping \`node_modules\`, \`vendor\` and \`.git\`, and leaves \`.example\`, \`.sample\`, \`.template\` and \`.dist\` files out.
+With --fix, each secret a listed compose file writes out moves into the .env beside it as \`\${KEY}\` and goes back when \`docker compose config\` resolves differently after; a key the .env already sets to another value stays put.
+With --staged, scans added lines in \`git diff --cached\` for leaked secrets, printing \`file:line: kind\` with values masked.
+With --git [range], scans added lines in git commit history (\`HEAD~20..HEAD\` by default, or all commits when fewer than 20 exist), printing \`commit file:line: kind\` with values masked.`
 
-const EXITS: ExitRow[] = [[0, 'it finds none (with --fix, when none is left)'], [1, 'it finds one'], [2, 'a usage error']]
+const EXITS: ExitRow[] = [[0, 'it finds none (with --fix, when none is left)'], [1, 'it finds one'], [2, 'a usage error or git error']]
 
 const options = {
   json: jsonOption('the findings and the folders it could not read'),
-  fix: { type: 'boolean', description: 'move inline compose secrets into a .env and shut other accounts out' },
+  fix: { type: 'boolean', description: 'move inline compose secrets into a .env and shut other accounts out', conflicts: ['staged', 'git'] },
+  staged: { type: 'boolean', description: 'scan staged git changes for leaked secrets', conflicts: ['fix', 'git'] },
+  git: { type: 'string', optional: { bare: '' }, description: 'scan git commit history for leaked secrets (default: HEAD~20..HEAD)', conflicts: ['fix', 'staged'] },
 } as const
 
 const MAX_UNREAD_LISTED = 3
@@ -76,8 +81,77 @@ async function fixAll(exposed: Exposure[], json: boolean): Promise<{ fixed: Comp
   return { fixed, left }
 }
 
+async function singleDir(positionals: string[], flag: string): Promise<string> {
+  if (positionals.length > 1)
+    badUsage(`${flag} takes at most one folder`)
+
+  const dir = resolve(positionals[0] ?? '.')
+
+  if (!await isFolder(dir))
+    fail(`${dir} is not a folder`)
+
+  return dir
+}
+
 export async function audit(args: string[]): Promise<number> {
-  const parsed = parse(args, usage, options, { exits: EXITS })
+  const parsed = parse(args, usage, options, {
+    exits: EXITS,
+    examples: [
+      'ev audit',
+      ['ev audit --staged', 'check staged changes before committing'],
+      ['ev audit --git main..HEAD', 'scan commits on the current branch'],
+    ],
+  })
+  const json = parsed.values.json === true
+
+  if (parsed.values.staged === true) {
+    const cwd = await singleDir(parsed.positionals, '--staged')
+    const findings = await auditStaged(cwd)
+
+    if (json) {
+      printJson({ findings })
+
+      return findings.length > 0 ? 1 : 0
+    }
+
+    if (findings.length === 0) {
+      console.log('no secrets found in staged changes')
+
+      return 0
+    }
+
+    const pathTint = role('path', process.stdout)
+
+    for (const { file, line, kind, value } of findings)
+      console.log(`${pathTint(`${file}:${line}`)}: ${kind} (${value})`)
+
+    return 1
+  }
+
+  if (parsed.values.git !== undefined) {
+    const cwd = await singleDir(parsed.positionals, '--git')
+    const { range, findings } = await auditGit(parsed.values.git, cwd)
+
+    if (json) {
+      printJson({ range, findings })
+
+      return findings.length > 0 ? 1 : 0
+    }
+
+    if (findings.length === 0) {
+      console.log(`no secrets found in ${range}`)
+
+      return 0
+    }
+
+    const idTint = role('id', process.stdout)
+    const pathTint = role('path', process.stdout)
+
+    for (const { commit = '', file, line, kind, value } of findings)
+      console.log(`${idTint(commit)} ${pathTint(`${file}:${line}`)}: ${kind} (${value})`)
+
+    return 1
+  }
 
   const roots = (parsed.positionals.length > 0 ? parsed.positionals : ['.']).map(dir => resolve(dir))
 
@@ -87,7 +161,6 @@ export async function audit(args: string[]): Promise<number> {
   }
 
   const { exposed, unread } = await findExposed(roots)
-  const json = parsed.values.json === true
 
   // Container data folders owned by another account often run to dozens, so past a few they are only counted.
   if (!json && unread.length > MAX_UNREAD_LISTED) {
