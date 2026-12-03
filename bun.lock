@@ -289,7 +289,7 @@
     },
     "packages/svc": {
       "name": "@kaynooo/cli-svc",
-      "version": "0.2.1",
+      "version": "0.3.0",
       "bin": {
         "svc": "./dist/cli.js",
       },
