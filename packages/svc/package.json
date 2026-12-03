@@ -1,0 +1,45 @@
+{
+  "name": "@kaynooo/cli-svc",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "svc: Linux systemd (--user / --system) and journald companion — service listing, health summary, redacted logs, timers, and lifecycle control.",
+  "author": "Kaynooo <contact@kaynooo.fr>",
+  "license": "MIT",
+  "homepage": "https://github.com/Kayno0o/cli/tree/main/packages/svc#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kayno0o/cli.git",
+    "directory": "packages/svc"
+  },
+  "bugs": "https://github.com/Kayno0o/cli/issues",
+  "keywords": [
+    "systemd",
+    "journald",
+    "systemctl",
+    "journalctl",
+    "service",
+    "linux",
+    "cli",
+    "bun"
+  ],
+  "os": [
+    "linux"
+  ],
+  "bin": {
+    "svc": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "engines": {
+    "bun": ">=1.4.3"
+  },
+  "scripts": {
+    "build": "$npm_execpath ../../scripts/build.ts src/cli.ts",
+    "svc": "$npm_execpath src/cli.ts"
+  },
+  "devDependencies": {
+    "@kaynooo/cli-kit": "workspace:*"
+  }
+}

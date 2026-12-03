@@ -1,0 +1,392 @@
+import type { ExecResult, SystemdExecutor } from '../src/systemd'
+import { Exit } from '@kaynooo/cli-kit'
+import { capture } from '@kaynooo/cli-kit/test'
+import { describe, expect, test } from 'bun:test'
+import { controlCmd } from '../src/control'
+import { healthCmd } from '../src/health'
+import { logsCmd } from '../src/logs'
+import { lsCmd } from '../src/ls'
+import { statusCmd } from '../src/status'
+import { timersCmd } from '../src/timers'
+
+interface MockCall {
+  argv: string[]
+}
+
+function createMockExecutor(handler: (argv: string[]) => ExecResult): { executor: SystemdExecutor, calls: MockCall[] } {
+  const calls: MockCall[] = []
+  const executor: SystemdExecutor = {
+    async run(argv) {
+      calls.push({ argv })
+
+      return handler(argv)
+    },
+    async stream(argv, onStdout, onStderr) {
+      calls.push({ argv })
+      const res = handler(argv)
+
+      if (res.stdout !== '')
+        onStdout(res.stdout)
+
+      if (res.stderr !== '')
+        onStderr(res.stderr)
+
+      return res.exitCode
+    },
+  }
+
+  return { executor, calls }
+}
+
+const SAMPLE_UNITS_JSON = JSON.stringify([
+  { unit: 'api.service', load: 'loaded', active: 'active', sub: 'running', description: 'API backend' },
+  { unit: 'worker.service', load: 'loaded', active: 'failed', sub: 'failed', description: 'Background worker' },
+])
+
+const SAMPLE_SHOW_API = [
+  'Id=api.service',
+  'Description=API backend',
+  'LoadState=loaded',
+  'ActiveState=active',
+  'SubState=running',
+  'UnitFileState=enabled',
+  'MainPID=1234',
+  'MemoryCurrent=41943040',
+  'CPUUsageNSec=2500000000',
+  'ActiveEnterTimestamp=Thu 2026-12-03 00:00:00 UTC',
+  'FragmentPath=/home/test/.config/systemd/user/api.service',
+  'ExecStart={ path=/usr/bin/bun ; argv[]=/usr/bin/bun run api.ts --token ghp_1234567890abcdef1234567890 }',
+  'NRestarts=0',
+  'Result=success',
+  'ExecMainStatus=0',
+  'TasksCurrent=8',
+  'TriggeredBy=',
+].join('\n')
+
+const SAMPLE_SHOW_WORKER = [
+  'Id=worker.service',
+  'Description=Background worker',
+  'LoadState=loaded',
+  'ActiveState=failed',
+  'SubState=failed',
+  'UnitFileState=enabled',
+  'MainPID=0',
+  'MemoryCurrent=[not set]',
+  'CPUUsageNSec=900000000',
+  'ActiveEnterTimestamp=',
+  'FragmentPath=/home/test/.config/systemd/user/worker.service',
+  'ExecStart={ path=/usr/bin/bun ; argv[]=/usr/bin/bun run worker.ts }',
+  'NRestarts=3',
+  'Result=exit-code',
+  'ExecMainStatus=1',
+  'TasksCurrent=[not set]',
+  'TriggeredBy=',
+].join('\n')
+
+const SAMPLE_JOURNAL_ERRORS = [
+  JSON.stringify({
+    __REALTIME_TIMESTAMP: '1764720100000000',
+    _SYSTEMD_USER_UNIT: 'worker.service',
+    PRIORITY: '3',
+    _PID: '9001',
+    SYSLOG_IDENTIFIER: 'worker',
+    MESSAGE: '2026-12-03T00:01:00Z redis auth failed: redis://:topsecret99@cache:6379/0',
+  }),
+  JSON.stringify({
+    __REALTIME_TIMESTAMP: '1764720200000000',
+    _SYSTEMD_USER_UNIT: 'worker.service',
+    PRIORITY: '3',
+    _PID: '9002',
+    SYSLOG_IDENTIFIER: 'worker',
+    MESSAGE: '2026-12-03T00:02:00Z redis auth failed: redis://:topsecret99@cache:6379/0',
+  }),
+].join('\n')
+
+async function expectExit(run: () => Promise<unknown>, expectedCode: number, expectedMessage: string): Promise<void> {
+  try {
+    await run()
+    expect.unreachable(`expected exit ${expectedCode}`)
+  }
+  catch (error) {
+    expect(error).toBeInstanceOf(Exit)
+    expect((error as Exit).code).toBe(expectedCode)
+    expect((error as Exit).message).toContain(expectedMessage)
+  }
+}
+
+describe('lsCmd', () => {
+  test('lists services, filters by pattern, and passes --system / --failed / --all', async () => {
+    const { executor, calls } = createMockExecutor(() => ({ stdout: SAMPLE_UNITS_JSON, stderr: '', exitCode: 0 }))
+
+    const listed = await capture(async () => lsCmd(['--json'], executor))
+
+    expect(listed.result).toBe(0)
+    expect(JSON.parse(listed.out)).toHaveLength(2)
+    expect(calls[0]?.argv).toContain('--user')
+
+    const filtered = await capture(async () => lsCmd(['worker', '--system', '--all', '--failed'], executor))
+
+    expect(filtered.result).toBe(0)
+    expect(filtered.out).toContain('worker.service')
+    expect(filtered.out).not.toContain('api.service')
+    expect(calls[1]?.argv).toEqual(['systemctl', '--system', '--no-pager', 'list-units', '--type=service', '--all', '--state=failed', '--output=json'])
+
+    const missing = await capture(async () => lsCmd(['does-not-exist'], executor))
+
+    expect(missing.result).toBe(1)
+    expect(missing.err).toContain('no unit matched does-not-exist')
+  })
+
+  test('falls back to plain tabular format when --output=json is unsupported', async () => {
+    const { executor, calls } = createMockExecutor((argv) => {
+      if (argv.includes('--output=json'))
+        return { stdout: '', stderr: 'systemctl: unrecognized option --output=json', exitCode: 1 }
+
+      return { stdout: 'api.service loaded active running API backend\n', stderr: '', exitCode: 0 }
+    })
+
+    const res = await capture(async () => lsCmd(['--json'], executor))
+
+    expect(res.result).toBe(0)
+    expect(JSON.parse(res.out)).toEqual([{ unit: 'api.service', load: 'loaded', active: 'active', sub: 'running', description: 'API backend' }])
+    expect(calls).toHaveLength(2)
+  })
+})
+
+describe('healthCmd', () => {
+  test('exits 1 when a unit is failed and reports deduplicated redacted errors', async () => {
+    const { executor } = createMockExecutor((argv) => {
+      if (argv.includes('list-units'))
+        return { stdout: SAMPLE_UNITS_JSON, stderr: '', exitCode: 0 }
+
+      if (argv.includes('show'))
+        return { stdout: `${SAMPLE_SHOW_API}\n\n${SAMPLE_SHOW_WORKER}`, stderr: '', exitCode: 0 }
+
+      if (argv[0] === 'journalctl')
+        return { stdout: SAMPLE_JOURNAL_ERRORS, stderr: '', exitCode: 0 }
+
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+    const res = await capture(async () => healthCmd(['--json'], executor, Date.parse('2026-12-03T01:00:00Z')))
+
+    expect(res.result).toBe(1)
+    const report = JSON.parse(res.out) as {
+      healthy: boolean
+      summary: { total: number, active: number, failed: number, degraded: number, restarted: number }
+      units: { unit: string, failed: boolean, restarts: number, errors: { line: string, count: number }[] }[]
+    }
+
+    expect(report.healthy).toBe(false)
+    expect(report.summary).toEqual({ total: 2, active: 1, failed: 1, degraded: 0, restarted: 1 })
+    expect(report.units[0]?.unit).toBe('worker.service')
+    expect(report.units[0]?.errors).toHaveLength(1)
+    expect(report.units[0]?.errors[0]?.count).toBe(2)
+    expect(report.units[0]?.errors[0]?.line).toContain('redis://:***@cache:6379/0')
+    expect(report.units[0]?.errors[0]?.line).not.toContain('topsecret99')
+  })
+
+  test('exits 0 when all units are healthy', async () => {
+    const { executor } = createMockExecutor((argv) => {
+      if (argv.includes('list-units'))
+        return { stdout: JSON.stringify([{ unit: 'api.service', load: 'loaded', active: 'active', sub: 'running', description: 'API' }]), stderr: '', exitCode: 0 }
+
+      if (argv.includes('show'))
+        return { stdout: SAMPLE_SHOW_API, stderr: '', exitCode: 0 }
+
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+    const res = await capture(async () => healthCmd([], executor))
+
+    expect(res.result).toBe(0)
+    expect(res.out).toContain('api.service')
+  })
+
+  test('exits 1 when a unit is degraded (auto-restart)', async () => {
+    const degradedShow = SAMPLE_SHOW_API.replace('ActiveState=active', 'ActiveState=activating').replace('SubState=running', 'SubState=auto-restart')
+    const { executor } = createMockExecutor((argv) => {
+      if (argv.includes('list-units'))
+        return { stdout: JSON.stringify([{ unit: 'api.service', load: 'loaded', active: 'activating', sub: 'auto-restart', description: 'API' }]), stderr: '', exitCode: 0 }
+
+      if (argv.includes('show'))
+        return { stdout: degradedShow, stderr: '', exitCode: 0 }
+
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+    const res = await capture(async () => healthCmd(['--json'], executor))
+
+    expect(res.result).toBe(1)
+    const report = JSON.parse(res.out) as { healthy: boolean, summary: { degraded: number } }
+
+    expect(report.healthy).toBe(false)
+    expect(report.summary.degraded).toBe(1)
+  })
+})
+
+describe('statusCmd', () => {
+  test('inspects a unit, redacts ExecStart and journal errors, and returns JSON', async () => {
+    const { executor } = createMockExecutor((argv) => {
+      if (argv.includes('show'))
+        return { stdout: SAMPLE_SHOW_API, stderr: '', exitCode: 0 }
+
+      if (argv[0] === 'journalctl')
+        return { stdout: SAMPLE_JOURNAL_ERRORS, stderr: '', exitCode: 0 }
+
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+    const textRes = await capture(async () => statusCmd(['api'], executor, Date.parse('2026-12-03T01:00:00Z')))
+
+    expect(textRes.result).toBe(0)
+    expect(textRes.out).toContain('api.service')
+    expect(textRes.out).toContain('1234')
+    expect(textRes.out).toContain('40M')
+    expect(textRes.out).not.toContain('ghp_1234567890abcdef1234567890')
+    expect(textRes.out).not.toContain('topsecret99')
+
+    const jsonRes = await capture(async () => statusCmd(['api', '--json'], executor, Date.parse('2026-12-03T01:00:00Z')))
+
+    expect(jsonRes.result).toBe(0)
+    const parsed = JSON.parse(jsonRes.out) as { unit: string, mainPid: number, uptimeSeconds: number, execStart: string }
+
+    expect(parsed.unit).toBe('api.service')
+    expect(parsed.mainPid).toBe(1234)
+    expect(parsed.uptimeSeconds).toBe(3600)
+    expect(parsed.execStart).toContain('--token ***')
+  })
+
+  test('fails with exit 1 when unit is not-found', async () => {
+    const { executor } = createMockExecutor((argv) => {
+      if (argv.includes('show'))
+        return { stdout: 'Id=ghost.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nFragmentPath=\n', stderr: '', exitCode: 0 }
+
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+    await expectExit(async () => statusCmd(['ghost'], executor), 1, 'unit not found: ghost')
+  })
+})
+
+describe('logsCmd', () => {
+  test('redacts secrets by default, supports --raw, --grep, --since, --errors, and -f', async () => {
+    const logLines = [
+      '2026-12-03T00:00:01+0000 host api[1234]: connected to postgres://u:mysecret@db/app',
+      '2026-12-03T00:00:02+0000 host api[1234]: timeout waiting for upstream',
+      '2026-12-03T00:00:03+0000 host api[1234]: ok',
+    ].join('\n')
+
+    const { executor, calls } = createMockExecutor(() => ({ stdout: `${logLines}\n`, stderr: '', exitCode: 0 }))
+
+    const redacted = await capture(async () => logsCmd(['api', '-n', '20', '--since', '1h', '--errors'], executor))
+
+    expect(redacted.result).toBe(0)
+    expect(redacted.out).toContain('postgres://u:***@db/app')
+    expect(redacted.out).not.toContain('mysecret')
+    expect(calls[0]?.argv).toEqual(['journalctl', '--user', '--no-pager', '-u', 'api', '-n', '20', '-o', 'short-iso', '--since=-1h', '-p', 'err..emerg'])
+
+    const raw = await capture(async () => logsCmd(['api', '--raw', '--grep', 'postgres'], executor))
+
+    expect(raw.result).toBe(0)
+    expect(raw.out).toContain('mysecret')
+    expect(raw.out).not.toContain('timeout')
+
+    const follow = await capture(async () => logsCmd(['api', '-f'], executor))
+
+    expect(follow.result).toBe(0)
+    expect(calls[2]?.argv).toContain('-f')
+  })
+
+  test('returns redacted structured entries with --json', async () => {
+    const { executor } = createMockExecutor(() => ({ stdout: SAMPLE_JOURNAL_ERRORS, stderr: '', exitCode: 0 }))
+    const res = await capture(async () => logsCmd(['worker', '--json', '--grep', 'redis'], executor))
+
+    expect(res.result).toBe(0)
+    const entries = JSON.parse(res.out) as { unit: string, message: string }[]
+
+    expect(entries).toHaveLength(2)
+    expect(entries[0]?.message).toContain('redis://:***@cache:6379/0')
+    expect(entries[0]?.message).not.toContain('topsecret99')
+  })
+})
+
+describe('timersCmd', () => {
+  test('renders timers table and JSON output', async () => {
+    const nowMs = Date.parse('2026-12-03T00:00:00Z')
+    const timersJson = JSON.stringify([
+      {
+        next: (nowMs + 900_000) * 1000,
+        left: 900_000_000,
+        last: (nowMs - 1800_000) * 1000,
+        passed: 1800_000_000,
+        unit: 'sync.timer',
+        activates: 'sync.service',
+      },
+    ])
+    const { executor, calls } = createMockExecutor(() => ({ stdout: timersJson, stderr: '', exitCode: 0 }))
+
+    const textRes = await capture(async () => timersCmd([], executor, nowMs))
+
+    expect(textRes.result).toBe(0)
+    expect(textRes.out).toContain('sync.timer')
+    expect(textRes.out).toContain('sync.service')
+    expect(textRes.out).toContain('15m left')
+    expect(calls[0]?.argv).toContain('--all')
+
+    const jsonRes = await capture(async () => timersCmd(['--no-all', '--system', '--json'], executor, nowMs))
+
+    expect(jsonRes.result).toBe(0)
+    expect(calls[1]?.argv).toEqual(['systemctl', '--system', '--no-pager', 'list-timers', '--output=json'])
+    expect((JSON.parse(jsonRes.out) as { unit: string }[])[0]?.unit).toBe('sync.timer')
+  })
+})
+
+describe('controlCmd', () => {
+  test('supports --dry-run without invoking systemctl', async () => {
+    const { executor, calls } = createMockExecutor(() => ({ stdout: '', stderr: '', exitCode: 0 }))
+
+    const textRes = await capture(async () => controlCmd('restart', ['api', 'worker', '--dry-run'], executor))
+
+    expect(textRes.result).toBe(0)
+    expect(textRes.out).toContain('restart api, worker')
+    expect(textRes.out).toContain('systemctl --user --no-pager restart api worker')
+    expect(calls).toHaveLength(0)
+
+    const jsonRes = await capture(async () => controlCmd('stop', ['nginx', '--system', '--dry-run', '--json'], executor))
+
+    expect(jsonRes.result).toBe(0)
+    const parsed = JSON.parse(jsonRes.out) as { action: string, scope: string, dryRun: boolean, command: string[] }
+
+    expect(parsed.action).toBe('stop')
+    expect(parsed.scope).toBe('system')
+    expect(parsed.dryRun).toBe(true)
+    expect(parsed.command).toEqual(['systemctl', '--system', '--no-pager', 'stop', 'nginx'])
+    expect(calls).toHaveLength(0)
+  })
+
+  test('runs lifecycle verb and prints post-action state', async () => {
+    const { executor, calls } = createMockExecutor((argv) => {
+      if (argv.includes('restart'))
+        return { stdout: '', stderr: '', exitCode: 0 }
+
+      if (argv.includes('show'))
+        return { stdout: SAMPLE_SHOW_API, stderr: '', exitCode: 0 }
+
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+    const res = await capture(async () => controlCmd('restart', ['api'], executor))
+
+    expect(res.result).toBe(0)
+    expect(res.out).toContain('restarted api.service')
+    expect(res.out).toContain('active (running), pid 1234')
+    expect(calls[0]?.argv).toEqual(['systemctl', '--user', '--no-pager', 'restart', 'api'])
+  })
+
+  test('fails with exit 1 when systemctl returns non-zero', async () => {
+    const { executor } = createMockExecutor(() => ({ stdout: '', stderr: 'Failed to restart api.service: Access denied', exitCode: 4 }))
+
+    await expectExit(async () => controlCmd('restart', ['api'], executor), 1, 'Failed to restart api.service: Access denied')
+  })
+})
