@@ -2,11 +2,14 @@ import type { ExitRow } from '@kaynooo/cli-kit'
 import type { RunBenchmarkResult, RunReport } from '../schema'
 import { badUsage, duration, holdSignals, jsonOption, parse, printJson, wholeNumber } from '@kaynooo/cli-kit'
 import { progressLine } from '@kaynooo/cli-kit/progress'
-import { closeLauncher } from '../launcher'
+import { closeLauncher, launcherKind } from '../launcher'
 import { renderRunReport } from '../render'
 import { benchmarkCommand, buildCommandSpec, calibrateShell } from '../runner'
 import { welchTTest } from '../stats'
 import { saveJsonReport } from './shared'
+
+// Without python3 the helper's own memory, the floor under every reading, drifted from 42 to 46 MiB over a run (+10%): readings within this margin of the calibrated maximum say nothing.
+const BUN_FLOOR_MARGIN = 1.25
 
 const RUN_USAGE = 'bench run [options] -- <cmd...>\nbench run [options] --cmd <cmd> [--cmd <cmd>...]: time one command or compare several commands side-by-side'
 
@@ -110,7 +113,7 @@ export async function runCmd(args: string[]): Promise<number> {
         stats,
         shell: { mode: shell ? 'shell' : 'none', overheadMs },
         memory,
-        memoryFloorBytes: calibration.floorBytes,
+        ...launcherKind() === 'bun' ? { memoryFloorBytes: Math.round(calibration.floorBytes * BUN_FLOOR_MARGIN) } : {},
       })
     }
   }

@@ -53,6 +53,13 @@ try {
   const kept = new Set<string>()
 
   for (const file of readdirSync(stage, { recursive: true, encoding: 'utf8' })) {
+    // A script a bin starts as a helper ships next to the bundle.
+    if (file.endsWith('.py')) {
+      kept.add(file)
+
+      continue
+    }
+
     if (!file.endsWith('.js'))
       continue
 
@@ -78,7 +85,7 @@ try {
 
   // Remove stale outputs left from older builds without ever leaving an active bin missing mid-build.
   for (const file of readdirSync(outdir, { recursive: true, encoding: 'utf8' })) {
-    if (file.endsWith('.js') && !kept.has(file) && !basename(file).startsWith('.'))
+    if ((file.endsWith('.js') || file.endsWith('.py')) && !kept.has(file) && !basename(file).startsWith('.'))
       rmSync(join(outdir, file), { force: true })
   }
 }

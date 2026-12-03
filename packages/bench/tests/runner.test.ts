@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { closeLauncher } from '../src/launcher'
+import { closeLauncher, launcherKind } from '../src/launcher'
 import { benchmarkCommand, buildCommandSpec, calibrateShell, executeRun, splitWords } from '../src/runner'
 
 afterAll(closeLauncher)
@@ -39,6 +39,14 @@ describe('shell overhead', () => {
 
     expect(run.durationMs).toBe(0)
     expect(run.maxRssBytes).toBeGreaterThan(0)
+  })
+
+  test.skipIf(Bun.which('python3') === null)('reads the peak memory of the command itself, not of the process that started it', async () => {
+    const run = await executeRun(buildCommandSpec('sleep 0.01', false))
+
+    expect(launcherKind()).toBe('python')
+    expect(run.maxRssBytes).toBeGreaterThan(0)
+    expect(run.maxRssBytes).toBeLessThan(16 * 1024 * 1024)
   })
 
   test('measures the shell spawn time as a finite non-negative duration, and the memory floor a spawn starts from', async () => {

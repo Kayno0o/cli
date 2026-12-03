@@ -1,4 +1,6 @@
 import type { HeldSignals } from '@kaynooo/cli-kit'
+import { resolve } from 'node:path'
+import script from './launcher.py' with { type: 'file' }
 
 export interface LaunchResult {
   started: boolean
@@ -9,7 +11,7 @@ export interface LaunchResult {
   maxRssBytes: number
 }
 
-// A child's peak memory counts its parent's resident memory from before the exec, so a command started by bench would never read below bench's own footprint. The commands are started by this small process instead, which times them too.
+// Fallback when python3 is missing. A child's peak memory counts its parent's resident memory from before the exec, so a command started by bench would never read below bench's own footprint. The commands are started by this small process instead, which times them too.
 const SOURCE = `
 let child
 const finish = (signal) => {
@@ -62,11 +64,26 @@ for await (const line of console) {
 }
 `
 
+export type LauncherKind = 'python' | 'bun'
+
+// python3 starts each command with a fresh child's own usage, so its memory reads true; Bun's spawn leaves the reading floored at the helper's own footprint.
+function spawnHelper(kind: LauncherKind) {
+  // A bundled asset is named relative to the bundle, not to where bench is run from.
+  const command = kind === 'python' ? ['python3', resolve(import.meta.dir, script)] : [process.execPath, '--no-env-file', '--config=/dev/null', '--smol', '-e', SOURCE]
+
+  return Bun.spawn(command, { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
+}
+
 class Launcher {
-  private readonly proc = Bun.spawn([process.execPath, '--no-env-file', '--config=/dev/null', '--smol', '-e', SOURCE], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
-  private readonly reader = this.proc.stdout.getReader()
+  private readonly proc: ReturnType<typeof spawnHelper>
+  private readonly reader: { read: () => Promise<{ done: boolean, value?: Uint8Array | undefined }> }
   private readonly decoder = new TextDecoder()
   private buffered = ''
+
+  constructor(readonly kind: LauncherKind) {
+    this.proc = spawnHelper(kind)
+    this.reader = this.proc.stdout.getReader()
+  }
 
   async run(argv: readonly string[], cwd: string | undefined, cap: number, signals?: HeldSignals): Promise<LaunchResult | undefined> {
     signals?.forward(this.proc)
@@ -111,7 +128,7 @@ let current: Launcher | undefined
 
 // Starts `argv` in the helper process, started on first use; undefined when the helper went away mid-run, as it does when a signal ends it.
 export async function launch(argv: readonly string[], cwd: string | undefined, cap: number, signals?: HeldSignals): Promise<LaunchResult | undefined> {
-  current ??= new Launcher()
+  current ??= new Launcher(Bun.which('python3') === null ? 'bun' : 'python')
 
   const result = await current.run(argv, cwd, cap, signals)
 
@@ -119,6 +136,11 @@ export async function launch(argv: readonly string[], cwd: string | undefined, c
     current = undefined
 
   return result
+}
+
+// Which helper starts the commands, python when python3 is on the PATH.
+export function launcherKind(): LauncherKind {
+  return current?.kind ?? (Bun.which('python3') === null ? 'bun' : 'python')
 }
 
 export function closeLauncher(): void {

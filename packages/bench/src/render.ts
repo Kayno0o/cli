@@ -44,7 +44,6 @@ export interface RunRenderOptions {
   histogram?: boolean
 }
 
-const FLOOR_MARGIN = 1.05
 const AGENT_HEADER = ['command', 'metric', 'runs', 'mean', 'stddev', 'min', 'max', 'median', 'p95']
 
 // `time` and `memory` rows read like hyperfine's: `mean ± σ  min … max`, all figures of a row in one unit; an agent gets the bare figures apart by tabs.
@@ -63,8 +62,7 @@ function metricRows(item: RunReport['benchmarks'][number], agent: boolean): stri
   if (memory === undefined || memory.runs === 0)
     return rows
 
-  // bench's own memory keeps growing a little after the floor was taken, hence the margin.
-  if (floor !== undefined && memory.max <= floor * FLOOR_MARGIN) {
+  if (floor !== undefined && memory.max <= floor) {
     const bound = `≤ ${formatIn(floor, bytesUnit(floor))}`
 
     rows.push(agent ? [item.name, 'memory', String(memory.runs), bound, '-', '-', '-', '-', '-'] : ['memory', bound, '', '', '', '', '', '', ''])

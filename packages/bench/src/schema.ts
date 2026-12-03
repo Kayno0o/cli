@@ -11,7 +11,7 @@ export interface RunBenchmarkResult {
   shell?: { mode: 'shell' | 'none', overheadMs: number }
   // Peak resident memory of each run, in bytes.
   memory?: SummaryStats
-  // The peak memory a trivial child already reads as, because a child counts its parent's resident memory from before the exec; a `memory` at or under it only says "no more than this".
+  // Only without python3: the peak memory a trivial child already reads as, because Bun's spawn lets a child count its parent's resident memory from before the exec; a `memory` at or under it only says "no more than this".
   memoryFloorBytes?: number
 }
 

@@ -86,7 +86,7 @@ describe('bench run output', () => {
     expect(lines[1]).toContain('mean')
     expect(lines[1]).toContain('σ')
     expect(lines[2]).toMatch(/^time\s+\d+\.\d ms\s+±\s+\d+\.\d ms\s+\d+\.\d ms\s+…\s+\d+\.\d ms/)
-    expect(lines[3]).toMatch(/^memory\s+≤ \d+\.\d MiB$/)
+    expect(lines[3]).toMatch(Bun.which('python3') === null ? /^memory\s+≤ \d+\.\d MiB$/ : /^memory\s+\d+\.\d MiB\s+±\s+\d+\.\d MiB\s+\d+\.\d MiB\s+…\s+\d+\.\d MiB/)
     expect(res.out).not.toContain('Samples')
     expect(res.out).not.toContain('Distribution')
   })
