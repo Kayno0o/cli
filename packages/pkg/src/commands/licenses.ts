@@ -9,7 +9,7 @@ import { nearestFolder } from '../root'
 
 const usage = `pkg licenses [dir]
 
-Audits licences of installed dependencies (reading node_modules, package-lock.json, composer.lock, Cargo.lock or uv.lock), checks them against the configured allowlist (from .pkgrc.json / config and --allow), summarizes counts and flags disallowed, missing and copyleft licences.`
+Audits licences of installed dependencies (reading node_modules, package-lock.json, composer.lock, Cargo.lock or uv.lock), checks them against the configured allowlist (from .pkgrc.json / config and --allow), summarizes counts and flags disallowed, missing and copyleft licences. Cargo licences are read from vendor/ or the cargo registry ($CARGO_HOME, else ~/.cargo) and PyPI ones from .venv; a package whose sources are not on this machine shows as "not installed" and does not fail --fail-on-disallowed.`
 
 const EXITS: ExitRow[] = [
   [0, 'it listed the licences (and none failed --fail-on-disallowed)'],
@@ -83,7 +83,11 @@ export function renderLicenses(report: LicenseReport, stream: { isTTY?: boolean 
   const disallowedCount = report.packages.filter(pkg => pkg.disallowed).length
   const missingCount = report.packages.filter(pkg => pkg.missing).length
   const copyleftCount = report.packages.filter(pkg => pkg.copyleft).length
+  const notInstalledCount = report.packages.filter(pkg => pkg.notInstalled).length
   const parts = [`${report.total} packages`, `${report.summary.length} licence${report.summary.length === 1 ? '' : 's'}`]
+
+  if (notInstalledCount > 0)
+    parts.push(`${notInstalledCount} not installed`)
 
   if (disallowedCount > 0)
     parts.push(problem(`${disallowedCount} disallowed`))

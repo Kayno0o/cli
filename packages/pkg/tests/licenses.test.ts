@@ -3,13 +3,13 @@ import { join } from 'node:path'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 import { licenses } from '../src/commands/licenses'
-import { auditLicenses, isCopyleft, normalizeLicense, scanInstalledLicenses } from '../src/licenses'
+import { auditLicenses, isCopyleft, isLicenseAllowed, normalizeLicense, scanInstalledLicenses } from '../src/licenses'
 
 const CLI = new URL('../src/cli.ts', import.meta.url).pathname
 const temp = tempDirs()
 
-function runPkg(...args: string[]) {
-  const result = Bun.spawnSync([process.execPath, CLI, ...args], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1' } })
+function runPkg(args: string[], env: Record<string, string> = {}) {
+  const result = Bun.spawnSync([process.execPath, CLI, ...args], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, NO_COLOR: '1', ...env } })
 
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() }
 }
@@ -32,6 +32,58 @@ describe('licenses helpers', () => {
     expect(isCopyleft('(MIT OR GPL-3.0-only)')).toBe(false)
     expect(isCopyleft('MIT AND GPL-3.0-only')).toBe(true)
     expect(isCopyleft('GPL-2.0-only OR GPL-3.0-only')).toBe(true)
+  })
+
+  test('isLicenseAllowed keeps SPDX parentheses: every AND term must be allowed, one OR branch is enough', () => {
+    expect(isLicenseAllowed('(MIT OR Apache-2.0) AND Unicode-3.0', ['MIT'])).toBe(false)
+    expect(isLicenseAllowed('(MIT OR Apache-2.0) AND Unicode-3.0', ['MIT', 'Unicode-3.0'])).toBe(true)
+    expect(isLicenseAllowed('(MIT OR Apache-2.0) AND Unicode-3.0', ['Apache-2.0', 'Unicode-3.0'])).toBe(true)
+    expect(isLicenseAllowed('MIT AND (Apache-2.0 OR ISC)', ['MIT', 'ISC'])).toBe(true)
+    expect(isLicenseAllowed('MIT AND (Apache-2.0 OR ISC)', ['MIT'])).toBe(false)
+    expect(isLicenseAllowed('mit or apache-2.0', ['MIT'])).toBe(true)
+  })
+
+  test('AND binds tighter than OR', () => {
+    expect(isLicenseAllowed('MIT OR Apache-2.0 AND GPL-3.0-only', ['MIT'])).toBe(true)
+    expect(isLicenseAllowed('MIT OR Apache-2.0 AND GPL-3.0-only', ['Apache-2.0'])).toBe(false)
+    expect(isLicenseAllowed('MIT OR Apache-2.0 AND GPL-3.0-only', ['Apache-2.0', 'GPL-3.0-only'])).toBe(true)
+    expect(isCopyleft('GPL-3.0-only AND MIT OR Apache-2.0')).toBe(false)
+    expect(isCopyleft('Apache-2.0 OR MIT AND GPL-3.0-only')).toBe(false)
+    expect(isCopyleft('GPL-3.0-only OR MIT AND GPL-2.0-only')).toBe(true)
+  })
+
+  test('isCopyleft sees a copyleft term behind parentheses', () => {
+    expect(isCopyleft('(MIT OR Apache-2.0) AND GPL-3.0-only')).toBe(true)
+    expect(isCopyleft('MIT AND (GPL-3.0-only OR GPL-2.0-only)')).toBe(true)
+    expect(isCopyleft('MIT AND (MIT OR GPL-3.0-only)')).toBe(false)
+    expect(isCopyleft('((MIT))')).toBe(false)
+  })
+
+  test('WITH exceptions and + suffixes are part of their licence', () => {
+    expect(isCopyleft('GPL-2.0-only WITH Classpath-exception-2.0')).toBe(true)
+    expect(isCopyleft('GPL-2.0+')).toBe(true)
+    expect(isLicenseAllowed('Apache-2.0 WITH LLVM-exception', ['Apache-2.0'])).toBe(true)
+    expect(isLicenseAllowed('Apache-2.0 WITH LLVM-exception OR MIT', ['MIT'])).toBe(true)
+    expect(isLicenseAllowed('GPL-2.0-or-later WITH Bison-exception-2.2 AND MIT', ['MIT'])).toBe(false)
+  })
+
+  test('an unbalanced expression is judged as one raw term, not guessed at', () => {
+    expect(isLicenseAllowed('(MIT OR Apache-2.0', ['MIT'])).toBe(false)
+    expect(isLicenseAllowed('(MIT OR Apache-2.0', ['(MIT OR Apache-2.0'])).toBe(true)
+    expect(isCopyleft('(MIT AND GPL-3.0-only')).toBe(false)
+  })
+
+  test('free-text licence names are recognised', () => {
+    expect(isCopyleft('GPLv3')).toBe(true)
+    expect(isCopyleft('GNU General Public License v3 (GPLv3)')).toBe(true)
+    expect(isCopyleft('GNU Lesser General Public License v2 or later (LGPLv2+)')).toBe(true)
+    expect(isCopyleft('MIT License')).toBe(false)
+    expect(isLicenseAllowed('MIT License', ['MIT'])).toBe(true)
+    expect(isLicenseAllowed('GPLv3', ['MIT'])).toBe(false)
+    expect(isLicenseAllowed('GPLv3', ['GPL-3.0-only'])).toBe(true)
+    expect(isLicenseAllowed('Apache Software License', ['Apache-2.0'])).toBe(true)
+    expect(isLicenseAllowed('GNU Lesser General Public License v2 or later (LGPLv2+)', ['LGPL-2.0-or-later'])).toBe(true)
+    expect(isLicenseAllowed('GNU Lesser General Public License v2 (LGPLv2)', ['LGPL-2.0-or-later'])).toBe(false)
   })
 
   test('normalizeLicense handles strings, objects and arrays', () => {
@@ -116,9 +168,84 @@ describe('scanInstalledLicenses', () => {
     writeFileSync(join(pyDir, 'uv.lock'), `[[package]]\nname = "httpx"\nversion = "0.27.0"\nsource = { registry = "https://pypi.org/simple" }\n`)
     expect(scanInstalledLicenses(pyDir)).toEqual([{ name: 'httpx', version: '0.27.0', license: 'BSD-3-Clause', ecosystem: 'PyPI' }])
   })
+
+  test('PyPI: prefers License :: classifiers, reads the first line of a multi-line License field, maps free text', () => {
+    const dir = temp('lic-uv-text-')
+    const site = join(dir, '.venv', 'lib', 'python3.12', 'site-packages')
+    const lock = (names: string[]) => names.map(name => `[[package]]\nname = "${name}"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n`).join('\n')
+    const meta = (name: string, headers: string) => {
+      mkdirSync(join(site, `${name}-1.0.dist-info`), { recursive: true })
+      writeFileSync(join(site, `${name}-1.0.dist-info`, 'METADATA'), `Name: ${name}\nVersion: 1.0\n${headers}\nA description mentioning License: GPL\n`)
+    }
+
+    meta('classified', 'License: See LICENSE file\nClassifier: License :: OSI Approved :: GNU General Public License v3 (GPLv3)\nClassifier: Programming Language :: Python')
+    meta('multiline', 'License: MIT License\n        \n        Copyright (c) someone\n        Permission is hereby granted\nClassifier: Intended Audience :: Developers')
+    meta('indented', 'License:\n        Apache License\n        Version 2.0, January 2004')
+    meta('plain', 'License: GPLv3')
+    meta('generic', 'License: BSD\nClassifier: License :: OSI Approved')
+    writeFileSync(join(dir, 'uv.lock'), lock(['classified', 'multiline', 'indented', 'plain', 'generic']))
+
+    expect(scanInstalledLicenses(dir).map(p => `${p.name}:${p.license}`)).toEqual([
+      'classified:GPL-3.0-only',
+      'generic:BSD',
+      'indented:Apache-2.0',
+      'multiline:MIT',
+      'plain:GPL-3.0-only',
+    ])
+  })
+
+  test('Cargo: reads the registry source under CARGO_HOME and labels what is absent as not installed', () => {
+    const dir = temp('lic-cargo-reg-')
+    const cargoHome = temp('lic-cargo-home-')
+    const index = join(cargoHome, 'registry', 'src', 'index.crates.io-1949cf8c6b5b557f')
+
+    mkdirSync(join(index, 'serde-1.0.0'), { recursive: true })
+    writeFileSync(join(index, 'serde-1.0.0', 'Cargo.toml'), '[package]\nname = "serde"\nversion = "1.0.0"\nlicense = "MIT OR Apache-2.0"\n')
+    writeFileSync(join(dir, 'Cargo.lock'), ['serde', 'ghost'].map(name => `[[package]]\nname = "${name}"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`).join('\n'))
+
+    const installed = scanInstalledLicenses(dir, { CARGO_HOME: cargoHome })
+
+    expect(installed).toEqual([
+      { name: 'ghost', version: '1.0.0', ecosystem: 'crates.io', notInstalled: true },
+      { name: 'serde', version: '1.0.0', license: 'MIT OR Apache-2.0', ecosystem: 'crates.io' },
+    ])
+
+    const report = auditLicenses(installed, ['MIT'])
+
+    expect(report.packages.find(p => p.name === 'ghost')).toMatchObject({ notInstalled: true, missing: false, disallowed: false, copyleft: false })
+    expect(report.summary.find(row => row.license === '(not installed)')).toMatchObject({ count: 1, missing: false, disallowed: false })
+    expect(report.flagged).toEqual([])
+  })
+
+  test('uv: packages absent from the venv are not installed, a venv package without a licence is missing', () => {
+    const dir = temp('lic-uv-absent-')
+    const site = join(dir, '.venv', 'lib', 'python3.12', 'site-packages', 'bare-1.0.dist-info')
+
+    mkdirSync(site, { recursive: true })
+    writeFileSync(join(site, 'METADATA'), 'Name: bare\nVersion: 1.0\nLicense: UNKNOWN\n')
+    writeFileSync(join(dir, 'uv.lock'), ['bare', 'absent'].map(name => `[[package]]\nname = "${name}"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n`).join('\n'))
+
+    expect(scanInstalledLicenses(dir)).toEqual([
+      { name: 'absent', version: '1.0', ecosystem: 'PyPI', notInstalled: true },
+      { name: 'bare', version: '1.0', ecosystem: 'PyPI' },
+    ])
+  })
 })
 
 describe('pkg licenses CLI', () => {
+  test('a Cargo project with nothing installed lists "not installed" and still exits 0 under --fail-on-disallowed', () => {
+    const dir = temp('lic-cli-cargo-')
+    const cargoHome = temp('lic-cli-cargo-home-')
+
+    writeFileSync(join(dir, 'Cargo.lock'), `[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`)
+
+    const res = runPkg(['licenses', dir, '--allow', 'MIT', '--fail-on-disallowed'], { CARGO_HOME: cargoHome })
+
+    expect(res.code).toBe(0)
+    expect(res.out).toContain('(not installed)')
+    expect(res.out).not.toContain('missing')
+  })
+
   test('honors .pkgrc.json allowlist, --allow, --fail-on-disallowed and --json', async () => {
     const dir = temp('lic-cli-')
 
@@ -157,19 +284,19 @@ describe('pkg licenses CLI', () => {
     const noNm = temp('lic-nonm-')
 
     writeFileSync(join(noNm, 'bun.lock'), '{}')
-    const res = runPkg('licenses', noNm)
+    const res = runPkg(['licenses', noNm])
 
     expect(res.code).toBe(2)
     expect(res.err).toContain('node_modules')
 
-    const help = runPkg('licenses', '--help')
+    const help = runPkg(['licenses', '--help'])
 
     expect(help.code).toBe(0)
     expect(help.out).toContain('Exit codes:')
     expect(help.out).toContain('--fail-on-disallowed')
     expect(help.out).toContain('--allow')
 
-    const unknown = runPkg('licenses', '--no-such-option')
+    const unknown = runPkg(['licenses', '--no-such-option'])
 
     expect(unknown.code).toBe(2)
   })

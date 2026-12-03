@@ -1,31 +1,35 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fail } from '@kaynooo/cli-kit'
+import { isCopyleft, isLicenseAllowed, spdxFromName } from './spdx'
 
-const OR_SPLIT = /\s+OR\s+/i
-const AND_SPLIT = /\s+AND\s+/i
-const WITH_EXCEPTION = /\s+WITH\s+\S+$/i
-const PARENS = /[()]/g
+export { isCopyleft, isLicenseAllowed }
+
 const LEADING_V = /^v/
-const COPYLEFT_TERM = /^(?:A?L?GPL|MPL|EPL|EUPL|CDDL|CPL|SSPL|OSL|CPAL|CC-BY-SA)(?:[-.\d]|$)/i
 const PYTHON_SEP = /[-_.]+/g
 const CARGO_LICENSE = /^license\s*=\s*"([^"]+)"/m
-const DIST_NAME = /^Name:[ \t]*(\S[^\r\n]*)$/m
-const DIST_VERSION = /^Version:[ \t]*(\S[^\r\n]*)$/m
-const DIST_LICENSE_EXPR = /^License-Expression:[ \t]*(\S[^\r\n]*)$/m
-const DIST_LICENSE = /^License:[ \t]*(\S[^\r\n]*)$/m
+const LINE_BREAK = /\r?\n/
+const FOLDED_LINE = /^[ \t]+/
+const CLASSIFIER_PREFIX = 'License :: '
+const MAX_LICENSE_FIELD = 100
+
+type Env = Record<string, string | undefined>
 
 export interface InstalledLicense {
   name: string
   version: string
   license?: string | undefined
   ecosystem: 'npm' | 'Packagist' | 'crates.io' | 'PyPI'
+  // The package's sources are not on this machine (no registry copy, vendor/ or .venv), so there is no licence to read.
+  notInstalled?: true
 }
 
-export interface AuditedLicense extends InstalledLicense {
+export interface AuditedLicense extends Omit<InstalledLicense, 'notInstalled'> {
   copyleft: boolean
   missing: boolean
   disallowed: boolean
+  notInstalled: boolean
 }
 
 export interface LicenseCount {
@@ -34,6 +38,7 @@ export interface LicenseCount {
   copyleft: boolean
   missing: boolean
   disallowed: boolean
+  notInstalled: boolean
 }
 
 export interface LicenseReport {
@@ -42,25 +47,6 @@ export interface LicenseReport {
   summary: LicenseCount[]
   flagged: AuditedLicense[]
   packages: AuditedLicense[]
-}
-
-// Whether an SPDX expression is covered by the allowlist: one alternative of an OR must be, and every term of an AND.
-export function isLicenseAllowed(expression: string, allowed: string[]): boolean {
-  const known = new Set(allowed.map(each => each.toLowerCase()))
-
-  return expression.replace(PARENS, ' ').trim().split(OR_SPLIT).some(alternative => alternative.split(AND_SPLIT).every(term => known.has(term.replace(WITH_EXCEPTION, '').trim().toLowerCase())))
-}
-
-// Whether every OR-alternative of an SPDX expression includes a copyleft licence (so a dual `MIT OR GPL-3.0-only` is not forced copyleft).
-export function isCopyleft(expression: string): boolean {
-  const cleaned = expression.replace(PARENS, ' ').trim()
-
-  if (cleaned === '')
-    return false
-
-  const alternatives = cleaned.split(OR_SPLIT).map(part => part.trim()).filter(part => part !== '')
-
-  return alternatives.length > 0 && alternatives.every(alternative => alternative.split(AND_SPLIT).some(term => COPYLEFT_TERM.test(term.replace(WITH_EXCEPTION, '').trim())))
 }
 
 export function normalizeLicense(raw: unknown): string | undefined {
@@ -246,21 +232,27 @@ function scanComposerLicenses(path: string): InstalledLicense[] {
   return found
 }
 
-function cargoVendorLicense(dir: string, name: string, version: string): string | undefined {
-  for (const candidate of [join(dir, 'vendor', `${name}-${version}`, 'Cargo.toml'), join(dir, 'vendor', name, 'Cargo.toml')]) {
-    if (!existsSync(candidate))
-      continue
+// The cargo registry's unpacked crates: one folder per registry index under $CARGO_HOME/registry/src.
+function cargoRegistryDirs(env: Env): string[] {
+  const home = env.CARGO_HOME === undefined || env.CARGO_HOME === '' ? join(homedir(), '.cargo') : env.CARGO_HOME
+  const src = join(home, 'registry', 'src')
 
-    const match = CARGO_LICENSE.exec(readFileSync(candidate, 'utf8'))
-
-    if (match?.[1] !== undefined)
-      return normalizeLicense(match[1])
+  try {
+    return readdirSync(src, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(src, entry.name))
   }
-
-  return undefined
+  catch {
+    return []
+  }
 }
 
-function scanCargoLicenses(dir: string, path: string): InstalledLicense[] {
+// The crate's manifest in vendor/ or the cargo registry, undefined when its sources are not on this machine.
+function cargoManifest(dir: string, registryDirs: string[], name: string, version: string): string | undefined {
+  const candidates = [join(dir, 'vendor', `${name}-${version}`, 'Cargo.toml'), join(dir, 'vendor', name, 'Cargo.toml'), ...registryDirs.map(registry => join(registry, `${name}-${version}`, 'Cargo.toml'))]
+
+  return candidates.find(candidate => existsSync(candidate))
+}
+
+function scanCargoLicenses(dir: string, path: string, env: Env): InstalledLicense[] {
   let lock: { package?: { name?: string, version?: string, source?: string }[] }
 
   try {
@@ -270,13 +262,22 @@ function scanCargoLicenses(dir: string, path: string): InstalledLicense[] {
     fail(`Cargo.lock cannot be parsed: ${error instanceof Error ? error.message : String(error)}`)
   }
 
+  const registryDirs = cargoRegistryDirs(env)
   const found: InstalledLicense[] = []
 
   for (const pkg of lock.package ?? []) {
     if (typeof pkg.name !== 'string' || typeof pkg.version !== 'string' || pkg.source === undefined)
       continue
 
-    const license = cargoVendorLicense(dir, pkg.name, pkg.version)
+    const manifest = cargoManifest(dir, registryDirs, pkg.name, pkg.version)
+
+    if (manifest === undefined) {
+      found.push({ name: pkg.name, version: pkg.version, ecosystem: 'crates.io', notInstalled: true })
+
+      continue
+    }
+
+    const license = normalizeLicense(CARGO_LICENSE.exec(readFileSync(manifest, 'utf8'))?.[1])
 
     found.push({ name: pkg.name, version: pkg.version, ...license === undefined ? {} : { license }, ecosystem: 'crates.io' })
   }
@@ -284,8 +285,54 @@ function scanCargoLicenses(dir: string, path: string): InstalledLicense[] {
   return found
 }
 
-function readVenvLicenses(dir: string): Map<string, string> {
-  const map = new Map<string, string>()
+// The headers of a METADATA file as [name, value] pairs: folded lines are joined with a newline, the body after the first blank line is ignored.
+function metadataHeaders(text: string): [string, string][] {
+  const headers: [string, string][] = []
+
+  for (const line of text.split(LINE_BREAK)) {
+    if (line === '')
+      break
+
+    if (FOLDED_LINE.test(line) && headers.length > 0) {
+      headers[headers.length - 1]![1] += `\n${line.replace(FOLDED_LINE, '')}`
+
+      continue
+    }
+
+    const colon = line.indexOf(':')
+
+    if (colon > 0)
+      headers.push([line.slice(0, colon), line.slice(colon + 1).trim()])
+  }
+
+  return headers
+}
+
+// The licence of a dist: the SPDX expression, else the `License ::` classifiers that name a known licence, else the first line of the free-text field.
+function distLicense(headers: [string, string][]): string | undefined {
+  const first = (name: string) => headers.find(([key]) => key === name)?.[1]
+  const expression = normalizeLicense(first('License-Expression'))
+
+  if (expression !== undefined)
+    return expression
+
+  const labels = headers.filter(([key, value]) => key === 'Classifier' && value.startsWith(CLASSIFIER_PREFIX)).map(([, value]) => value.slice(value.lastIndexOf(' :: ') + 4)).filter(label => label !== 'OSI Approved')
+  const mapped = labels.map(label => spdxFromName(label))
+
+  if (labels.length > 0 && mapped.every(id => id !== undefined))
+    return [...new Set(mapped)].join(' OR ')
+
+  const line = first('License')?.split(LINE_BREAK).find(each => each.trim() !== '')?.trim()
+
+  if (line !== undefined && line.toUpperCase() !== 'UNKNOWN' && line.length <= MAX_LICENSE_FIELD)
+    return spdxFromName(line) ?? line
+
+  return labels.length > 0 ? normalizeLicense(labels) : undefined
+}
+
+// Keyed by name@version; the value is undefined for an installed dist that declares no licence.
+function readVenvLicenses(dir: string): Map<string, string | undefined> {
+  const map = new Map<string, string | undefined>()
   const libDir = join(dir, '.venv', 'lib')
 
   if (!existsSync(libDir))
@@ -327,13 +374,12 @@ function readVenvLicenses(dir: string): Map<string, string> {
       if (!existsSync(metaPath))
         continue
 
-      const text = readFileSync(metaPath, 'utf8')
-      const name = DIST_NAME.exec(text)?.[1]?.trim()
-      const version = DIST_VERSION.exec(text)?.[1]?.trim()
-      const license = normalizeLicense(DIST_LICENSE_EXPR.exec(text)?.[1] ?? DIST_LICENSE.exec(text)?.[1])
+      const headers = metadataHeaders(readFileSync(metaPath, 'utf8'))
+      const name = headers.find(([key]) => key === 'Name')?.[1]
+      const version = headers.find(([key]) => key === 'Version')?.[1]
 
-      if (name !== undefined && version !== undefined && license !== undefined && license.toUpperCase() !== 'UNKNOWN')
-        map.set(`${name.toLowerCase().replace(PYTHON_SEP, '-')}@${version}`, license)
+      if (name !== undefined && version !== undefined)
+        map.set(`${name.toLowerCase().replace(PYTHON_SEP, '-')}@${version}`, distLicense(headers))
     }
   }
 
@@ -360,7 +406,7 @@ function scanUvLicenses(dir: string, path: string): InstalledLicense[] {
     const key = `${pkg.name.toLowerCase().replace(PYTHON_SEP, '-')}@${pkg.version}`
     const license = venvLicenses.get(key)
 
-    found.push({ name: pkg.name, version: pkg.version, ...license === undefined ? {} : { license }, ecosystem: 'PyPI' })
+    found.push({ name: pkg.name, version: pkg.version, ...license === undefined ? {} : { license }, ecosystem: 'PyPI', ...venvLicenses.has(key) ? {} : { notInstalled: true as const } })
   }
 
   return found
@@ -377,7 +423,7 @@ export function hasLicenseSource(dir: string): boolean {
     || existsSync(join(dir, 'yarn.lock'))
 }
 
-export function scanInstalledLicenses(dir: string): InstalledLicense[] {
+export function scanInstalledLicenses(dir: string, env: Env = process.env): InstalledLicense[] {
   const collected: InstalledLicense[] = []
   const nmDir = join(dir, 'node_modules')
   const pkgLock = join(dir, 'package-lock.json')
@@ -403,7 +449,7 @@ export function scanInstalledLicenses(dir: string): InstalledLicense[] {
 
   if (existsSync(cargoLock)) {
     hasSource = true
-    collected.push(...scanCargoLicenses(dir, cargoLock))
+    collected.push(...scanCargoLicenses(dir, cargoLock, env))
   }
 
   if (existsSync(uvLock)) {
@@ -431,23 +477,31 @@ export function scanInstalledLicenses(dir: string): InstalledLicense[] {
   return [...deduped.values()].toSorted((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version))
 }
 
+function licenseLabel(pkg: AuditedLicense): string {
+  if (pkg.notInstalled)
+    return '(not installed)'
+
+  return pkg.missing ? '(missing)' : pkg.license!
+}
+
 export function auditLicenses(installed: InstalledLicense[], allowlist?: string[] | undefined): LicenseReport {
   const packages: AuditedLicense[] = installed.map((pkg) => {
-    const missing = pkg.license === undefined || pkg.license === ''
-    const copyleft = !missing && isCopyleft(pkg.license ?? '')
-    const disallowed = allowlist !== undefined && (missing || !isLicenseAllowed(pkg.license ?? '', allowlist))
+    const notInstalled = pkg.notInstalled === true
+    const missing = !notInstalled && (pkg.license === undefined || pkg.license === '')
+    const copyleft = !notInstalled && !missing && isCopyleft(pkg.license ?? '')
+    const disallowed = !notInstalled && allowlist !== undefined && (missing || !isLicenseAllowed(pkg.license ?? '', allowlist))
 
-    return { ...pkg, copyleft, missing, disallowed }
+    return { ...pkg, copyleft, missing, disallowed, notInstalled }
   })
 
   const counts = new Map<string, LicenseCount>()
 
   for (const pkg of packages) {
-    const label = pkg.missing ? '(missing)' : pkg.license!
+    const label = licenseLabel(pkg)
     const prev = counts.get(label)
 
     if (prev === undefined)
-      counts.set(label, { license: label, count: 1, copyleft: pkg.copyleft, missing: pkg.missing, disallowed: pkg.disallowed })
+      counts.set(label, { license: label, count: 1, copyleft: pkg.copyleft, missing: pkg.missing, disallowed: pkg.disallowed, notInstalled: pkg.notInstalled })
     else
       prev.count++
   }
