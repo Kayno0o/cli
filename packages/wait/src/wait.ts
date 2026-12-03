@@ -17,10 +17,10 @@ const HEADER_LINE = /^[\w!#$%&'*+.^`|~-]+:/
 
 export const TIMEOUT_OPTION = { type: 'string', short: 't', description: 'how long before giving up (5m): 30s, 5m, 1h, a bare number in seconds' } as const
 
-const WAIT_USAGE = `waitfor [options]
+const WAIT_USAGE = `waitfor [<condition> <value>]... [options]
 
 Waits until a file shows a line or goes idle, a port listens or frees up, a URL answers 2xx, a Docker service is healthy, a process exits or a command exits 0.
-All conditions are polled in parallel every tick. Every condition given must be met, or with --any the first of them; --port, --port-free, --url and --healthy may be repeated. A --fail line in --file or a --while-pid process exiting ends the wait immediately with exit 1.`
+All conditions are polled in parallel every tick. Every condition given must be met, or with --any the first of them; --port, --port-free, --url and --healthy may be repeated. A condition also reads as a word and its value: \`waitfor port 3000\` is \`waitfor --port 3000\`, and so are port-free, url, healthy, file, pid and cmd. A --fail line in --file or a --while-pid process exiting ends the wait immediately with exit 1.`
 
 const WAIT_EXITS: ExitRow[] = [
   [0, 'every condition was met (or one with --any)'],
@@ -137,21 +137,55 @@ function parseHeaders(entries: readonly string[]): Record<string, string> {
   return headers
 }
 
+const REPEATED_WORDS = ['port', 'port-free', 'url', 'healthy'] as const
+const SINGLE_WORDS = ['file', 'pid', 'cmd'] as const
+
+type ConditionValues = { [K in typeof REPEATED_WORDS[number]]?: string[] | undefined } & { [K in typeof SINGLE_WORDS[number]]?: string | undefined }
+
+// `waitfor port 3000` reads as `waitfor --port 3000`: each condition word takes the next argument as its value, added to those its option gave.
+function withConditionWords<T extends ConditionValues>(values: T, positionals: readonly string[]): T {
+  const merged: T = { ...values }
+
+  for (let at = 0; at < positionals.length; at += 2) {
+    const word = positionals[at]!
+    const value = positionals[at + 1]
+    const repeated = REPEATED_WORDS.find(name => name === word)
+    const single = SINGLE_WORDS.find(name => name === word)
+
+    if (repeated === undefined && single === undefined)
+      badUsage(`unexpected argument ${word}: name a condition (${[...REPEATED_WORDS, ...SINGLE_WORDS].join(', ')}) and its value, or use its option`)
+
+    if (value === undefined)
+      badUsage(`${word} needs a value, as in waitfor ${word} <value>`)
+
+    if (repeated !== undefined) {
+      merged[repeated] = [...(merged[repeated] ?? []), value]
+    }
+    else if (single !== undefined) {
+      if (merged[single] !== undefined)
+        badUsage(`${single} is given twice: waitfor waits for one ${single}`)
+
+      merged[single] = value
+    }
+  }
+
+  return merged
+}
+
 function parseWaitSpec(args: string[]): WaitSpec {
   const parsed = parse(args, WAIT_USAGE, WAIT_OPTIONS, {
+    positionals: ['[<condition> <value>]...'],
     exits: WAIT_EXITS,
     replaces: 'sleep loops, tail -f and until ! pgrep -f',
     examples: [
       ['waitfor --file dev.log --from-end --until "ready in" --fail error', 'a dev server up from new log lines, or its first error'],
+      ['waitfor port 3000', 'a dev server listening on port 3000, as --port 3000'],
       ['waitfor --port 5432 --while-pid 1234 -t 2m', 'Postgres accepting connections while its launcher is alive'],
       ['waitfor --port-free 8000', 'old server has released port 8000'],
       ['waitfor --file out.bin --idle 2s', 'file finished writing and stayed unchanged for 2s'],
     ],
   })
-  const { values, positionals } = parsed
-
-  if (positionals.length > 0)
-    badUsage(`unexpected argument ${positionals[0]}`)
+  const values = withConditionWords(parsed.values, parsed.positionals)
 
   const portTexts = values.port ?? []
   const portFreeTexts = values['port-free'] ?? []

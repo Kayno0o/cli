@@ -48,4 +48,13 @@ describe('waitfor usage', () => {
     expect(results[1]?.err).toContain('--host goes with --port')
     expect(results[2]?.err).toContain('unexpected argument extra')
   })
+
+  test('takes each condition as a word and its value, and refuses a word without one', async () => {
+    const results = await Promise.all([['port'], ['pid', '1', 'pid', '2'], ['port', 'eighty']].map(async args => waitfor(args)))
+
+    expect(results.map(({ code }) => code)).toEqual([2, 2, 2])
+    expect(results[0]?.err).toContain('port needs a value')
+    expect(results[1]?.err).toContain('pid is given twice')
+    expect(results[2]?.err).toContain('eighty')
+  })
 })

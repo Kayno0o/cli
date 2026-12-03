@@ -14,6 +14,19 @@ describe('waitfor --port and --url', () => {
     expect(result.out).toMatch(new RegExp(`^127\\.0\\.0\\.1:${port} listening after \\d+\\.\\ds\\n$`))
   })
 
+  test('reads `port <n>` as --port <n>, with or without the wait command named', async () => {
+    const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data: socket => void socket.end() } })
+    const port = server.port
+    const results = await Promise.all([['port', String(port), '-t', '5s'], ['wait', 'port', String(port), '-t', '5s']].map(async args => waitfor(args)))
+
+    server.stop(true)
+
+    for (const result of results) {
+      expect(result.code).toBe(0)
+      expect(result.out).toStartWith(`127.0.0.1:${port} listening after`)
+    }
+  })
+
   test('waits on the --host given, not 127.0.0.1', async () => {
     const server = Bun.listen({ hostname: '127.0.0.2', port: 0, socket: { data: socket => void socket.end() } })
     const port = server.port
