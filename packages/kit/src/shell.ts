@@ -1,7 +1,3 @@
-import { shellQuote } from './quote'
-
-export { shellQuote }
-
 // `text` is the piece as written, `command` the same less its heredoc bodies and comments, which are data and never commands; `separator` is what ends it (`|`, `&&`, `;`, a newline...), empty for the last; `expanded` holds the bodies of its unquoted heredocs, where the shell still runs `$(...)`, and `heredocs` those of all its heredocs.
 export interface Piece { text: string, start: number, end: number, command: string, separator: string, expanded: string, heredocs: string[] }
 export interface Invocation { program: string, args: string[], assignments: string[], isWrapped: boolean, strings: string[] }
@@ -22,7 +18,7 @@ const CLOSERS = /[)}]+$/
 const CASE_LABEL = /^\(?[^\s()]*\)$/
 const REDIRECT_ONLY = /^\d*(?:<|>|>>|<&|>&|&>|>\||<>)$/
 const REDIRECT_START = /^\d*[<>]|^&>/
-
+const SAFE_WORD = /^[\w@%+=:,./-]+$/
 const LEADING_HEX = /^[\da-f]*/i
 const DOUBLE_QUOTED_ESCAPES = new Set(['$', '`', '"', '\\'])
 // A heredoc operator and its delimiter word, whose quoted and backslashed parts (`'EOF'`, `E"O"F`, `\EOF`) quote the whole body.
@@ -742,6 +738,10 @@ export function parseCommand(text: string): Invocation {
   return { program: program.split('/').pop() ?? '', args, assignments, isWrapped, strings }
 }
 
+// A word as a POSIX shell or zsh reads it back unchanged: left bare when it holds nothing the shell would act on (zsh expands a leading `=`), else single-quoted.
+export function shellQuote(word: string): string {
+  return SAFE_WORD.test(word) && !word.startsWith('=') ? word : `'${word.replaceAll('\'', '\'\\\'\'')}'`
+}
 
 function quoted(word: string): string {
   return word === '{}' ? word : shellQuote(word)
