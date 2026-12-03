@@ -73,11 +73,11 @@ describe('bench run', () => {
   test('compares multiple --cmd commands side-by-side and ranks fastest first', async () => {
     const { result, out } = await capture(async () => runCmd([
       '-n',
-      '3',
+      '5',
       '-w',
       '0',
       '--cmd',
-      'sleep 0.04',
+      'sleep 0.1',
       '--cmd',
       'sleep 0.01',
       '--json',
@@ -90,7 +90,7 @@ describe('bench run', () => {
     expect(report.benchmarks).toHaveLength(2)
     expect(report.benchmarks[0]!.name).toBe('sleep 0.01')
     expect(report.benchmarks[0]!.ratio).toBe(1)
-    expect(report.benchmarks[1]!.name).toBe('sleep 0.04')
+    expect(report.benchmarks[1]!.name).toBe('sleep 0.1')
     expect(report.benchmarks[1]!.ratio).toBeGreaterThan(2)
     expect(report.benchmarks[1]!.welch).toBeDefined()
     expect(report.benchmarks[1]!.welch!.significant).toBe(true)
