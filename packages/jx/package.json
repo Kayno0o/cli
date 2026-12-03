@@ -1,0 +1,40 @@
+{
+  "name": "@kaynooo/cli-jx",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "jx: query, inspect shape, semantically diff, surgically patch and aggregate JSON, JSONC, YAML, TOML, JSONL and CSV.",
+  "author": "Kaynooo <contact@kaynooo.fr>",
+  "license": "MIT",
+  "homepage": "https://github.com/Kayno0o/cli/tree/main/packages/jx#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kayno0o/cli.git",
+    "directory": "packages/jx"
+  },
+  "bugs": "https://github.com/Kayno0o/cli/issues",
+  "keywords": [
+    "cli",
+    "json",
+    "yaml",
+    "toml",
+    "csv",
+    "jsonl",
+    "jq"
+  ],
+  "bin": {
+    "jx": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "bun": ">=1.4.3"
+  },
+  "scripts": {
+    "build": "$npm_execpath ../../scripts/build.ts src/cli.ts",
+    "jx": "$npm_execpath src/cli.ts"
+  },
+  "devDependencies": {
+    "@kaynooo/cli-kit": "workspace:*"
+  }
+}
