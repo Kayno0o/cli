@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-pkg",
   "type": "module",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "description": "pkg: checks, adds, audits, updates and bumps packages safely across bun, pnpm, yarn, npm, composer, cargo and uv.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
