@@ -3,7 +3,7 @@ import type { ErrorLine, JournalEntry, UnitDetail } from './parse'
 import type { Scope, SystemdExecutor } from './systemd'
 import process from 'node:process'
 import { fail, jsonOption, ok, paint, parse, printHeader, printJson, role, wholeNumber, writeErr } from '@kaynooo/cli-kit'
-import { formatActiveCell, resolveScope, SCOPE_OPTIONS, unitCandidates } from './helpers'
+import { checkUnits, formatActiveCell, resolveScope, SCOPE_OPTIONS, unitCandidates } from './helpers'
 import { dedupeErrors } from './parse'
 import { bunExecutor, listUnits, normalizeUnit, readJournalJson, showUnits, unitMatches } from './systemd'
 
@@ -195,6 +195,9 @@ export async function healthCmd(args: string[], executor: SystemdExecutor = bunE
   const scope = resolveScope(values)
   const limit = wholeNumber(values.lines, 'lines', 5, 1)
   const requested = positionals
+
+  checkUnits(requested)
+
   let targetNames: string[]
 
   if (requested.length === 0) {

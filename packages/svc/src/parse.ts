@@ -63,7 +63,7 @@ const UNIT_LINE = /^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)(?:\s+(\S.*))?$/
 const UNITS_FOOTER = /^\d+ loaded units/
 const ISO_LIKE_DATE = /(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/
 const BLANK_LINES = /\n{2,}/
-const ISO_FRACTION_Z = /\.\d+Z$/
+const LOCAL_STAMP: Intl.DateTimeFormatOptions = { weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'short' }
 const MULTI_SPACE = / {2,}/
 const TIMERS_FOOTER = /^\d+ timers listed/
 const UINT64_MAX = '18446744073709551615'
@@ -273,13 +273,19 @@ export function parseShowMulti(output: string, nowMs = Date.now()): UnitDetail[]
     .filter(detail => detail.unit !== '')
 }
 
+// Local time as systemctl prints it (`Thu 2026-12-03 14:36:00 CET`); en-GB names the zone CET or UTC where en-US says GMT+1.
 function formatEpochUs(us: number | undefined): string {
   if (us === undefined || !Number.isFinite(us) || us <= 0)
     return '-'
 
   const date = new Date(Math.floor(us / 1000))
 
-  return Number.isNaN(date.getTime()) ? '-' : date.toISOString().replace('T', ' ').replace(ISO_FRACTION_Z, ' UTC')
+  if (Number.isNaN(date.getTime()))
+    return '-'
+
+  const part = Object.fromEntries(new Intl.DateTimeFormat('en-GB', LOCAL_STAMP).formatToParts(date).map(({ type, value }) => [type, value]))
+
+  return `${part.weekday} ${part.year}-${part.month}-${part.day} ${part.hour}:${part.minute}:${part.second} ${part.timeZoneName}`
 }
 
 function formatRelativeUs(us: number | undefined, suffix: 'left' | 'ago'): string {
@@ -333,10 +339,6 @@ function parseTimerLine(line: string): TimerInfo | undefined {
   return undefined
 }
 
-function resolveTimerDelta(raw: unknown, fallbackDelta: number | undefined): number | undefined {
-  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : fallbackDelta
-}
-
 /** Parses `systemctl list-timers` output in either `--output=json` or plain tabular format. */
 export function parseTimers(output: string, nowMs = Date.now()): TimerInfo[] {
   const trimmed = output.trim()
@@ -349,10 +351,11 @@ export function parseTimers(output: string, nowMs = Date.now()): TimerInfo[] {
     const rows = JSON.parse(trimmed) as Record<string, unknown>[]
 
     return rows.map((row) => {
+      // systemd 262 prints `left` as the absolute `next` and `passed` as no delta from now, so both come from the timestamps.
       const nextUs = toOptionalNumber(row.next)
       const lastUs = toOptionalNumber(row.last)
-      const leftUs = resolveTimerDelta(row.left, nextUs === undefined ? undefined : Math.max(0, nextUs - nowUs))
-      const passedUs = resolveTimerDelta(row.passed, lastUs === undefined ? undefined : Math.max(0, nowUs - lastUs))
+      const leftUs = nextUs === undefined ? undefined : Math.max(0, nextUs - nowUs)
+      const passedUs = lastUs === undefined ? undefined : Math.max(0, nowUs - lastUs)
 
       return {
         unit: String(row.unit ?? ''),

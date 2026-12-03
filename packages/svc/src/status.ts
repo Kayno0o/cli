@@ -2,7 +2,7 @@ import type { ExitRow } from '@kaynooo/cli-kit'
 import type { SystemdExecutor } from './systemd'
 import process from 'node:process'
 import { fail, formatDuration, formatSeconds, formatSize, jsonOption, paint, parse, printHeader, printJson, role, section, wholeNumber } from '@kaynooo/cli-kit'
-import { formatActiveCell, resolveScope, SCOPE_OPTIONS, unitCandidates } from './helpers'
+import { checkUnits, formatActiveCell, resolveScope, SCOPE_OPTIONS, unitCandidates } from './helpers'
 import { dedupeErrors } from './parse'
 import { bunExecutor, readJournalJson, showUnits } from './systemd'
 
@@ -40,6 +40,9 @@ export async function statusCmd(args: string[], executor: SystemdExecutor = bunE
   })
 
   const [unit] = positionals
+
+  checkUnits(positionals)
+
   const scope = resolveScope(values)
   const limit = wholeNumber(values.lines, 'lines', 5, 1)
 

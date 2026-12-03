@@ -1,3 +1,4 @@
+import process from 'node:process'
 import { describe, expect, test } from 'bun:test'
 import { dedupeErrors, normalizeSince, parseJournalJson, parseShow, parseShowMulti, parseTimers, parseUnits } from '../src/parse'
 
@@ -117,14 +118,44 @@ describe('parseShow and parseShowMulti', () => {
 })
 
 describe('parseTimers', () => {
+  // As systemd 262 prints it: `left` repeats `next` as an absolute timestamp, and `passed` is no delta from now.
+  const captured = { next: 1796304960638259, left: 1796304960638259, last: 1796304660637319, passed: 146492779436, unit: 'health.timer', activates: 'health.service' }
+  const capturedAt = 1796304922395
+
+  test('computes LEFT and PASSED from NEXT and LAST, whatever systemd puts in left and passed', () => {
+    const [timer] = parseTimers(JSON.stringify([captured]), capturedAt)
+
+    expect(timer?.left).toBe('38s left')
+    expect(timer?.passed).toBe('4m 21s ago')
+  })
+
+  test('prints NEXT and LAST in local time, as systemctl does', () => {
+    const zone = process.env.TZ
+
+    process.env.TZ = 'Europe/Paris'
+
+    try {
+      const [timer] = parseTimers(JSON.stringify([captured]), capturedAt)
+
+      expect(timer?.next).toBe('Thu 2026-12-03 14:36:00 CET')
+      expect(timer?.last).toBe('Thu 2026-12-03 14:31:00 CET')
+    }
+    finally {
+      if (zone === undefined)
+        delete process.env.TZ
+      else
+        process.env.TZ = zone
+    }
+  })
+
   test('parses systemctl list-timers --output=json microsecond fields', () => {
     const nowMs = Date.parse('2026-12-03T00:00:00Z')
     const json = JSON.stringify([
       {
         next: (nowMs + 1800_000) * 1000,
-        left: 1800_000_000,
+        left: (nowMs + 1800_000) * 1000,
         last: (nowMs - 3600_000) * 1000,
-        passed: 3600_000_000,
+        passed: 0,
         unit: 'backup.timer',
         activates: 'backup.service',
       },
@@ -145,7 +176,6 @@ describe('parseTimers', () => {
     expect(timers[0]?.activates).toBe('backup.service')
     expect(timers[0]?.left).toBe('30m left')
     expect(timers[0]?.passed).toBe('1h ago')
-    expect(timers[0]?.next).toBe('2026-12-03 00:30:00 UTC')
     expect(timers[1]?.next).toBe('-')
     expect(timers[1]?.left).toBe('-')
   })

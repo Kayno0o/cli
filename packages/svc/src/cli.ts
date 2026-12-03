@@ -37,5 +37,7 @@ process.exitCode = await runCli({
     stop: { run: async args => controlCmd('stop', args), summary: 'stop one or more systemd units (--dry-run, --system, --json)', group: 'Control' },
     restart: { run: async args => controlCmd('restart', args), summary: 'restart one or more systemd units (--dry-run, --system, --json)', group: 'Control' },
     reload: { run: async args => controlCmd('reload', args), summary: 'reload one or more systemd units (--dry-run, --system, --json)', group: 'Control' },
+    enable: { run: async args => controlCmd('enable', args), summary: 'enable units at boot or login, --now to start them too (--dry-run, --system, --json)', group: 'Control' },
+    disable: { run: async args => controlCmd('disable', args), summary: 'disable units, --now to stop them too (--dry-run, --system, --json)', group: 'Control' },
   },
 })

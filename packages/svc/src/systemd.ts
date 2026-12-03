@@ -182,6 +182,7 @@ export async function showUnits(scope: Scope, units: readonly string[], executor
   const args = [
     'show',
     ...SHOW_PROPERTIES.map(prop => `--property=${prop}`),
+    '--',
     ...units,
   ]
   const result = await executor.run(systemctlArgs(scope, args))
@@ -236,8 +237,8 @@ export async function readJournalJson(scope: Scope, options: ReadJournalOptions 
   return { entries: parseJournalJson(result.stdout, options.redact ?? true), error: undefined }
 }
 
-export type LifecycleAction = 'start' | 'stop' | 'restart' | 'reload'
+export type LifecycleAction = 'start' | 'stop' | 'restart' | 'reload' | 'enable' | 'disable'
 
-export async function controlUnits(scope: Scope, action: LifecycleAction, units: readonly string[], executor: SystemdExecutor = bunExecutor): Promise<ExecResult> {
-  return executor.run(systemctlArgs(scope, [action, ...units]))
+export function controlArgs(scope: Scope, action: LifecycleAction, units: readonly string[], now = false): string[] {
+  return systemctlArgs(scope, [action, ...(now ? ['--now'] : []), '--', ...units])
 }

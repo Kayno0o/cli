@@ -317,9 +317,9 @@ describe('timersCmd', () => {
     const timersJson = JSON.stringify([
       {
         next: (nowMs + 900_000) * 1000,
-        left: 900_000_000,
+        left: (nowMs + 900_000) * 1000,
         last: (nowMs - 1800_000) * 1000,
-        passed: 1800_000_000,
+        passed: 146492779436,
         unit: 'sync.timer',
         activates: 'sync.service',
       },
@@ -350,7 +350,7 @@ describe('controlCmd', () => {
 
     expect(textRes.result).toBe(0)
     expect(textRes.out).toContain('restart api, worker')
-    expect(textRes.out).toContain('systemctl --user --no-pager restart api worker')
+    expect(textRes.out).toContain('systemctl --user --no-pager restart -- api worker')
     expect(calls).toHaveLength(0)
 
     const jsonRes = await capture(async () => controlCmd('stop', ['nginx', '--system', '--dry-run', '--json'], executor))
@@ -361,8 +361,38 @@ describe('controlCmd', () => {
     expect(parsed.action).toBe('stop')
     expect(parsed.scope).toBe('system')
     expect(parsed.dryRun).toBe(true)
-    expect(parsed.command).toEqual(['systemctl', '--system', '--no-pager', 'stop', 'nginx'])
+    expect(parsed.command).toEqual(['systemctl', '--system', '--no-pager', 'stop', '--', 'nginx'])
     expect(calls).toHaveLength(0)
+  })
+
+  test('refuses a unit name starting with a dash and a glob, before running systemctl', async () => {
+    const { executor, calls } = createMockExecutor(() => ({ stdout: '', stderr: '', exitCode: 0 }))
+
+    await expectExit(async () => controlCmd('stop', ['--', '-H'], executor), 2, '-H is not a unit name')
+    await expectExit(async () => controlCmd('stop', ['api*'], executor), 2, 'api*')
+    await expectExit(async () => statusCmd(['--', '--root=/'], executor), 2, '--root=/ is not a unit name')
+    expect(calls).toHaveLength(0)
+  })
+
+  test('enables a unit, starting it too with --now', async () => {
+    const { executor, calls } = createMockExecutor(argv => ({ stdout: argv.includes('show') ? SAMPLE_SHOW_API : '', stderr: '', exitCode: 0 }))
+
+    const res = await capture(async () => controlCmd('enable', ['api', '--now'], executor))
+
+    expect(res.result).toBe(0)
+    expect(calls[0]?.argv).toEqual(['systemctl', '--user', '--no-pager', 'enable', '--now', '--', 'api'])
+    expect(res.out).toContain('enabled api.service')
+
+    const plain = await capture(async () => controlCmd('disable', ['api'], executor))
+
+    expect(plain.result).toBe(0)
+    expect(calls[2]?.argv).toEqual(['systemctl', '--user', '--no-pager', 'disable', '--', 'api'])
+  })
+
+  test('takes --now on enable and disable only', async () => {
+    const { executor } = createMockExecutor(() => ({ stdout: '', stderr: '', exitCode: 0 }))
+
+    await expectExit(async () => controlCmd('restart', ['api', '--now'], executor), 2, '--now')
   })
 
   test('runs lifecycle verb and prints post-action state', async () => {
@@ -381,7 +411,7 @@ describe('controlCmd', () => {
     expect(res.result).toBe(0)
     expect(res.out).toContain('restarted api.service')
     expect(res.out).toContain('active (running), pid 1234')
-    expect(calls[0]?.argv).toEqual(['systemctl', '--user', '--no-pager', 'restart', 'api'])
+    expect(calls[0]?.argv).toEqual(['systemctl', '--user', '--no-pager', 'restart', '--', 'api'])
   })
 
   test('fails with exit 1 when systemctl returns non-zero', async () => {

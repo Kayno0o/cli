@@ -103,6 +103,6 @@ describe('usage validation and dry-run end-to-end', () => {
 
     expect(parsed.action).toBe('restart')
     expect(parsed.dryRun).toBe(true)
-    expect(parsed.command).toEqual(['systemctl', '--user', '--no-pager', 'restart', 'demo.service'])
+    expect(parsed.command).toEqual(['systemctl', '--user', '--no-pager', 'restart', '--', 'demo.service'])
   })
 })

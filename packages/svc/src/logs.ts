@@ -3,7 +3,7 @@ import type { SystemdExecutor } from './systemd'
 import process from 'node:process'
 import { Redactor } from '@kaynooo/cli-env/redactor'
 import { fail, jsonOption, parse, printJson, wholeNumber } from '@kaynooo/cli-kit'
-import { compileRegex, resolveScope, SCOPE_OPTIONS, unitCandidates } from './helpers'
+import { checkUnits, compileRegex, resolveScope, SCOPE_OPTIONS, unitCandidates } from './helpers'
 import { normalizeSince } from './parse'
 import { bunExecutor, journalctlArgs, readJournalJson } from './systemd'
 
@@ -82,6 +82,9 @@ export async function logsCmd(args: string[], executor: SystemdExecutor = bunExe
   })
 
   const [unit] = positionals
+
+  checkUnits(positionals)
+
   const scope = resolveScope(values)
   const tail = wholeNumber(values.tail, 'tail', 50, 0)
   const grep = compileRegex(values.grep, '--grep')

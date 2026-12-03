@@ -13,6 +13,19 @@ export function resolveScope(values: { user?: boolean | undefined, system?: bool
   return values.system === true ? 'system' : 'user'
 }
 
+const GLOB = /[*?[]/
+
+// A name systemctl would read as an option (`-H host`, `--root=/`) is refused, and so is a glob where the command changes units.
+export function checkUnits(units: readonly string[], { glob = true } = {}): void {
+  for (const unit of units) {
+    if (unit.startsWith('-'))
+      badUsage(`${unit} is not a unit name`)
+
+    if (!glob && GLOB.test(unit))
+      badUsage(`${unit}: name each unit, a glob acts on every loaded unit it matches`)
+  }
+}
+
 /** Compiles an optional case-insensitive regex, throwing a usage error if invalid. */
 export function compileRegex(pattern: string | undefined, optionName: string): RegExp | undefined {
   if (pattern === undefined)
