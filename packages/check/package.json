@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-check",
   "type": "module",
-  "version": "0.28.0",
+  "version": "0.28.1",
   "description": "check and j: run a repo's check, typecheck, lint, format check and test steps or, with --fix, its fixers, and pick/run recipes, scripts, tasks and Symfony console commands.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
