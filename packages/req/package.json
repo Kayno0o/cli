@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-req",
   "type": "module",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "req: secret-safe HTTP/API, SSE and WebSocket client for coding agents and terminal users.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
