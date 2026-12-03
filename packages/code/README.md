@@ -1,10 +1,12 @@
 # src
 
-Reads source for Claude Code in fewer calls and fewer tokens: `src peek` prints the spans, declarations, usages and outlines a session would otherwise get from `sed -n N,Mp`, `grep -n` chains and whole-file reads, and `src todo-scan` lists the TODO and issue-reference comments of a repository, flagging the ones whose issue is closed.
+Reads source for Claude Code in fewer calls and fewer tokens: `src peek` prints the spans, declarations, usages and outlines a session would otherwise get from `sed -n N,Mp`, `grep -n` chains and whole-file reads, `src blame` annotates line spans with commit metadata, `src stats` (`src loc`) counts lines of code by language or folder, `src deps` and `src dead` graph JS/TS, PHP and Python modules, and `src todo-scan` lists the TODO and issue-reference comments of a repository, flagging the ones whose issue is closed.
 
 ```sh
 bun install -g @kaynooo/cli-code
 src peek src/a.ts:120-140 src/b.ts:1-40
+src blame src/cli.ts:1-20
+src stats --by-dir
 src peek --def parseCommand
 src peek --refs parseCommand packages/guard
 src peek --outline src/cli.ts README.md
@@ -31,15 +33,27 @@ src hotspots --since '3 months ago' --limit 10
 - The symbols are found by pattern, not by a type checker: a name declared twice in a file shows twice, and a symbol re-exported under another name is not followed.
 - A path must lie inside the repository (a symlink out of it counts as outside), absolute or relative. Exits 1 when nothing is found, a file cannot be read or a span starts past the end, 2 on a usage error or a path outside the repository.
 
+## src blame
+
+- `src blame <file[:from-to]>...` prints compact line-span git blame (`git blame --porcelain`) with short SHA, author, date/age, commit subject and source line in one call. Accepts multiple files or spans (`file:10-40`, `file:10`, or bare `file`).
+- `--json` prints `[{path, from, to, lines: [{line, sha, author, date, age, time, summary, text}]}]`.
+- Exits 1 if a file is missing, unreadable, untracked or a span starts past the end, 2 outside a git repository or on a usage error.
+
+## src stats (`src loc`)
+
+- `src stats [path...]` (alias `src loc`) prints a compact lines-of-code table (`files`, `code`, `comments`, `blank`, `total`) across tracked and unignored text files under the paths (here by default).
+- `--by-dir` (`-d`) groups by top-level folder instead of language, `--top <n>` (`-n`) keeps the top N rows, `--max-size` raises the 2 MB read limit, and `--json` prints `{totals, groups}`.
+- Exits 0 when counts are printed, 1 when no readable text files are found, 2 on a usage error.
+
 ## src deps
 
-- `src deps <file|folder>...` prints each file's local imports, importers, cycles and unused exports; a folder stands for the JS/TS files under it, one report each, a blank line between. Resolves relative imports as well as `tsconfig.json` `compilerOptions.paths` and `baseUrl` aliases (walking up to the nearest `tsconfig.json`, handling JSONC comments/trailing commas and local `extends` chains). `--json` prints one object for a single file, an array of them for several files or a folder.
+- `src deps <file|folder>...` prints each file's local imports, importers, cycles and unused exports across JS/TS, PHP and Python; a folder stands for the supported source files under it, one report each, a blank line between. Resolves JS/TS relative imports and `tsconfig.json` `compilerOptions.paths`/`baseUrl` aliases (handling JSONC and local `extends`), PHP `namespace`/`use`/PSR-4 mappings via `composer.json` (plus same-namespace references and local `require`), and Python `import`/`from ... import` (absolute and relative). `--json` prints one object for a single file, an array of them for several files or a folder.
 
 ## src dead
 
-- `src dead [path...]` scans JS/TS files under the paths (here by default) against the repository's alias-aware dependency graph and reports unreferenced files (0 local importers) and unused exports (exports of referenced files that no other file in the repository imports).
-- Entrypoints are excluded automatically: `package.json` `bin`, `main`, `module` and `exports` targets (including `dist/`/`build/`/`lib/` mapped back to `src/`), `cli.*`, `index.*`, `main.*`, `*.test.*`, `*.spec.*`, `*.config.*`, `*.d.ts`, and files under `tests/`, `__tests__/` or `scripts/`.
-- `--files` shows only unreferenced files, `--exports` shows only unused exports (both by default), `--include-index` also checks `index.*` barrel files (unless explicitly named in `package.json`), `--max-size` raises the 2 MB read limit, and `--json` prints `{unreferencedFiles, unusedExports: [{file, exports}]}`.
+- `src dead [path...]` scans JS/TS, PHP and Python files under the paths (here by default) against the repository's dependency graph and reports unreferenced files (0 local importers) and unused exports (exports/symbols of referenced files not referenced by any importer).
+- Entrypoints are excluded automatically: `package.json` `bin`, `main`, `module` and `exports` targets (including `dist/`/`build/`/`lib/` mapped back to `src/`), `composer.json` `bin` targets, `cli.*`, `index.*`, `main.*`, `__init__.py`, `__main__.py`, `setup.py`, `conftest.py`, `*.test.*`, `*.spec.*`, `*.config.*`, `*Test.php`, `test_*.py`, `*_test.py`, `*.d.ts`, and files under `tests/`, `Tests/`, `__tests__/` or `scripts/`.
+- `--files` shows only unreferenced files, `--exports` shows only unused exports (both by default), `--include-index` also checks `index.*` and `__init__.py` barrel files (unless explicitly named in `package.json`), `--max-size` raises the 2 MB read limit, and `--json` prints `{unreferencedFiles, unusedExports: [{file, exports}]}`.
 - Exits 0 when nothing dead is found, 1 when unreferenced files or unused exports are found, 2 on a usage error.
 
 ## src todo-scan

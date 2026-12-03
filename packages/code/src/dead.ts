@@ -6,9 +6,9 @@ import { badUsage, jsonOption, parse, printJson, role } from '@kaynooo/cli-kit'
 import { buildRepoGraph, findUnusedExports, isCodeFile, resolveCandidate } from './deps'
 import { MAX_SIZE_OPTION, useMaxSize } from './files'
 
-const USAGE = `src dead [options] [path...]: finds unreferenced JS/TS files and unused exports
+const USAGE = `src dead [options] [path...]: finds unreferenced files and unused exports across JS/TS, PHP and Python
 
-Scans JS/TS files under the paths (here by default) against the repository's dependency graph, resolving relative imports and tsconfig.json paths/baseUrl aliases. Entrypoints (package.json bin/main/module/exports targets, cli/index/main files, tests, specs, configs, declaration files, and tests/ or scripts/ directories) are excluded. Pass --include-index to inspect index.* barrel files as well. Unused exports are reported on referenced non-entrypoint files.`
+Scans JS/TS, PHP and Python files under the paths (here by default) against the repository's dependency graph, resolving relative imports, tsconfig.json paths/baseUrl aliases, composer.json PSR-4 namespaces and Python module/relative imports. Entrypoints (package.json bin/main/module/exports and composer.json bin targets, cli/index/main/__init__/__main__ files, tests, specs, configs, declaration files, and tests/ or scripts/ directories) are excluded. Pass --include-index to inspect index.*/__init__.py barrel files as well. Unused exports are reported on referenced non-entrypoint files.`
 
 const EXITS: ExitRow[] = [
   [0, 'no unreferenced files or unused exports were found'],
@@ -24,11 +24,11 @@ const OPTIONS = {
   ...MAX_SIZE_OPTION,
 } as const
 
-const ENTRY_BASENAME = /^(?:cli|main)\.[cm]?[jt]sx?$/i
-const INDEX_BASENAME = /^index\.[cm]?[jt]sx?$/i
-const TEST_OR_CONFIG = /\.(?:test|spec|config)\.[^/]+$/i
+const ENTRY_BASENAME = /^(?:(?:cli|main)\.[cm]?[jt]sx?|(?:cli|main|__main__|setup|conftest)\.py|(?:cli|main)\.php)$/i
+const INDEX_BASENAME = /^(?:index\.[cm]?[jt]sx?|index\.php|__init__\.py)$/i
+const TEST_OR_CONFIG = /\.(?:test|spec|config)\.[^/]+$|Test\.php$|^test_[^/]+\.py$|_test\.py$/i
 const DECL_FILE = /\.d\.[cm]?ts$/i
-const ENTRY_DIR = /(?:^|\/)(?:tests|__tests__|scripts)\//
+const ENTRY_DIR = /(?:^|\/)(?:tests|Tests|__tests__|scripts)\//
 const BUILD_DIR_PREFIX = /^(?:\.\/)?(?:dist|build|lib)\//
 const JS_EXT = /\.[cm]?[jt]sx?$/
 const TRAILING_SLASH = /\/$/
@@ -164,6 +164,42 @@ export function collectPackageEntrypoints(allFiles: readonly string[], codeFiles
         if (fromRoot !== undefined)
           entries.add(fromRoot)
       }
+    }
+  }
+
+  const composerFiles = new Set(allFiles.filter(file => file === 'composer.json' || file.endsWith('/composer.json')))
+
+  if (existsSync(join(cwd, 'composer.json')))
+    composerFiles.add('composer.json')
+
+  for (const composerFile of composerFiles) {
+    let parsed: unknown
+
+    try {
+      parsed = JSON.parse(readFileSync(join(cwd, composerFile), 'utf8'))
+    }
+    catch {
+      continue
+    }
+
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+      continue
+
+    const composer = parsed as Record<string, unknown>
+    let bins: string[] = []
+
+    if (typeof composer.bin === 'string')
+      bins = [composer.bin]
+    else if (Array.isArray(composer.bin))
+      bins = composer.bin.filter((item): item is string => typeof item === 'string' && item !== '')
+
+    const composerDir = dirname(join(cwd, composerFile))
+
+    for (const binTarget of bins) {
+      const abs = resolve(composerDir, binTarget)
+
+      if (statSync(abs, { throwIfNoEntry: false })?.isFile() === true)
+        entries.add(relative(cwd, abs))
     }
   }
 

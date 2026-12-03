@@ -176,4 +176,48 @@ describe('src dead', () => {
     expect(clean.code).toBe(0)
     expect(JSON.parse(clean.out)).toEqual({ unreferencedFiles: [], unusedExports: [] })
   })
+
+  test('detects dead files and unused exports in PHP repos with composer.json PSR-4', async () => {
+    const dir = temp('dead-php-')
+
+    write(dir, 'composer.json', JSON.stringify({
+      autoload: { 'psr-4': { 'App\\': 'src/' } },
+      bin: ['bin/console.php'],
+    }))
+    write(dir, 'public/index.php', '<?php\nuse App\\Service;\nnew Service();\n')
+    write(dir, 'bin/console.php', '<?php\necho "cli";\n')
+    write(dir, 'src/Service.php', '<?php\nnamespace App;\nclass Service {}\nfunction deadHelper(): void {}\n')
+    write(dir, 'src/Orphan.php', '<?php\nnamespace App;\nclass Orphan {}\n')
+    write(dir, 'tests/ServiceTest.php', '<?php\nclass ServiceTest {}\n')
+
+    const report = await analyzeDead(dir)
+
+    expect(report).toEqual({
+      unreferencedFiles: ['src/Orphan.php'],
+      unusedExports: [{ file: 'src/Service.php', exports: ['deadHelper'] }],
+    })
+  })
+
+  test('detects dead files and unused exports in Python repos while excluding Python entrypoints', async () => {
+    const dir = temp('dead-python-')
+
+    write(dir, 'pkg/__init__.py', 'from .used import active_fn\n')
+    write(dir, 'pkg/__main__.py', 'from .used import active_fn\nactive_fn()\n')
+    write(dir, 'pkg/used.py', 'def active_fn():\n    return 1\n\ndef _internal():\n    return 2\n\ndef stale_fn():\n    return 3\n')
+    write(dir, 'pkg/orphan.py', 'class Forgotten:\n    pass\n')
+    write(dir, 'pkg/test_used.py', 'def test_ok():\n    pass\n')
+    write(dir, 'conftest.py', 'def fixture():\n    pass\n')
+
+    const report = await analyzeDead(dir)
+
+    expect(report).toEqual({
+      unreferencedFiles: ['pkg/orphan.py'],
+      unusedExports: [{ file: 'pkg/used.py', exports: ['stale_fn'] }],
+    })
+
+    // --include-index checks __init__.py too.
+    const withInit = await analyzeDead(dir, { includeIndex: true })
+
+    expect(withInit.unreferencedFiles).toContain('pkg/__init__.py')
+  })
 })

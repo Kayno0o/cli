@@ -29,8 +29,12 @@ export interface ResolvedTsConfig {
   paths: PathMapping[]
 }
 
+const EXTRA_CODE_EXTS = new Set(['.php', '.py'])
+
 export function isCodeFile(file: string): boolean {
-  return LOADER_BY_EXT[extname(file).toLowerCase()] !== undefined
+  const ext = extname(file).toLowerCase()
+
+  return LOADER_BY_EXT[ext] !== undefined || EXTRA_CODE_EXTS.has(ext)
 }
 
 function isFile(path: string): boolean {

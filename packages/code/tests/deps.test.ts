@@ -216,3 +216,124 @@ describe('cycle detection', () => {
     ])
   })
 })
+
+describe('PHP dependency graph', () => {
+  test('resolves PSR-4 namespaces via composer.json, grouped uses, same-namespace siblings, cycles and unused exports', async () => {
+    const dir = temp('deps-php-')
+
+    write(dir, 'composer.json', JSON.stringify({
+      'autoload': {
+        'psr-4': {
+          'App\\': 'src/',
+        },
+      },
+      'autoload-dev': {
+        'psr-4': {
+          'Tests\\': 'tests/',
+        },
+      },
+    }))
+    write(dir, 'src/Contracts/Notifier.php', [
+      '<?php',
+      'namespace App\\Contracts;',
+      'interface Notifier {',
+      '  public function send(string $msg): void;',
+      '}',
+    ].join('\n'))
+    write(dir, 'src/Models/Status.php', [
+      '<?php',
+      'namespace App\\Models;',
+      'enum Status: string { case Active = "active"; }',
+    ].join('\n'))
+    write(dir, 'src/Services/Mailer.php', [
+      '<?php',
+      'namespace App\\Services;',
+      'use App\\Contracts\\Notifier;',
+      'class Mailer implements Notifier {',
+      '  public function send(string $msg): void {}',
+      '}',
+      'function formatAddress(string $a): string { return $a; }',
+      'function unusedMailerHelper(): void {}',
+    ].join('\n'))
+    write(dir, 'src/Services/UserService.php', [
+      '<?php',
+      'namespace App\\Services;',
+      'use App\\Models\\{Status};',
+      'use function App\\Services\\formatAddress;',
+      'final class UserService {',
+      '  public function greet(): void {',
+      '    $m = new Mailer();',
+      '    $m->send(formatAddress("a@b.c") . Status::Active->value);',
+      '  }',
+      '}',
+    ].join('\n'))
+    write(dir, 'src/CycleA.php', [
+      '<?php',
+      'namespace App;',
+      'use App\\CycleB;',
+      'class CycleA { public function b(): CycleB { return new CycleB(); } }',
+    ].join('\n'))
+    write(dir, 'src/CycleB.php', [
+      '<?php',
+      'namespace App;',
+      'use App\\CycleA;',
+      'class CycleB { public function a(): CycleA { return new CycleA(); } }',
+    ].join('\n'))
+
+    const [serviceReport, mailerReport, cycleReport] = await analyzeDeps(
+      ['src/Services/UserService.php', 'src/Services/Mailer.php', 'src/CycleA.php'],
+      dir,
+    )
+
+    expect(serviceReport?.imports).toEqual(['src/Models/Status.php', 'src/Services/Mailer.php'])
+    expect(mailerReport?.imports).toEqual(['src/Contracts/Notifier.php'])
+    expect(mailerReport?.importers).toEqual(['src/Services/UserService.php'])
+    expect(mailerReport?.unusedExports).toEqual(['unusedMailerHelper'])
+    expect(cycleReport?.cycles).toEqual([['src/CycleA.php', 'src/CycleB.php', 'src/CycleA.php']])
+  })
+})
+
+describe('Python dependency graph', () => {
+  test('resolves absolute, src/ layout, relative and multiline imports, cycles and unused exports', async () => {
+    const dir = temp('deps-python-')
+
+    write(dir, 'pyproject.toml', '[project]\nname = "demo"\n')
+    write(dir, 'src/pkg/__init__.py', 'from .core import run\n')
+    write(dir, 'src/pkg/utils.py', [
+      'def used_helper(x):',
+      '    return x + 1',
+      '',
+      'def _private_helper():',
+      '    return 0',
+      '',
+      'async def unused_async_helper():',
+      '    return 2',
+      '',
+      'class UnusedClass:',
+      '    pass',
+    ].join('\n'))
+    write(dir, 'src/pkg/core.py', [
+      'import os',
+      'from .utils import (',
+      '    used_helper,',
+      ')',
+      'from pkg.cycle_a import alpha',
+      '',
+      'def run():',
+      '    return used_helper(alpha())',
+    ].join('\n'))
+    write(dir, 'src/pkg/cycle_a.py', 'from .cycle_b import beta\n\ndef alpha():\n    return beta()\n')
+    write(dir, 'src/pkg/cycle_b.py', 'from .cycle_a import alpha\n\ndef beta():\n    return alpha()\n')
+
+    const [coreReport, utilsReport, cycleReport] = await analyzeDeps(
+      ['src/pkg/core.py', 'src/pkg/utils.py', 'src/pkg/cycle_a.py'],
+      dir,
+    )
+
+    expect(coreReport?.imports).toEqual(['src/pkg/cycle_a.py', 'src/pkg/utils.py'])
+    expect(coreReport?.importers).toEqual(['src/pkg/__init__.py'])
+    expect(utilsReport?.importers).toEqual(['src/pkg/core.py'])
+    expect(utilsReport?.unusedExports).toEqual(['UnusedClass', 'unused_async_helper'])
+    expect(cycleReport?.cycles).toEqual([['src/pkg/cycle_a.py', 'src/pkg/cycle_b.py', 'src/pkg/cycle_a.py']])
+  })
+})

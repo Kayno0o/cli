@@ -9,13 +9,15 @@ import { isCodeFile } from './tsconfig'
 
 export type { RepoGraph } from './graph'
 export { buildRepoGraph, findCyclesFrom, findUnusedExports, scanModule } from './graph'
+export { ComposerResolver, resolvePsr4, scanPhpModule } from './php'
+export { scanPythonModule } from './python'
 export type { PathMapping, ResolvedTsConfig } from './tsconfig'
 export { isCodeFile, parseJsonc, resolveCandidate, resolveLocal, TsConfigResolver } from './tsconfig'
 
-const USAGE = `src deps <file|folder>... [--json]: inspects the local dependency graph of JS/TS files
+const USAGE = `src deps <file|folder>... [--json]: inspects the local dependency graph of JS/TS, PHP and Python files
 
-Shows what local files each imports (following relative imports and tsconfig.json paths/baseUrl aliases), which files in the repo import it, any circular dependency cycles through it, and any exports unused by other files in the repository. A folder stands for the JS/TS files under it, one report per file.`
-const EXITS: ExitRow[] = [[0, 'it inspected the file'], [1, 'a file could not be read, or a folder has no JS/TS file'], [2, 'a usage error']]
+Shows what local files each imports (following relative imports, tsconfig.json paths/baseUrl aliases, composer.json PSR-4 namespaces and Python module/relative imports), which files in the repo import it, any circular dependency cycles through it, and any exports unused by other files in the repository. A folder stands for the supported source files under it, one report per file.`
+const EXITS: ExitRow[] = [[0, 'it inspected the file'], [1, 'a file could not be read, or a folder has no supported source file'], [2, 'a usage error']]
 
 const OPTIONS = {
   json: jsonOption('one file {file, imports: string[], importers: string[], cycles: string[][], unusedExports: string[]}, several files or a folder an array of them'),
@@ -72,7 +74,7 @@ async function expandTargets(positionals: readonly string[], cwd: string): Promi
     const inside = (await listFiles([positional], cwd)).filter(isCodeFile)
 
     if (inside.length === 0)
-      fail(`no JS/TS file under ${positional}`, 1)
+      fail(`no supported source file under ${positional}`, 1)
 
     targets.push(...inside)
   }

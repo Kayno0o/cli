@@ -1,5 +1,8 @@
+import type { PhpModuleScan } from './php'
 import { extname, join } from 'node:path'
 import { listFiles, readText } from './files'
+import { ComposerResolver, resolvePhpRequire, resolvePsr4, scanPhpModule } from './php'
+import { collectPythonRoots, resolvePythonImports, scanPythonModule } from './python'
 import { isCodeFile, LOADER_BY_EXT, resolveLocal, TsConfigResolver } from './tsconfig'
 
 const EXPORT_DECL = /^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:type|interface|enum|class|function\*?|const|let|var)\s+([A-Za-z_$][\w$]*)/gm
@@ -22,7 +25,42 @@ export interface RepoGraph {
 }
 
 export function scanModule(text: string, path: string): { specifiers: string[], exports: string[], starReExports: string[] } {
-  const loader = LOADER_BY_EXT[extname(path).toLowerCase()]
+  const ext = extname(path).toLowerCase()
+
+  if (ext === '.php') {
+    const php = scanPhpModule(text)
+
+    return {
+      specifiers: [...new Set([...php.uses.map(item => item.fqcn), ...php.requires, ...php.fqcnRefs])],
+      exports: php.exports,
+      starReExports: [],
+    }
+  }
+
+  if (ext === '.py') {
+    const py = scanPythonModule(text)
+    const specifiers = new Set<string>()
+    const starReExports = new Set<string>()
+
+    for (const imp of py.imports) {
+      if (imp.kind === 'import') {
+        specifiers.add(imp.module)
+      }
+      else {
+        const prefix = `${'.'.repeat(imp.dots)}${imp.module}`
+
+        if (prefix !== '')
+          specifiers.add(prefix)
+
+        if (imp.star && prefix !== '')
+          starReExports.add(prefix)
+      }
+    }
+
+    return { specifiers: [...specifiers], exports: py.exports, starReExports: [...starReExports] }
+  }
+
+  const loader = LOADER_BY_EXT[ext]
   const specifiers = new Set<string>()
   const exports = new Set<string>()
   const starReExports = new Set<string>()
@@ -92,9 +130,59 @@ export async function buildRepoGraph(cwd: string, extraTexts?: ReadonlyMap<strin
   const importsByFile = new Map<string, string[]>()
   const starReExportsByFile = new Map<string, string[]>()
   const resolver = new TsConfigResolver()
+  const composerResolver = new ComposerResolver()
+  const pythonRoots = collectPythonRoots(allFiles, cwd)
+  const phpScans = new Map<string, PhpModuleScan>()
+  const phpFqcnToFile = new Map<string, string>()
+  const phpNamespaceSymbols = new Map<string, Map<string, string>>()
+
+  function indexPhp(file: string, text: string): void {
+    fileTexts.set(file, text)
+
+    const scanned = scanPhpModule(text)
+
+    phpScans.set(file, scanned)
+    exportsByFile.set(file, scanned.exports)
+
+    for (const sym of scanned.exports) {
+      const fqcn = scanned.namespace === '' ? sym : `${scanned.namespace}\\${sym}`
+
+      phpFqcnToFile.set(fqcn, file)
+
+      if (scanned.namespace !== '') {
+        let siblings = phpNamespaceSymbols.get(scanned.namespace)
+
+        if (siblings === undefined) {
+          siblings = new Map<string, string>()
+          phpNamespaceSymbols.set(scanned.namespace, siblings)
+        }
+
+        siblings.set(sym, file)
+      }
+    }
+  }
 
   function addToGraph(file: string, text: string): void {
+    const ext = extname(file).toLowerCase()
+
+    if (ext === '.php') {
+      indexPhp(file, text)
+
+      return
+    }
+
     fileTexts.set(file, text)
+
+    if (ext === '.py') {
+      const scanned = scanPythonModule(text)
+      const resolved = resolvePythonImports(file, scanned.imports, cwd, pythonRoots)
+
+      exportsByFile.set(file, scanned.exports)
+      importsByFile.set(file, resolved.targets)
+      starReExportsByFile.set(file, resolved.starReExports)
+
+      return
+    }
 
     const scanned = scanModule(text, file)
 
@@ -118,9 +206,59 @@ export async function buildRepoGraph(cwd: string, extraTexts?: ReadonlyMap<strin
 
   if (extraTexts !== undefined) {
     for (const [file, text] of extraTexts) {
-      if (!importsByFile.has(file))
+      if (!importsByFile.has(file) && !phpScans.has(file))
         addToGraph(file, text)
     }
+  }
+
+  for (const [file, scanned] of phpScans) {
+    const deps = new Set<string>()
+
+    for (const use of scanned.uses) {
+      let target = resolvePsr4(use.fqcn, file, cwd, composerResolver) ?? phpFqcnToFile.get(use.fqcn)
+
+      if (target === undefined && use.kind !== 'class' && use.fqcn.includes('\\')) {
+        const parent = use.fqcn.slice(0, use.fqcn.lastIndexOf('\\'))
+
+        target = resolvePsr4(parent, file, cwd, composerResolver) ?? phpFqcnToFile.get(parent)
+      }
+
+      if (target !== undefined && target !== file)
+        deps.add(target)
+    }
+
+    for (const ref of scanned.fqcnRefs) {
+      const target = resolvePsr4(ref, file, cwd, composerResolver) ?? phpFqcnToFile.get(ref)
+
+      if (target !== undefined && target !== file)
+        deps.add(target)
+    }
+
+    for (const req of scanned.requires) {
+      const target = resolvePhpRequire(file, req, cwd)
+
+      if (target !== undefined && target !== file)
+        deps.add(target)
+    }
+
+    if (scanned.namespace !== '') {
+      const siblings = phpNamespaceSymbols.get(scanned.namespace)
+
+      if (siblings !== undefined) {
+        for (const [symbol, target] of siblings) {
+          if (target === file || deps.has(target))
+            continue
+
+          const word = new RegExp(String.raw`(?<![\w$\\])${symbol}(?![\w$])`)
+
+          if (word.test(scanned.codeText))
+            deps.add(target)
+        }
+      }
+    }
+
+    importsByFile.set(file, [...deps].sort())
+    starReExportsByFile.set(file, [])
   }
 
   const importersSetByFile = new Map<string, Set<string>>()
