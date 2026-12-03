@@ -18,6 +18,21 @@ describe('render formats', () => {
     expect(render(shape([{ id: 1, email: 'a@b' }, { id: 2, email: 'c@d' }], 5, true), false, 'vertical')).toBe('-[ RECORD 1 ]\nid    | 1\nemail | a@b\n-[ RECORD 2 ]\nid    | 2\nemail | c@d')
   })
 
+  test('jsonl prints one JSON object per line and empty string for no rows', () => {
+    const out = render(shape(rows, 5, true), false, 'jsonl')
+    const lines = out.split('\n')
+
+    expect(lines).toHaveLength(2)
+    expect(JSON.parse(lines[0]!)).toEqual(rows[0])
+    expect(JSON.parse(lines[1]!)).toEqual(rows[1])
+    expect(render(shape([], 5, true), false, 'jsonl')).toBe('')
+  })
+
+  test('format json prints a JSON array of rows and [] for no rows', () => {
+    expect(JSON.parse(render(shape(rows, 5, true), false, 'json'))).toEqual(rows)
+    expect(JSON.parse(render(shape([], 5, true), false, 'json'))).toEqual([])
+  })
+
   test('json wins over a format, and no rows print nothing in tsv', () => {
     expect((JSON.parse(render(shape(rows, 5, true), true, 'csv')) as { rows: unknown[] }).rows).toHaveLength(2)
     expect(render(shape([], 5, true), false, 'tsv')).toBe('')

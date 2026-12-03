@@ -54,7 +54,7 @@ export function countSql(target: string, dialect: Dialect, where: string | undef
   return `select count(*) as count from ${quotedTable(target, dialect)}${whereOf(where)}`
 }
 
-async function detectLatestColumn(tx: Tx, dialect: Dialect, target: string): Promise<string | undefined> {
+export async function detectLatestColumn(tx: Tx, dialect: Dialect, target: string): Promise<string | undefined> {
   const [first, second] = target.split('.')
   const tableName = second ?? first!
   const schema = second === undefined ? undefined : first

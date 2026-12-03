@@ -22,15 +22,20 @@ bun install -g @kaynooo/cli-db
 | Command | What it does |
 | --- | --- |
 | `db "<sql>"` / `db query` | runs one read-only statement, as an argument or on stdin |
+| `db schema` | compact 1-shot map of all tables, columns, primary keys and foreign keys |
+| `db erd` | emits a Mermaid `erDiagram` (tables, columns with PK/FK/type annotations, and FK relationships); `--tables <list>` filters tables (comma-separated or repeated), `--json` prints `{ mermaid, tables, relations }` |
 | `db tables` | tables and views with an estimated row count (Postgres: outside the system schemas, MySQL: the connected database) |
-| `db sample <table>` | a few rows of a table (`-n`, `--where`), sensitive columns masked; `db count <table>` the number of rows |
+| `db sample <table>` | a few rows of a table (`-n`, `--where`, `--latest`, `--order`), sensitive columns masked; `db count <table>` the number of rows |
+| `db export <table>` | exports masked table rows as CSV (default), JSONL, or JSON (`--format csv\|jsonl\|json`, `--out <file>`, `--limit`/`-n`, `--where`, `--order`, `--latest`, `--unmask <cols>`); masking stays enforced by default |
 | `db describe <table>` | columns with type, nullability, default and primary key, then the indexes and foreign keys (`schema.table` to pick a schema, the database on MySQL); `--json` adds `indexes` and `foreignKeys` |
 | `db indexes [table]` | lists indexes across Postgres, MySQL/MariaDB and SQLite (`[sqlite-file] [table]` or `-f <file>` supported, plus `schema.table`), with index size and scan counts (`idx_scan`) on Postgres; flags unused indexes (Postgres: `idx_scan = 0`, non-primary, non-unique) and foreign keys missing a leading index; `--unused` and `--missing-fk` filter to those issues, `--json` prints `{ indexes, unused, missingFkIndexes }` |
 | `db search <text>` | tables and columns whose name contains the text, case insensitive, to find where a field lives |
 | `db explain "<sql>"` | the plan of one read without running it: `EXPLAIN` alone through the read-only guard (a statement not starting with SELECT, WITH, VALUES or TABLE, and a hand-written EXPLAIN or ANALYZE, are refused); `--analyze` runs the read to time it, inside the same rolled-back `READ ONLY` transaction (`EXPLAIN ANALYZE` on Postgres and MySQL 8.0.18+, `ANALYZE` on MariaDB, refused on an older MySQL) |
+| `db slow` | top slow queries from `pg_stat_statements` (Postgres) or `performance_schema.events_statements_summary_by_digest` (MySQL/MariaDB), with `-n`/`--limit`, `--sort total\|mean\|calls`, and `--json` |
+| `db bloat` | Postgres table dead-tuple counts, dead %, size, and last autovacuum/analyze from `pg_stat_user_tables`, with `-n`/`--limit`, `--sort dead\|ratio\|size`, and `--json` |
 | `db dbs` | databases the connection may open, with their size, the one read marked `current` |
 
-Options: `-n <rows>` (`--rows`, once `--limit`) caps the rows shown (20) and says when more were left out, `--all` shows up to 100 (the old default, so `-n` for more), `--raw` shows the columns masked by default, `--json` prints `{ columns, rows, truncated, masked }`, `--format tsv|csv|vertical` prints tab-separated values (tabs, newlines and backslashes escaped), RFC 4180 CSV or one `column | value` block per row, cells never truncated and the notes on stderr, `--timeout <duration>` (`500ms`, `30s`, `2m`; 30s) replaces the statement timeout, `-e <KEY>`, `-s <service>`, `-c <container>` and `-d <database>` pick the connection.
+Options: `-n <rows>` (`--rows`, once `--limit`) caps the rows shown (20) and says when more were left out, `--all` shows all rows with no cap, `--raw` shows the columns masked by default, `--unmask <cols>` selectively reveals named columns, `--json` prints `{ columns, rows, truncated, masked }`, `--format tsv|csv|jsonl|json|vertical` prints tab-separated values (tabs, newlines and backslashes escaped), RFC 4180 CSV, JSON Lines, a JSON array of rows, or one `column | value` block per row, cells never truncated and the notes on stderr, `--timeout <duration>` (`500ms`, `30s`, `2m`; 30s) replaces the statement timeout, `-e <KEY>`, `-s <service>`, `-c <container>`, `-f <file>` and `-d <database>` pick the connection.
 
 ## Safety
 

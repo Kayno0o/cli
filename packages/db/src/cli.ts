@@ -2,7 +2,10 @@
 
 import process from 'node:process'
 import { runCli } from '@kaynooo/cli-kit'
+import { bloat, slow } from './commands/diagnostics'
+import { erd } from './commands/erd'
 import { explain } from './commands/explain'
+import { exportTable } from './commands/export'
 import { indexes } from './commands/indexes'
 import { activity, ddl, diff, locks, migrations, schema, sizes } from './commands/inspect'
 import { query } from './commands/query'
@@ -17,14 +20,17 @@ process.exitCode = await runCli({
     'db "select count(*) from users"',
     ['db ./app.db "select count(*) from users"', 'query a local SQLite file directly'],
     ['db schema', 'compact map of all tables, columns, PKs, and FKs'],
+    ['db erd --tables users,orders', 'Mermaid erDiagram of the database schema'],
     ['db describe users', 'columns, indexes and foreign keys of a table'],
     ['db indexes --missing-fk', 'indexes, unused indexes (Postgres), and unindexed foreign keys'],
     ['db sample users --latest', 'newest rows of a table, sensitive columns masked'],
+    ['db export users --format jsonl --out users.jsonl', 'export masked table rows as CSV, JSONL or JSON'],
     ['db explain "select * from users where email = \'a\'"', 'the plan, nothing executed'],
   ],
   commands: {
     query: { run: query, summary: 'run one read-only statement (the default: db "<sql>" or db ./app.db "<sql>")' },
     schema: { run: schema, summary: 'compact 1-shot map of all tables, columns, primary keys, and foreign keys' },
+    erd: { run: erd, summary: 'emit a Mermaid erDiagram (tables, columns with PK/FK, and relationships)' },
     tables: { run: tables, summary: 'list tables and views with an estimated row count' },
     describe: { run: describe, summary: 'columns, indexes and foreign keys of a table (one connection)' },
     indexes: { run: indexes, summary: 'list indexes, unused indexes (Postgres), and foreign keys missing a leading index' },
@@ -32,8 +38,11 @@ process.exitCode = await runCli({
     search: { run: search, summary: 'find tables and columns whose name contains a text' },
     explain: { run: explain, summary: 'query plan of one read, run and timed with --analyze' },
     sample: { run: sample, summary: 'a few rows of a table (--latest / --order / --where), sensitive columns masked' },
+    export: { run: exportTable, summary: 'export masked table rows as CSV, JSONL, or JSON to stdout or --out <file>' },
     count: { run: count, summary: 'row count of a table, optionally matching --where' },
     sizes: { run: sizes, summary: 'tables ordered by disk size or row count' },
+    slow: { run: slow, summary: 'top slow queries (Postgres pg_stat_statements, MySQL/MariaDB performance_schema)' },
+    bloat: { run: bloat, summary: 'Postgres table dead-tuple and autovacuum/analyze summary' },
     activity: { run: activity, summary: 'active connections and running queries (Postgres/MySQL)' },
     locks: { run: locks, summary: 'active locks and transactions (Postgres/MySQL)' },
     migrations: { run: migrations, summary: 'applied migrations from auto-detected migration history table' },

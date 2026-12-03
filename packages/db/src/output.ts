@@ -44,7 +44,12 @@ export function shape(rows: Row[], limit: number, raw: boolean, exact = true, un
   return { columns: Object.keys(rows[0] ?? {}), rows: masked, total: rows.length, omitted: Number.isFinite(limit) ? Math.max(0, rows.length - limit) : 0, exact, truncated: Number.isFinite(limit) && rows.length > limit, masked: columns }
 }
 
-export type Format = 'tsv' | 'csv' | 'vertical'
+export type Format = 'tsv' | 'csv' | 'jsonl' | 'json' | 'vertical'
+
+export interface RenderOptions {
+  // Suffix appended to the masked-columns note (defaults to ' (--raw shows them)').
+  maskHint?: string
+}
 
 const TSV_ESCAPES: Record<string, string> = { '\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r' }
 const TSV_SPECIALS = /[\\\t\n\r]/g
@@ -66,7 +71,7 @@ function vertical(shown: Shown): string {
   return shown.rows.map((row, index) => [`-[ RECORD ${index + 1} ]`, ...shown.columns.map(column => `${column.padEnd(width)} | ${cell(row[column])}`)].join('\n')).join('\n')
 }
 
-function notes(shown: Shown): string[] {
+function notes(shown: Shown, maskHint = ' (--raw shows them)'): string[] {
   const lines: string[] = []
 
   if (shown.truncated && !shown.exact)
@@ -75,36 +80,52 @@ function notes(shown: Shown): string[] {
     lines.push(`... ${shown.omitted} more ${shown.omitted === 1 ? 'row' : 'rows'} not shown (${shown.total} in all, -n raises the cap)`)
 
   if (shown.masked.length > 0)
-    lines.push(`masked: ${shown.masked.join(', ')} (--raw shows them)`)
+    lines.push(`masked: ${shown.masked.join(', ')}${maskHint}`)
 
   return lines
 }
 
+function warnNotes(shown: Shown, maskHint?: string): void {
+  for (const note of notes(shown, maskHint))
+    warn(note)
+}
+
 // tsv and csv are data for another tool, so their cells are whole and the notes go to stderr.
-function delimited(shown: Shown, format: 'tsv' | 'csv'): string {
+function delimited(shown: Shown, format: 'tsv' | 'csv', maskHint?: string): string {
   const [separator, escape] = format === 'tsv' ? ['\t', tsvCell] as const : [',', csvCell] as const
 
-  for (const note of notes(shown))
-    warn(note)
+  warnNotes(shown, maskHint)
 
   return [shown.columns, ...shown.rows.map(row => shown.columns.map(column => row[column]))].map(line => line.map(escape).join(separator)).join('\n')
 }
 
-export function render(shown: Shown, json: boolean, format?: Format): string {
+export function render(shown: Shown, json: boolean, format?: Format, options: RenderOptions = {}): string {
   if (json)
     return jsonText({ columns: shown.columns, rows: shown.rows, ...(shown.exact ? { total: shown.total, omitted: shown.omitted } : {}), truncated: shown.truncated, masked: shown.masked }, jsonValue)
 
+  if (format === 'json') {
+    warnNotes(shown, options.maskHint)
+
+    return jsonText(shown.rows, jsonValue)
+  }
+
   if (shown.total === 0)
-    return format === 'tsv' || format === 'csv' ? '' : 'no rows'
+    return format === 'tsv' || format === 'csv' || format === 'jsonl' ? '' : 'no rows'
+
+  if (format === 'jsonl') {
+    warnNotes(shown, options.maskHint)
+
+    return shown.rows.map(row => JSON.stringify(row, jsonValue)).join('\n')
+  }
 
   if (format === 'tsv' || format === 'csv')
-    return delimited(shown, format)
+    return delimited(shown, format, options.maskHint)
 
   if (format === 'vertical')
-    return [vertical(shown), ...notes(shown)].join('\n')
+    return [vertical(shown), ...notes(shown, options.maskHint)].join('\n')
 
   return [table([
     shown.columns,
     ...shown.rows.map(row => shown.columns.map(column => cell(row[column]))),
-  ], { cellWidth: CELL_WIDTH }), ...notes(shown)].join('\n')
+  ], { cellWidth: CELL_WIDTH }), ...notes(shown, options.maskHint)].join('\n')
 }

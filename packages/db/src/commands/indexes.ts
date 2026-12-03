@@ -546,7 +546,7 @@ export async function indexes(args: string[]): Promise<number> {
 
   const showSchema = new Set([...audit.indexes.map(i => i.schema), ...audit.missingFkIndexes.map(fk => fk.schema)]).size > 1
   const hasStats = dialect === 'postgres' || audit.indexes.some(i => i.size !== undefined || i.scans !== undefined)
-  const delimited = values.format === 'tsv' || values.format === 'csv'
+  const delimited = values.format === 'tsv' || values.format === 'csv' || values.format === 'jsonl' || values.format === 'json'
   const colors = paint(process.stdout)
 
   if (onlyUnused && !onlyMissingFk) {

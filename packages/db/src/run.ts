@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { basename, extname, resolve } from 'node:path'
 import process from 'node:process'
-import { fail, warn } from '@kaynooo/cli-kit'
+import { Exit, fail, warn } from '@kaynooo/cli-kit'
 import { SQL } from 'bun'
 import { Database } from 'bun:sqlite'
 import { DEFAULT_ENV, DEFAULT_TIMEOUT_MS } from './args'
@@ -439,6 +439,9 @@ export async function withReadSession<T>(url: string, work: (tx: Tx, dialect: Di
     }, true)
   }
   catch (error) {
+    if (error instanceof Exit)
+      throw new Exit(scrub(error.message, url), error.code, error.hint === undefined ? undefined : scrub(error.hint, url))
+
     if (!(error instanceof Rollback))
       fail(messageOf(error, url), 1)
   }
@@ -495,6 +498,9 @@ export async function writeRows(url: string, statement: string, connect: Connect
     }, false)
   }
   catch (error) {
+    if (error instanceof Exit)
+      throw new Exit(scrub(error.message, url), error.code, error.hint === undefined ? undefined : scrub(error.hint, url))
+
     if (!(error instanceof Rollback))
       fail(messageOf(error, url), 1)
   }

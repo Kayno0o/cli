@@ -40,7 +40,8 @@ export function statementTimeout(values: { timeout?: string | undefined }): numb
 }
 
 // The rows flag every listing words alike (-n), --limit being the name it had before.
-const rows = { type: 'string', short: 'n', aliases: ['limit'], description: `show at most this many rows, the rest counted (${DEFAULT_LIMIT}), 0 for none` } as const
+export const rowsOption = { type: 'string', short: 'n', aliases: ['limit'], description: `show at most this many rows, the rest counted (${DEFAULT_LIMIT}), 0 for none` } as const
+const rows = rowsOption
 const all = { type: 'boolean', description: 'show all rows with no row cap', conflicts: ['rows'] } as const
 
 // The cap a listing shows: --all (uncapped), else -n, else the fallback.
@@ -60,7 +61,7 @@ export function unmaskSet(value: string | undefined): Set<string> | undefined {
   return names.length === 0 ? undefined : new Set(names)
 }
 
-const format = { type: 'string', choices: ['tsv', 'csv', 'vertical'], description: 'print the rows as tab-separated values, CSV (RFC 4180) or one `column | value` block per row, cells whole (a table by default)', conflicts: ['json'] } as const
+const format = { type: 'string', choices: ['tsv', 'csv', 'jsonl', 'json', 'vertical'], description: 'print the rows as tab-separated values, CSV (RFC 4180), JSON Lines, JSON array or one `column | value` block per row, cells whole (a table by default)', conflicts: ['json'] } as const
 
 // The catalog commands list names, types and sizes: no column of theirs is masked, so there is no --raw.
 export const catalogOptions = {
