@@ -201,10 +201,22 @@ it('takes origin\'s host when config.json names no forge', async () => {
 })
 
 describe('with a forge in config.json', () => {
-  const file = join(process.env.XDG_CONFIG_HOME!, 'kaynooo-cli', 'config.json')
+  let prevXdg: string | undefined
+  let xdg = ''
 
-  beforeEach(async () => Bun.write(file, JSON.stringify({ forge: 'git.public.example' })))
-  afterEach(async () => Bun.file(file).delete())
+  beforeEach(async () => {
+    prevXdg = process.env.XDG_CONFIG_HOME
+    xdg = tempDir('changelog-xdg-')
+    process.env.XDG_CONFIG_HOME = xdg
+    await Bun.write(join(xdg, 'kaynooo-cli', 'config.json'), JSON.stringify({ forge: 'git.public.example' }))
+  })
+
+  afterEach(() => {
+    if (prevXdg === undefined)
+      delete process.env.XDG_CONFIG_HOME
+    else
+      process.env.XDG_CONFIG_HOME = prevXdg
+  })
 
   it('links a repo off GitHub to that forge, origin being its private address', async () => {
     const { dir, git } = await bareRepo()
@@ -216,17 +228,12 @@ describe('with a forge in config.json', () => {
 
   it('takes the token of the tea login for origin\'s private address, tea knowing no public one', async () => {
     const { dir, git } = await bareRepo()
-    const tea = join(process.env.XDG_CONFIG_HOME!, 'tea', 'config.yml')
+    const tea = join(xdg, 'tea', 'config.yml')
 
     await git('remote', 'add', 'origin', 'git@git.private.example:owner/repo.git')
     await Bun.write(tea, 'logins:\n    - name: other\n      url: https://git.other.example\n      token: other-token\n      default: false\n    - name: private\n      url: https://git.private.example\n      token: private-token\n      default: false\n      ssh_host: git.private.example\n')
 
-    try {
-      expect(await inside(dir, async () => resolveConfig({}))).toMatchObject({ baseUrl: 'git.public.example', token: 'private-token' })
-    }
-    finally {
-      await Bun.file(tea).delete()
-    }
+    expect(await inside(dir, async () => resolveConfig({}))).toMatchObject({ baseUrl: 'git.public.example', token: 'private-token' })
   })
 
   it('sends a repo on github.com to GitHub', async () => {
@@ -262,14 +269,20 @@ it('parses GitLab nested subgroups and scp-with-port remotes', async () => {
 
 it('uses GitLab commit and release URLs and reads glab YAML-tagged tokens', async () => {
   const { dir, git } = await bareRepo()
-  const glab = join(process.env.XDG_CONFIG_HOME!, 'glab-cli', 'config.yml')
+  const prevXdg = process.env.XDG_CONFIG_HOME
+  const prevGlab = process.env.GLAB_CONFIG_DIR
+  const xdg = tempDir('changelog-xdg-')
+  const glab = join(xdg, 'glab-cli', 'config.yml')
 
-  await git('remote', 'add', 'origin', 'git@gitlab.com:group/sub/repo.git')
-  await git('commit', '--allow-empty', '-m', 'feat: gitlab support')
-  await git('tag', 'v1.0.0')
-  await Bun.write(glab, 'hosts:\n  gitlab.com:\n    token: !!null glpat-tagged-token\n')
+  process.env.XDG_CONFIG_HOME = xdg
+  process.env.GLAB_CONFIG_DIR = join(xdg, 'glab-cli')
 
   try {
+    await git('remote', 'add', 'origin', 'git@gitlab.com:group/sub/repo.git')
+    await git('commit', '--allow-empty', '-m', 'feat: gitlab support')
+    await git('tag', 'v1.0.0')
+    await Bun.write(glab, 'hosts:\n  gitlab.com:\n    token: !!null glpat-tagged-token\n')
+
     const { config, md } = await inside(dir, async () => generate({ to: 'v1.0.0' }))
 
     expect(config).toMatchObject({ provider: 'gitlab', repo: 'group/sub/repo', token: 'glpat-tagged-token' })
@@ -278,9 +291,14 @@ it('uses GitLab commit and release URLs and reads glab YAML-tagged tokens', asyn
     expect(newReleaseUrl(config)).toBe('https://gitlab.com/group/sub/repo/-/releases/new?tag_name=v1.0.0')
   }
   finally {
-    try {
-      await Bun.file(glab).delete()
-    }
-    catch {}
+    if (prevXdg === undefined)
+      delete process.env.XDG_CONFIG_HOME
+    else
+      process.env.XDG_CONFIG_HOME = prevXdg
+
+    if (prevGlab === undefined)
+      delete process.env.GLAB_CONFIG_DIR
+    else
+      process.env.GLAB_CONFIG_DIR = prevGlab
   }
 })

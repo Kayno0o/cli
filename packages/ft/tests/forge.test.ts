@@ -1,7 +1,10 @@
 import { join } from 'node:path'
 import process from 'node:process'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { tempDirs } from '@kaynooo/cli-kit/test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { ghLogins, glabLogins, originHost, parseRemote, parseRepoSpec, redactUrl, resolveHostAlias, teaLogins } from '../src/provider'
+
+const tempDir = tempDirs()
 
 describe('parseRemote and originHost', () => {
   test('reads host and repo from scp, ssh, https, and nested GitLab groups', () => {
@@ -66,13 +69,22 @@ describe('config token parsers', () => {
 })
 
 describe('resolveHostAlias with forgeSsh', () => {
-  const configFile = join(process.env.XDG_CONFIG_HOME!, 'kaynooo-cli', 'config.json')
+  let prevXdg: string | undefined
+  let configFile = ''
 
-  afterEach(async () => {
-    try {
-      await Bun.file(configFile).delete()
-    }
-    catch {}
+  beforeEach(() => {
+    prevXdg = process.env.XDG_CONFIG_HOME
+    const xdg = tempDir('ft-forge-xdg-')
+
+    process.env.XDG_CONFIG_HOME = xdg
+    configFile = join(xdg, 'kaynooo-cli', 'config.json')
+  })
+
+  afterEach(() => {
+    if (prevXdg === undefined)
+      delete process.env.XDG_CONFIG_HOME
+    else
+      process.env.XDG_CONFIG_HOME = prevXdg
   })
 
   test('resolves an SSH alias when forgeSsh is a string address', async () => {
