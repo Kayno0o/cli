@@ -187,8 +187,13 @@ function lineIndentAt(text: string, pos: number): string {
   return INDENT.exec(text.slice(lineStartOf(text, pos), pos))?.[0] ?? ''
 }
 
+// A JSON.stringify replacer: the call throws on a bigint, so it goes out as a raw number that keeps every digit.
+export function rawBigint(_key: string, value: unknown): unknown {
+  return typeof value === 'bigint' ? (JSON as unknown as { rawJSON: (text: string) => unknown }).rawJSON(String(value)) : value
+}
+
 function formatValue(value: unknown, indent: string): string {
-  return JSON.stringify(value, undefined, 2).replaceAll('\n', `\n${indent}`)
+  return JSON.stringify(value, rawBigint, 2).replaceAll('\n', `\n${indent}`)
 }
 
 function childIndentOf(text: string, node: JsoncObject): string {
@@ -328,12 +333,12 @@ export function patchJsonc(source: string, before: Record<string, unknown>, afte
   const root = readValue(source, 0)
 
   if (root?.kind !== 'object')
-    return `${JSON.stringify(after, undefined, 2)}\n`
+    return `${JSON.stringify(after, rawBigint, 2)}\n`
 
   const edits: Edit[] = []
 
   if (!diffObject(source, root, before, after, edits))
-    return `${JSON.stringify(after, undefined, 2)}\n`
+    return `${JSON.stringify(after, rawBigint, 2)}\n`
 
   if (edits.length === 0)
     return source
@@ -346,7 +351,7 @@ export function patchJsonc(source: string, before: Record<string, unknown>, afte
     patched = `${patched.slice(0, edit.start)}${edit.text}${patched.slice(edit.end)}`
 
   try {
-    const canonical: unknown = JSON.parse(JSON.stringify(after))
+    const canonical: unknown = JSON.parse(JSON.stringify(after, rawBigint))
     const reparsed: unknown = Bun.JSONC.parse(patched)
 
     if (Bun.deepEquals(reparsed, canonical, true))
@@ -354,5 +359,5 @@ export function patchJsonc(source: string, before: Record<string, unknown>, afte
   }
   catch {}
 
-  return `${JSON.stringify(after, undefined, 2)}\n`
+  return `${JSON.stringify(after, rawBigint, 2)}\n`
 }

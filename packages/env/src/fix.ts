@@ -1,9 +1,8 @@
 import { chmod, chown, lstat, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { compose } from '@kaynooo/cli-kit'
+import { compose, writeAtomic } from '@kaynooo/cli-kit'
 import { isInlineSecret } from './audit'
 import { entries, formatAssignment, parseDotenv, serializeDotenv, setLine, unquotable } from './dotenv'
-import { writeAtomic } from './files'
 
 export interface Left {
   key: string

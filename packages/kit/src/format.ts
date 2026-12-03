@@ -1,5 +1,6 @@
 import process from 'node:process'
 import { truncate as cut } from '@kaynooo/utils/text'
+import { rawBigint } from './jsonc'
 import { outputMode } from './mode'
 import { paint, role, takesControlCodes } from './style'
 import { cutToWidth } from './text'
@@ -145,7 +146,7 @@ function narrow(rows: string[][], widths: number[], limit: number): string[][] {
 
 // The JSON of `value`: indented by two spaces for a person or a log, on one line for an agent, which pays for every indent.
 export function jsonText(value: unknown, replacer?: (key: string, value: unknown) => unknown, { stream = process.stdout, env = process.env }: Pick<TableSettings, 'stream' | 'env'> = {}): string {
-  return JSON.stringify(value, replacer, outputMode(stream, env) === 'agent' ? undefined : 2)
+  return JSON.stringify(value, replacer ?? rawBigint, outputMode(stream, env) === 'agent' ? undefined : 2)
 }
 
 // What a `--json` flag prints, through `jsonText`, on stdout.

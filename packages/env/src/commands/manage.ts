@@ -1,9 +1,9 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import { randomBytes, randomUUID } from 'node:crypto'
 import process from 'node:process'
-import { badUsage, fail, jsonOption, parse, printJson, role, wholeNumber } from '@kaynooo/cli-kit'
+import { badUsage, fail, jsonOption, parse, printJson, role, wholeNumber, writeAtomic } from '@kaynooo/cli-kit'
 import { entries, formatAssignment, parseDotenv, serializeDotenv, setLine, unquotable } from '../dotenv'
-import { assertDotenvName, envFiles, loadKnown, readEnv, TEMPLATE, withLocks, writeAtomic, writeEnv } from '../files'
+import { assertDotenvName, envFiles, loadKnown, readEnv, TEMPLATE, withLocks, writeEnv } from '../files'
 import { credentialPasswords, findSecrets, isSecretKey, maskValue } from '../mask'
 import { parseStructured, structuredFormat } from '../structured'
 
