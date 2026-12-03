@@ -1,7 +1,8 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import type { Page } from 'playwright-core'
+import type { NetworkTracker, PerfEntry } from './perf'
 import type { Finding } from './report'
-import type { DomFinding } from './types'
+import type { DomFinding, InPagePerf } from './types'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import process from 'node:process'
@@ -10,6 +11,7 @@ import { badUsage, jsonOption, marked, parse, printJson, problem, role } from '@
 import { launch, matchesBlock, open, PHONE_WIDTH, redirectedTo, SESSION_OPTIONS, sessionOf, shoot, targetOf } from './browser'
 import { fontFindings } from './fonts'
 import { beforeLoad, inPage } from './inpage'
+import { buildPerfEntry, perfLines, trackNetwork } from './perf'
 import { findingLines, printLines, viewportsOf } from './report'
 
 const KINDS = ['redirect', 'overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered', 'a11y', 'head'] as const
@@ -24,7 +26,7 @@ const USAGE = `page check <file|url>...
 
 Opens each HTML file or URL in a local Chromium at every viewport (parallel contexts per target), writes a full-page PNG per viewport (into the cache folder by default, or into --out; skip with --no-shots) and prints its path, then a <target> <width>px <kind> line per kind found with its defects under it.
 Kinds: redirect, overflow, console, request, font, contrast, tap-target, padding, wrap, clip, spill, overlap, text-size, stretch, double-border, image (broken or oversized raster, broken/empty inline svg), layout-shift, covered (a control another element takes the click from), a11y (missing img alt, unlabeled inputs, nameless buttons/links, skipped headings, multiple h1, duplicate ids, broken #anchor links), head (missing title, non-UTF-8 charset, missing or zoom-blocking viewport, empty meta description).
-Viewports take W, WxH, or WxH@2x (default: 1440,400). Use --dark, -k/--insecure, --scroll, --block <pattern>, --ignore <selector>, --wait-for <selector>, --delay <ms>, and ordered --click/--hover/--fill/--focus to inspect interactive or dark-mode states.
+Viewports take W, WxH, or WxH@2x (default: 1440,400). Use --perf to also report Navigation Timing (TTFB, DCL, Load), LCP, CLS, asset transfer weight and render-blocking resources. Use --dark, -k/--insecure, --scroll, --block <pattern>, --ignore <selector>, --wait-for <selector>, --delay <ms>, and ordered --click/--hover/--fill/--focus to inspect interactive or dark-mode states.
 Chromium comes from PAGE_CHROMIUM, ~/.cache/ms-playwright or /usr/bin, never downloaded.
 
 Exits 0 when nothing is found, 1 when something is, 2 on a usage error or when a target would not load.`
@@ -36,9 +38,10 @@ const OPTIONS = {
   'only': { type: 'string', description: `run only these kinds, comma separated: ${KINDS.join(', ')}` },
   'skip': { type: 'string', description: `kinds left out, comma separated: ${KINDS.join(', ')}` },
   'ignore': { type: 'string', multiple: true, description: 'CSS selector of elements (and descendants) excluded from DOM, font and contrast checks, repeatable' },
+  'perf': { type: 'boolean', description: 'collect navigation timing (TTFB, DCL, Load), LCP, CLS, asset transfer weight and render-blocking resources' },
   'all': { type: 'boolean', description: 'print all findings per kind instead of capping at 10' },
   ...SESSION_OPTIONS,
-  'json': jsonOption('{shots: [{target, width, path}], findings: [{target, width, kind, selector, message}], failed: [{target, error}]}'),
+  'json': jsonOption('{shots: [{target, width, path}], findings: [{target, width, kind, selector, message}], failed: [{target, error}], perf?: [{target, width, ...}]}'),
 } as const
 
 interface Shot {
@@ -128,6 +131,7 @@ export async function check(args: string[]): Promise<number> {
   const runDom = [...active].some(kind => DOM_KINDS.has(kind))
   const runFont = active.has('font')
   const runContrast = active.has('contrast')
+  const runPerf = values.perf === true
   const noShots = values['no-shots'] === true
   const ignores = values.ignore ?? []
   const targets = positionals.map(given => targetOf(given, values.out))
@@ -135,6 +139,7 @@ export async function check(args: string[]): Promise<number> {
   const shots: Shot[] = []
   const findings: Finding[] = []
   const failed: { target: string, error: string }[] = []
+  const perf: PerfEntry[] = []
   const path = role('path', process.stdout)
   const browser = await launch()
 
@@ -142,12 +147,18 @@ export async function check(args: string[]): Promise<number> {
     for (const target of targets) {
       const perViewport = await Promise.all(viewports.map(async (vp) => {
         const heard: Omit<Finding, 'target' | 'width'>[] = []
+        let network: NetworkTracker | undefined
         let loaded
 
         try {
           loaded = await open(browser, target.url, vp, session, async (page) => {
             listen(page, heard, session.blocks)
             await beforeLoad(page, 'measure', 'watchShifts')
+
+            if (runPerf) {
+              network = trackNetwork(page)
+              await beforeLoad(page, 'measure', 'watchPerf')
+            }
           })
         }
         catch (error) {
@@ -185,6 +196,17 @@ export async function check(args: string[]): Promise<number> {
             if (ignores.length > 0)
               await inPage(page, 'measure', 'unmarkIgnored')
           }
+          let perfEntry: PerfEntry | undefined
+
+          if (runPerf && network !== undefined) {
+            const [inPagePerf, networkAssets] = await Promise.all([
+              inPage<InPagePerf>(page, 'measure', 'measurePerf'),
+              network.collect(),
+            ])
+
+            perfEntry = buildPerfEntry(target.label, vp.width, landed, inPagePerf, networkAssets)
+          }
+
           let shot: Shot | undefined
 
           if (!noShots) {
@@ -195,7 +217,7 @@ export async function check(args: string[]): Promise<number> {
             shot = { target: target.label, width: vp.width, path: file }
           }
 
-          return { ok: true as const, width: vp.width, shot, found: [...heard, ...measured] }
+          return { ok: true as const, width: vp.width, shot, found: [...heard, ...measured], perf: perfEntry }
         }
         finally {
           await context.close()
@@ -222,6 +244,9 @@ export async function check(args: string[]): Promise<number> {
             console.log(path(entry.shot.path))
         }
 
+        if (entry.perf !== undefined)
+          perf.push(entry.perf)
+
         for (const finding of entry.found) {
           const key = `${finding.kind}|${finding.selector ?? ''}|${finding.message}`
 
@@ -239,10 +264,13 @@ export async function check(args: string[]): Promise<number> {
   }
 
   if (values.json) {
-    printJson({ shots, findings, failed })
+    printJson(runPerf ? { shots, findings, failed, perf } : { shots, findings, failed })
   }
   else {
     printLines(findingLines(findings, process.stdout, values.all === true))
+
+    if (runPerf)
+      printLines(perfLines(perf, process.stdout))
 
     for (const { target, error } of failed)
       problem(`${target} would not load`, error)

@@ -61,3 +61,31 @@ export interface CompareInput {
   // Largest per-channel difference two pixels may show and still count as the same.
   threshold: number
 }
+
+export interface InPageResource {
+  url: string
+  initiatorType: string
+  transferSize: number
+  encodedBodySize: number
+  decodedBodySize: number
+  renderBlocking: boolean
+}
+
+export interface DomBlockingResource {
+  url: string
+  type: 'script' | 'stylesheet'
+}
+
+export interface InPagePerf {
+  ttfb: number | null
+  domContentLoaded: number | null
+  load: number | null
+  lcp: number | null
+  lcpElement: string | null
+  cls: number
+  docTransferSize: number
+  docEncodedSize: number
+  docDecodedSize: number
+  resources: InPageResource[]
+  domBlocking: DomBlockingResource[]
+}

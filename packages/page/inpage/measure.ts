@@ -1,4 +1,4 @@
-import type { DomFinding, FontSample, LayoutBox } from '../src/types'
+import type { DomBlockingResource, DomFinding, FontSample, InPagePerf, InPageResource, LayoutBox } from '../src/types'
 
 // Runs in the page: src/inpage.ts sends this file's transpiled source with a call to one of its exports, so it may import types alone.
 
@@ -77,8 +77,15 @@ interface ShiftState {
   node: Node | null
 }
 
+interface PerfState {
+  lcp: number | null
+  lcpElement: string | null
+  observer: PerformanceObserver | null
+}
+
 declare global {
   var __pageShifts: ShiftState | undefined
+  var __pagePerf: PerfState | undefined
 }
 
 /** Added before the page loads: keeps the cumulative layout shift score (its worst session window) and the node that moved most in it. */
@@ -127,6 +134,117 @@ export function watchShifts(): void {
     }).observe({ type: 'layout-shift', buffered: true })
   }
   catch {}
+}
+
+type LcpEntry = PerformanceEntry & { element?: Element | null }
+type ResourceTimingEntry = PerformanceResourceTiming & { renderBlockingStatus?: string }
+
+function recordLcp(state: PerfState, entries: PerformanceEntryList): void {
+  for (const entry of entries as LcpEntry[]) {
+    state.lcp = Math.round(entry.startTime)
+    state.lcpElement = entry.element instanceof Element ? describe(entry.element) : null
+  }
+}
+
+/** Added before the page loads: tracks the latest Largest Contentful Paint entry. */
+export function watchPerf(): void {
+  const state: PerfState = { lcp: null, lcpElement: null, observer: null }
+
+  globalThis.__pagePerf = state
+
+  try {
+    const observer = new PerformanceObserver((list) => {
+      recordLcp(state, list.getEntries())
+    })
+
+    observer.observe({ type: 'largest-contentful-paint', buffered: true })
+    state.observer = observer
+  }
+  catch {}
+}
+
+const JS_MIME = /^(?:text|application)\/(?:java|ecma)script$/i
+
+function domBlockingResources(): DomBlockingResource[] {
+  const blocking: DomBlockingResource[] = []
+  const seen = new Set<string>()
+
+  for (const link of document.querySelectorAll('link[rel~="stylesheet"][href]')) {
+    const el = link as HTMLLinkElement
+
+    if (el.disabled || el.href === '' || seen.has(el.href))
+      continue
+
+    const media = el.media.trim()
+
+    if (media !== '' && media.toLowerCase() !== 'all' && !matchMedia(media).matches)
+      continue
+
+    seen.add(el.href)
+    blocking.push({ url: el.href, type: 'stylesheet' })
+  }
+
+  for (const script of document.head?.querySelectorAll('script[src]') ?? []) {
+    const el = script as HTMLScriptElement
+
+    if (el.async || el.defer || el.src === '' || seen.has(el.src))
+      continue
+
+    const type = el.type.trim()
+
+    if (type !== '' && !JS_MIME.test(type))
+      continue
+
+    seen.add(el.src)
+    blocking.push({ url: el.src, type: 'script' })
+  }
+
+  return blocking
+}
+
+/** Collects navigation timing, LCP, CLS, resource timing entries and DOM render-blocking assets. */
+export async function measurePerf(): Promise<InPagePerf> {
+  const state = globalThis.__pagePerf
+
+  if (state?.observer !== null && state?.observer !== undefined)
+    recordLcp(state, state.observer.takeRecords())
+
+  // Give the browser two paint frames to emit an initial LCP entry if none has arrived yet.
+  if (state !== undefined && state.lcp === null) {
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+
+    if (state.observer !== null)
+      recordLcp(state, state.observer.takeRecords())
+  }
+
+  const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+  const ttfb = nav === undefined ? null : Math.max(0, Math.round(nav.responseStart))
+  const domContentLoaded = nav === undefined ? null : Math.max(0, Math.round(nav.domContentLoadedEventEnd))
+  const load = nav === undefined ? null : Math.max(0, Math.round(nav.loadEventEnd > 0 ? nav.loadEventEnd : nav.domComplete))
+  const cls = Math.round((globalThis.__pageShifts?.score ?? 0) * 1000) / 1000
+
+  const resources: InPageResource[] = (performance.getEntriesByType('resource') as ResourceTimingEntry[]).map(entry => ({
+    url: entry.name,
+    initiatorType: entry.initiatorType,
+    transferSize: Math.max(0, Math.round(entry.transferSize)),
+    encodedBodySize: Math.max(0, Math.round(entry.encodedBodySize)),
+    decodedBodySize: Math.max(0, Math.round(entry.decodedBodySize)),
+    renderBlocking: entry.renderBlockingStatus === 'blocking',
+  }))
+
+  return {
+    ttfb,
+    domContentLoaded,
+    load,
+    lcp: state?.lcp ?? null,
+    lcpElement: state?.lcpElement ?? null,
+    cls,
+    docTransferSize: nav === undefined ? 0 : Math.max(0, Math.round(nav.transferSize)),
+    docEncodedSize: nav === undefined ? 0 : Math.max(0, Math.round(nav.encodedBodySize)),
+    docDecodedSize: nav === undefined ? 0 : Math.max(0, Math.round(nav.decodedBodySize)),
+    resources,
+    domBlocking: domBlockingResources(),
+  }
 }
 
 function describe(element: Element): string {
