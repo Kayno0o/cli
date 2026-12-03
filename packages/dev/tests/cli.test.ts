@@ -205,6 +205,31 @@ describe('dev jwt', () => {
     expect(dev(['jwt', SAMPLE, '--verify', '--secret-env', 'UNSET_JWT_SECRET_XYZ']).code).toBe(1)
     expect(dev(['jwt', SAMPLE, '--verify', '--secret-file', '/nonexistent-jwt-secret']).code).toBe(1)
   })
+
+  test('refuses an empty secret from --secret, --secret-env or --secret-file, to sign and to verify', () => {
+    const dir = temp('dev-jwt-empty-')
+    const emptyFile = join(dir, 'empty.key')
+    const newlineFile = join(dir, 'newline.key')
+
+    writeFileSync(emptyFile, '')
+    writeFileSync(newlineFile, '\n')
+
+    const sources = [['--secret', ''], ['--secret-env', 'JWT_EMPTY'], ['--secret-file', emptyFile], ['--secret-file', newlineFile]]
+
+    for (const source of sources) {
+      const signed = dev(['jwt', '--sign', '{"sub":"x"}', ...source], undefined, { JWT_EMPTY: '' })
+
+      expect(signed).toMatchObject({ code: 2, out: '', err: expect.stringContaining('empty') })
+
+      const verified = dev(['jwt', SAMPLE, '--verify', ...source], undefined, { JWT_EMPTY: '' })
+
+      expect(verified).toMatchObject({ code: 2, out: '', err: expect.stringContaining('empty') })
+    }
+  })
+
+  test('--secret help points to --secret-env and --secret-file', () => {
+    expect(dev(['jwt', '--help']).out).toMatch(/--secret <value> .*visible in ps.*--secret-env/)
+  })
 })
 
 describe('dev ts', () => {

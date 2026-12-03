@@ -91,7 +91,7 @@ const JWT_OPTIONS = {
   'sign': { type: 'string', optional: { bare: '', accepts: STDIN_OR_VALUE }, conflicts: ['verify'], description: 'sign a JSON object payload (argument or stdin when omitted) into a JWT' },
   'alg': { type: 'string', choices: JWT_ALGORITHMS, description: 'HMAC algorithm for --sign (default HS256)' },
   'exp': { type: 'string', description: 'expiry duration from now for --sign, e.g. 60s, 30m, 1h or 7d' },
-  'secret': { type: 'string', conflicts: ['secret-env', 'secret-file'], description: 'HMAC secret for --verify or --sign (use "-" to prompt or read stdin)' },
+  'secret': { type: 'string', conflicts: ['secret-env', 'secret-file'], description: 'HMAC secret for --verify or --sign, visible in ps: prefer --secret-env or --secret-file ("-" prompts or reads stdin)' },
   'secret-env': { type: 'string', conflicts: ['secret', 'secret-file'], description: 'read the HMAC secret from this environment variable' },
   'secret-file': { type: 'string', conflicts: ['secret', 'secret-env'], description: 'read the HMAC secret from this file' },
   'zone': ZONE_OPTION,
@@ -105,6 +105,15 @@ interface SecretFlags {
 }
 
 async function loadJwtSecret(flags: SecretFlags, stdinTakenByInput: boolean): Promise<string> {
+  const secret = await readJwtSecret(flags, stdinTakenByInput)
+
+  if (secret === '')
+    badUsage('the secret is empty; an empty HMAC key signs and verifies anything')
+
+  return secret
+}
+
+async function readJwtSecret(flags: SecretFlags, stdinTakenByInput: boolean): Promise<string> {
   const secretEnv = flags['secret-env']
 
   if (secretEnv !== undefined)
