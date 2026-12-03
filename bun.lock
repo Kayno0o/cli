@@ -63,7 +63,7 @@
     },
     "packages/dev": {
       "name": "@kaynooo/cli-dev",
-      "version": "0.12.0",
+      "version": "0.13.0",
       "bin": {
         "dev": "./dist/cli.js",
       },
