@@ -53,7 +53,7 @@
     },
     "packages/db": {
       "name": "@kaynooo/cli-db",
-      "version": "0.17.0",
+      "version": "0.17.1",
       "bin": {
         "db": "./dist/cli.js",
       },
