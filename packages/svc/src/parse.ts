@@ -1,5 +1,7 @@
 import { Buffer } from 'node:buffer'
-import { formatSeconds, maskText, stripAnsi, truncate } from '@kaynooo/cli-kit'
+import { maskLine } from '@kaynooo/cli-env/mask'
+import { Redactor } from '@kaynooo/cli-env/redactor'
+import { formatSeconds, stripAnsi, truncate } from '@kaynooo/cli-kit'
 
 export interface UnitInfo {
   unit: string
@@ -67,8 +69,7 @@ const TIMERS_FOOTER = /^\d+ timers listed/
 const UINT64_MAX = '18446744073709551615'
 const EXEC_ARGV = /argv\[\]=([^;]+)/
 const EXEC_PATH = /path=([^;\s]+)/
-const PEM_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/
-const PEM_END = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/
+const TRAILING_NEWLINE = /\n$/
 
 const PRIORITY_NAMES: Record<number, string> = {
   0: 'emerg',
@@ -81,8 +82,6 @@ const PRIORITY_NAMES: Record<number, string> = {
   7: 'debug',
 }
 
-// Matches common error messages while skipping "0 errors" / "no errors".
-const ERROR_PATTERN = /(?<!\b(?:0|no) )\berrors?\b|\b(?:err|fatal|panic|critical|crit|traceback|failed|failure|refused|denied|timeout|timed out|oom|killed|oomkilled|segfault|segmentation fault|unhandled|uncaught)\b|\w*exception\b|\bERR_\w+|\bE(?:CONN|ADDR|NOENT|ACCES|PIPE|TIMEDOUT|HOSTUNREACH|NETUNREACH|MFILE|NOMEM|NOSPC)\w*/i
 const TIMESTAMP_PATTERN = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}[/-][A-Za-z]{3}[/-]\d{4}:\d{2}:\d{2}:\d{2}(?: [+-]\d{4})?|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?/g
 const IDENTIFIER_PATTERN = /\b(?:[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|0x[\da-f]+|[\da-f]{12,})\b/gi
 const NUMBER_PATTERN = /\d+/g
@@ -117,7 +116,7 @@ export function parseUnits(output: string): UnitInfo[] {
       load: String(row.load ?? ''),
       active: String(row.active ?? ''),
       sub: String(row.sub ?? ''),
-      description: String(row.description ?? ''),
+      description: maskLine(String(row.description ?? '')),
     })).filter(unit => unit.unit !== '')
   }
 
@@ -139,7 +138,7 @@ export function parseUnits(output: string): UnitInfo[] {
       load: match[2]!,
       active: match[3]!,
       sub: match[4]!,
-      description: (match[5] ?? '').trim(),
+      description: maskLine((match[5] ?? '').trim()),
     })
   }
 
@@ -241,7 +240,7 @@ export function parseShow(output: string, nowMs = Date.now()): UnitDetail {
 
   return {
     unit: props.get('Id') ?? '',
-    description: props.get('Description') ?? '',
+    description: maskLine(props.get('Description') ?? ''),
     load: props.get('LoadState') ?? '',
     active,
     sub: props.get('SubState') ?? '',
@@ -252,7 +251,7 @@ export function parseShow(output: string, nowMs = Date.now()): UnitDetail {
     activeSince: activeSinceRaw,
     uptimeSeconds,
     fragmentPath: nonEmpty(props.get('FragmentPath')),
-    execStart: execStartRaw === undefined ? undefined : maskText(execStartRaw),
+    execStart: execStartRaw === undefined ? undefined : maskLine(execStartRaw),
     restarts: parseOptionalInt(props.get('NRestarts')) ?? 0,
     result: nonEmpty(props.get('Result')),
     exitCode,
@@ -398,7 +397,6 @@ function decodeJournalMessage(value: unknown): string {
 /** Parses `journalctl -o json` NDJSON lines into structured `JournalEntry` items. */
 export function parseJournalJson(output: string, redact = true): JournalEntry[] {
   const entries: JournalEntry[] = []
-  const redactor = redact ? new LineRedactor() : undefined
 
   for (const rawLine of output.split('\n')) {
     const trimmed = rawLine.trim()
@@ -435,7 +433,7 @@ export function parseJournalJson(output: string, redact = true): JournalEntry[] 
     const pid = Number.isInteger(pidNum) && pidNum > 0 ? pidNum : undefined
     const identifier = String(record.SYSLOG_IDENTIFIER ?? record._COMM ?? '')
     const rawMessage = decodeJournalMessage(record.MESSAGE)
-    const message = redactor === undefined ? rawMessage : redactor.redactText(rawMessage)
+    const message = redact ? redactMessage(rawMessage) : rawMessage
 
     entries.push({
       timestamp,
@@ -451,36 +449,11 @@ export function parseJournalJson(output: string, redact = true): JournalEntry[] 
   return entries
 }
 
-/** Stateful line-by-line redactor built on `maskText` that also suppresses multi-line PEM private keys. */
-export class LineRedactor {
-  private inKey = false
+// One journal message masked on its own, so a key block left open in one message hides nothing of the next.
+function redactMessage(message: string): string {
+  const redactor = new Redactor()
 
-  redactLine(line: string): string {
-    const opens = PEM_BEGIN.test(line)
-    const closes = PEM_END.test(line)
-
-    if (opens && closes)
-      return maskText(line)
-
-    if (opens) {
-      this.inKey = true
-
-      return maskText(line)
-    }
-
-    if (this.inKey) {
-      if (closes)
-        this.inKey = false
-
-      return '***'
-    }
-
-    return maskText(line)
-  }
-
-  redactText(text: string): string {
-    return !text.includes('\n') ? this.redactLine(text) : text.split('\n').map(line => this.redactLine(line)).join('\n')
-  }
+  return (redactor.push(`${message}\n`) + redactor.end()).replace(TRAILING_NEWLINE, '')
 }
 
 function errorShape(line: string): string {
@@ -492,11 +465,9 @@ function errorShape(line: string): string {
     .trim()
 }
 
-/** Deduplicates error lines (collapsing timestamps, UUIDs and numbers), preserving order of latest occurrences with secrets redacted. */
-export function dedupeErrors(lines: readonly string[], limit: number, options: { matchOnly?: boolean, redact?: boolean } = {}): ErrorLine[] {
-  const { matchOnly = false, redact = true } = options
+/** Deduplicates error lines (collapsing timestamps, UUIDs and numbers), preserving order of latest occurrences. The lines come masked from `parseJournalJson`. */
+export function dedupeErrors(lines: readonly string[], limit: number): ErrorLine[] {
   const seen = new Map<string, ErrorLine>()
-  const redactor = redact ? new LineRedactor() : undefined
 
   for (const raw of lines) {
     const cleaned = stripAnsi(raw).trim()
@@ -504,20 +475,12 @@ export function dedupeErrors(lines: readonly string[], limit: number, options: {
     if (cleaned === '')
       continue
 
-    if (matchOnly && !ERROR_PATTERN.test(cleaned))
-      continue
-
-    const redacted = redactor === undefined ? cleaned : redactor.redactLine(cleaned)
-
-    if (redacted === '***')
-      continue
-
-    const shape = errorShape(redacted)
+    const shape = errorShape(cleaned)
     const previous = seen.get(shape)
 
     seen.delete(shape)
     seen.set(shape, {
-      line: truncate(redacted, MAX_ERROR_WIDTH),
+      line: truncate(cleaned, MAX_ERROR_WIDTH),
       count: (previous?.count ?? 0) + 1,
     })
   }

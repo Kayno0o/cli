@@ -190,6 +190,43 @@ describe('maskLine keyword values', () => {
     expect(maskLine('sshpass -p hunter22 ssh host')).toBe('sshpass -p hu***(8) ssh host')
   })
 
+  test('masks the value after a secret-named flag given as the next word', () => {
+    expect(maskLine('app --password hunter22 --verbose')).toBe('app --password hu***(8) --verbose')
+    expect(maskLine('app --token abc')).not.toContain('abc')
+    expect(maskLine(`app --api-key 'a b c d'`)).not.toContain('a b c d')
+    expect(maskLine('docker login -u bob -p hunter22 registry.example.com')).toBe('docker login -u bob -p hu***(8) registry.example.com')
+
+    for (const line of ['app --password-file /run/secrets/db', 'app --token-ttl 3600', 'app --no-password --verbose', 'app --auth $AUTH_TOKEN', 'ssh -p 2222 host', 'ls -p dir'])
+      expect(maskLine(line)).toBe(line)
+  })
+
+  test('masks the password of a user:password given to -u or --user, not a uid:gid', () => {
+    expect(maskLine('curl -u alice:hunter22 https://x')).toBe('curl -u alice:hu***(8) https://x')
+    expect(maskLine('curl --user=alice:hunter22 https://x')).not.toContain('hunter22')
+
+    for (const line of ['docker run -u 1000:1000 img', 'curl -u alice https://x', 'sort -u file'])
+      expect(maskLine(line)).toBe(line)
+  })
+
+  test('ends a leading assignment at its first space in a command line, and at the line end in printenv output', () => {
+    const line = 'PGPASSWORD=hunter22 psql app'
+
+    expect(findSecrets(line, undefined, { command: true }).map(({ start, end }) => line.slice(start, end))).toEqual(['hunter22'])
+    expect(findSecrets(line).map(({ start, end }) => line.slice(start, end))).toEqual(['hunter22 psql app'])
+  })
+
+  test('masks an ANSI-C quoted value under a secret name, spaces included', () => {
+    expect(maskLine(`FOO_SECRET=$'abc def' ls`)).toBe(`FOO_SECRET=$'a***(7)' ls`)
+    expect(maskLine(`FOO_TOKEN=$'abc d3f' ls`)).toBe(`FOO_TOKEN=$'a***(7)' ls`)
+  })
+
+  test('masks the password of an SQL role or user statement', () => {
+    for (const line of [`CREATE ROLE x PASSWORD 'hunter22'`, `ALTER USER bob WITH ENCRYPTED PASSWORD 'hunter22'`, `CREATE USER bob IDENTIFIED BY "hunter22"`, `alter role x password 'it''s hunter22'`])
+      expect(maskLine(line)).not.toContain('hunter22')
+
+    expect(maskLine(`ALTER ROLE x PASSWORD NULL`)).toBe(`ALTER ROLE x PASSWORD NULL`)
+  })
+
   test('masks prefixed tokens', () => {
     for (const token of [
       `hf_${'a'.repeat(34)}`,

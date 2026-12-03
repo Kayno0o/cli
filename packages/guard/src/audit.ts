@@ -1,7 +1,8 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
-import { badUsage, bar, formatAge, formatPercent, isSecretName, MASK, maskText, role, section, stateHome, table, textWidth } from '@kaynooo/cli-kit'
+import { findSecrets } from '@kaynooo/cli-env/mask'
+import { badUsage, bar, formatAge, formatPercent, MASK, maskText, role, section, stateHome, table, textWidth } from '@kaynooo/cli-kit'
 import { parseCommand, splitCommand } from '@kaynooo/cli-kit/shell'
 
 export type AuditSource = 'check' | 'hook'
@@ -41,7 +42,7 @@ export interface AuditStats {
 export const MAX_AUDIT_BYTES = 5 * 1024 * 1024
 
 const TOP = 10
-const SECRET_ASSIGNMENT = /\b([a-z_]\w*)=(?:'[^']*'|"[^"]*"|\S+)/gi
+
 const RELATIVE_DURATION = /^(?:\d+(?:\.\d+)?(?:ms|min|[smhdw]))+$/
 const RELATIVE_PART = /(\d+(?:\.\d+)?)(ms|min|[smhdw])/g
 const SINCE_UNITS = {
@@ -68,11 +69,18 @@ export function isAuditEnabled(configLog = true, env: Record<string, string | un
   return off === undefined || off === '' || off === '0'
 }
 
-// Masks secret env assignments (`PGPASSWORD=...`) and secret values (`maskText`) before anything lands on disk.
+// Masks every secret before anything lands on disk, wholly rather than with ev's hint: `maskText` first takes private keys spanning lines, then each line's keyed values, flags, pairs and tokens.
 export function redactCommand(command: string): string {
-  const maskedAssignments = command.replace(SECRET_ASSIGNMENT, (full, name: string) => isSecretName(name) ? `${name}=${MASK}` : full)
+  return maskText(command).split('\n').map(maskSecrets).join('\n')
+}
 
-  return maskText(maskedAssignments)
+function maskSecrets(line: string): string {
+  let out = line
+
+  for (const { start, end } of findSecrets(line, undefined, { command: true }).reverse())
+    out = out.slice(0, start) + MASK + out.slice(end)
+
+  return out
 }
 
 // Extracts the main program name from a shell command, skipping leading `cd` steps and wrappers (`env`, `sudo`, etc.).

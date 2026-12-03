@@ -40,6 +40,7 @@
     "svc": "$npm_execpath src/cli.ts"
   },
   "devDependencies": {
+    "@kaynooo/cli-env": "workspace:*",
     "@kaynooo/cli-kit": "workspace:*"
   }
 }

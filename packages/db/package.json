@@ -42,6 +42,7 @@
     "db": "$npm_execpath src/cli.ts"
   },
   "dependencies": {
+    "@kaynooo/cli-env": "workspace:*",
     "@kaynooo/cli-kit": "workspace:*"
   }
 }

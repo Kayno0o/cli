@@ -1,9 +1,10 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import type { SystemdExecutor } from './systemd'
 import process from 'node:process'
+import { Redactor } from '@kaynooo/cli-env/redactor'
 import { fail, jsonOption, parse, printJson, wholeNumber } from '@kaynooo/cli-kit'
 import { compileRegex, resolveScope, SCOPE_OPTIONS, unitCandidates } from './helpers'
-import { LineRedactor, normalizeSince } from './parse'
+import { normalizeSince } from './parse'
 import { bunExecutor, journalctlArgs, readJournalJson } from './systemd'
 
 const usage = `svc logs <unit>
@@ -31,18 +32,19 @@ const options = {
 
 function createLineWriter(
   out: { write: (text: string) => unknown },
-  redactor: LineRedactor | undefined,
+  redactor: Redactor | undefined,
   grep: RegExp | undefined,
 ): { push: (chunk: string) => void, end: () => void } {
   let pending = ''
 
-  const emitLine = (line: string, withNewline: boolean) => {
-    const clean = redactor === undefined ? line : redactor.redactLine(line)
+  // Past the first line of a private key the redactor returns nothing, so the block shows as one marker.
+  const emitLine = (line: string) => {
+    const clean = redactor === undefined ? `${line}\n` : redactor.push(`${line}\n`)
 
-    if (grep !== undefined && !grep.test(clean))
+    if (clean === '' || (grep !== undefined && !grep.test(clean)))
       return
 
-    out.write(withNewline ? `${clean}\n` : clean)
+    out.write(clean)
   }
 
   return {
@@ -53,11 +55,11 @@ function createLineWriter(
       pending = lines.pop() ?? ''
 
       for (const line of lines)
-        emitLine(line, true)
+        emitLine(line)
     },
     end() {
       if (pending !== '') {
-        emitLine(pending, true)
+        emitLine(pending)
         pending = ''
       }
     },
@@ -119,8 +121,8 @@ export async function logsCmd(args: string[], executor: SystemdExecutor = bunExe
     ...(follow ? ['-f'] : []),
   ])
 
-  const stdoutWriter = createLineWriter(process.stdout, raw ? undefined : new LineRedactor(), grep)
-  const stderrWriter = createLineWriter(process.stderr, raw ? undefined : new LineRedactor(), undefined)
+  const stdoutWriter = createLineWriter(process.stdout, raw ? undefined : new Redactor(), grep)
+  const stderrWriter = createLineWriter(process.stderr, raw ? undefined : new Redactor(), undefined)
 
   const exitCode = await executor.stream(
     argv,

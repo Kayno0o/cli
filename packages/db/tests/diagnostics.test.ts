@@ -96,6 +96,20 @@ describe('slow and bloat pure helpers', () => {
     ])
   })
 
+  test('assembleSlowQueries masks the passwords of role, user and subscription statements Postgres keeps verbatim', () => {
+    const queries = assembleSlowQueries([
+      `CREATE ROLE app LOGIN PASSWORD 'hunter22'`,
+      `ALTER USER app WITH ENCRYPTED PASSWORD 'hunter22'`,
+      `CREATE SUBSCRIPTION s CONNECTION 'host=db user=rep password=hunter22' PUBLICATION p`,
+      `CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'rep', password 'hunter22')`,
+    ].map(query => ({ calls: 1, total_ms: 1, mean_ms: 1, rows: 0, query })))
+
+    for (const { query } of queries)
+      expect(query).not.toContain('hunter22')
+
+    expect(queries[0]?.query).toStartWith('CREATE ROLE app LOGIN PASSWORD ')
+  })
+
   test('assembleBloatTables computes dead %, handles zero tuples, and sorts by dead/ratio/size', () => {
     const raw: Row[] = [
       { schema: 'public', table_name: 'empty_tbl', n_live_tup: 0, n_dead_tup: 0, total_size: '8 kB', total_bytes: 8192, last_vacuum: null, last_autovacuum: null, last_analyze: null, last_autoanalyze: null },

@@ -1,5 +1,6 @@
 import type { Dialect } from '../guard'
 import type { Connect, Row } from '../run'
+import { maskLine } from '@kaynooo/cli-env/mask'
 import { fail, jsonOption, jsonText, parse } from '@kaynooo/cli-kit'
 import { catalogOptions, connectionOptions, DEFAULT_LIMIT, EXITS, HOSTS_NOTE, rowLimit, rowsOption, statementTimeout } from '../args'
 import { jsonValue, render, shape } from '../output'
@@ -151,13 +152,14 @@ order by ${orderBy} desc
 limit ${Math.max(0, Math.floor(limit))}`
 }
 
+// Postgres keeps utility statements verbatim, so a `CREATE ROLE … PASSWORD '…'` reaches pg_stat_statements with its password.
 export function assembleSlowQueries(rows: readonly Row[]): SlowQuery[] {
   return rows.map(row => ({
     calls: Math.round(toNumber(row.calls)),
     totalMs: round2(toNumber(row.total_ms ?? row.totalMs)),
     meanMs: round2(toNumber(row.mean_ms ?? row.meanMs)),
     rows: Math.round(toNumber(row.rows)),
-    query: String(row.query ?? '').replace(WHITESPACE, ' ').trim(),
+    query: maskLine(String(row.query ?? '').replace(WHITESPACE, ' ').trim()),
   }))
 }
 

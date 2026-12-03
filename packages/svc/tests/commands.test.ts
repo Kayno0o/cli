@@ -254,7 +254,7 @@ describe('statusCmd', () => {
     expect(parsed.unit).toBe('api.service')
     expect(parsed.mainPid).toBe(1234)
     expect(parsed.uptimeSeconds).toBe(3600)
-    expect(parsed.execStart).toContain('--token ***')
+    expect(parsed.execStart).not.toContain('ghp_1234567890abcdef1234567890')
   })
 
   test('fails with exit 1 when unit is not-found', async () => {

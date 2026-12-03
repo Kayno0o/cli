@@ -45,6 +45,7 @@ const PLACEHOLDER_PREFIX = /^[$%{<(*/]/
 const PORT_OR_PORT_PATH = /^\d{1,5}(?:\/.*)?$/
 // An SSH/SCP/git path after `user@host:` (`org/repo.git`, `~/app`, `./dir`), not a password.
 const SCP_PATH = /^(?:(?:~|\.\.?)\/[\w./-]*|[\w.-]+\/[\w./-]+)$/
+const TRANSFER_COMMAND = /(?:^|[\s;&|(])(?:scp|rsync|sftp)\s/
 const PAIR_USER = /^[a-z0-9][\w.%+-]*(?:@[a-z0-9-]+(?:\.[a-z0-9-]+)+)?$/i
 const LEADING_SPACE = /^\s/
 // An email followed directly by `:` and a password (a spaced 16-letter Gmail app password or a single non-space token).
@@ -115,6 +116,11 @@ export function credentialPairSpans(value: string, offset = 0): [start: number, 
   return spans
 }
 
+// A file transfer command earlier on the line, whose `user@host:name` names a remote path, not a password.
+function followsTransferCommand(text: string, at: number): boolean {
+  return TRANSFER_COMMAND.test(text.slice(text.lastIndexOf('\n', at) + 1, at))
+}
+
 // Password spans of inline `email:password` and `user:<spaced Gmail app password>` pairs in arbitrary text.
 export function inlineCredentialSpans(text: string): [start: number, end: number][] {
   const spans: [number, number][] = []
@@ -128,7 +134,7 @@ export function inlineCredentialSpans(text: string): [start: number, end: number
 
       const password = text.slice(start, end)
 
-      if (!isNonSecretPairValue(password))
+      if (!isNonSecretPairValue(password) && !followsTransferCommand(text, match.index))
         spans.push([start, end])
     }
   }

@@ -58,6 +58,7 @@
         "db": "./dist/cli.js",
       },
       "dependencies": {
+        "@kaynooo/cli-env": "workspace:*",
         "@kaynooo/cli-kit": "workspace:*",
       },
     },
@@ -291,6 +292,7 @@
         "svc": "./dist/cli.js",
       },
       "devDependencies": {
+        "@kaynooo/cli-env": "workspace:*",
         "@kaynooo/cli-kit": "workspace:*",
       },
     },

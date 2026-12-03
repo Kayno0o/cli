@@ -30,6 +30,13 @@ interface TokenFormat {
   pattern: RegExp
   // Skips a candidate that is a placeholder or a plain word. `before` is the line text ahead of it, `name` the key a pattern names `name`.
   skip?: (value: string, before: string, name?: string) => boolean
+  // Takes a value to the end of the line, as printenv prints one, which in a command line would swallow the command.
+  toLineEnd?: boolean
+}
+
+export interface FindOptions {
+  // The line is a shell command (`PGPASSWORD=x psql app`), whose leading assignment ends at its first space.
+  command?: boolean
 }
 
 // A secret value starting like this is a reference or a placeholder, not the secret.
@@ -89,6 +96,21 @@ function isPlainNamed(value: string, before: string, name = ''): boolean {
   return PASSWORD_NAME.test(name) ? isProse(value, before) : isWeak(value, before)
 }
 
+// A secret-named long flag and the next word, bare or quoted (`--password hunter2`, `--api-key 'a b'`), which `isSecretFlag` judges by the flag's name.
+const FLAG_NAME = '(?<![\\w-])--(?<name>[a-z][\\w-]{0,40})\\s+'
+const FLAG_VALUE = new RegExp(`${FLAG_NAME}([^\\s"'|;&<>-][^\\s"'|;&<>]*)`, 'dgi')
+const QUOTED_FLAG_VALUE = new RegExp(`${FLAG_NAME}(["'])((?:\\\\.|(?!\\2)[^\\\\\\n])+)\\2`, 'dgi')
+
+// A URL is left to the URL rules, which mask its password and tokens and keep the host readable (`--dsn postgres://u:***@db/app`).
+function isSecretFlag(value: string, _before: string, name = ''): boolean {
+  return !isSecretName(name) || isSetting(value, name) || isPlaceholder(value) || value.includes('://')
+}
+
+// A uid:gid (`docker run -u 1000:1000`) or a reference is no password.
+function isPlainPairPassword(value: string): boolean {
+  return NUMBER.test(value) || isPlaceholder(value)
+}
+
 // A pattern with a group masks that group only, else the whole match.
 const TOKEN_FORMATS: TokenFormat[] = [
   { kind: 'GitHub token', pattern: /\b(?:gh[pousr]_|github_pat_)\w{20,}/dg },
@@ -99,6 +121,13 @@ const TOKEN_FORMATS: TokenFormat[] = [
   { kind: 'Shopify token', pattern: /\bshp(?:at|ca|pa|ss)_\w{20,}/dg },
   { kind: 'password', pattern: /\bmysql(?:dump|admin)?\s+(?:\S+\s+)*?-p([^\s"'|;&-]\S{3,})/dg },
   { kind: 'password', pattern: /\bsshpass\s+(?:-[a-oq-z]\s+)*-p\s*([^\s"'|;&]{4,})/dg },
+  { kind: 'password', pattern: /\b(?:docker|podman|nerdctl|buildah|skopeo|helm(?:\s+registry)?)\s+login\s+(?:\S+\s+)*?-p\s*([^\s"'|;&-]\S*)/dg },
+  { kind: 'password', pattern: /(?<![\w-])(?:-u|-U|--user|--proxy-user)(?:\s+|=)["']?[^\s:"'/]+:([^\s"']+)/dg, skip: isPlainPairPassword },
+  { kind: 'password', pattern: FLAG_VALUE, skip: isSecretFlag },
+  { kind: 'password', pattern: QUOTED_FLAG_VALUE, skip: isSecretFlag },
+  // The password of an SQL role or user statement (`PASSWORD 'x'`, `IDENTIFIED BY "x"`), quotes doubled inside.
+  { kind: 'password', pattern: /\b(?:PASSWORD|IDENTIFIED\s+BY)\s+'((?:''|[^'\n])+)'/dgi },
+  { kind: 'password', pattern: /\b(?:PASSWORD|IDENTIFIED\s+BY)\s+"((?:""|[^"\n])+)"/dgi },
   { kind: 'API key', pattern: /\bsk-[\w-]{20,}/dg },
   { kind: 'Slack token', pattern: /\bx(?:ox[abprs]|app)-[\w-]{10,}/dg },
   { kind: 'JWT', pattern: /\beyJ[\w-]+\.[\w-]+\.[\w-]+/dg },
@@ -117,8 +146,10 @@ const TOKEN_FORMATS: TokenFormat[] = [
   { kind: 'password', pattern: keyed(WEAK_NAME, '(["\'])((?:\\\\.|(?!\\2)[^\\\\\\n]){4,})\\2'), skip: (value, before, name = '') => isSetting(value, name) || isWeak(value, before) },
   { kind: 'password', pattern: new RegExp(`${ANY_NAME}${KEY_VALUE_GAP}([^\\s"'&;,]{4,})`, 'dgi'), skip: isPlainNamed },
   { kind: 'password', pattern: new RegExp(`${ANY_NAME}${KEY_VALUE_GAP}(["'])((?:\\\\.|(?!\\2)[^\\\\\\n]){4,})\\2`, 'dgi'), skip: isPlainNamed },
+  // A bash ANSI-C quoted value (`TOKEN=$'a b'`), which the `$` would otherwise pass off as a reference.
+  { kind: 'password', pattern: new RegExp(`${ANY_NAME}${KEY_VALUE_GAP}\\$'((?:\\\\.|[^\\\\'\\n])+)'`, 'dgi'), skip: isPlainNamed },
   // A variable as printenv or env prints it, whose value runs to the end of the line, spaces included.
-  { kind: 'password', pattern: /^\s*(?:export\s+)?(?<name>[A-Za-z_]\w{0,60})=(?!["'])(\S(?:.*\S)?)/dg, skip: isPlainNamed },
+  { kind: 'password', pattern: /^\s*(?:export\s+)?(?<name>[A-Za-z_]\w{0,60})=(?!["'])(\S(?:.*\S)?)/dg, skip: isPlainNamed, toLineEnd: true },
 ]
 
 // A private key block (PEM, PGP). Its body is masked from just after the BEGIN marker to the END marker or the end of the line, so one line may hold the whole key escaped as JSON.
@@ -328,7 +359,7 @@ function urlTokens(line: string): Match[] {
 }
 
 // Every secret in one line, longest first where spans overlap.
-export function findSecrets(line: string, known?: KnownSecrets): Match[] {
+export function findSecrets(line: string, known?: KnownSecrets, options: FindOptions = {}): Match[] {
   const found: Match[] = []
 
   for (const [start, end] of passwordSpans(line))
@@ -341,7 +372,10 @@ export function findSecrets(line: string, known?: KnownSecrets): Match[] {
       found.push({ start, end, kind: 'private key', mask: KEY_MASK })
   }
 
-  for (const { kind, pattern, skip } of TOKEN_FORMATS) {
+  for (const { kind, pattern, skip, toLineEnd } of TOKEN_FORMATS) {
+    if (toLineEnd === true && options.command === true)
+      continue
+
     for (const token of line.matchAll(pattern)) {
       const [start, end] = token.indices?.at(-1) ?? []
 

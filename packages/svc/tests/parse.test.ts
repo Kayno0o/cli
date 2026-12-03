@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { dedupeErrors, LineRedactor, normalizeSince, parseJournalJson, parseShow, parseShowMulti, parseTimers, parseUnits } from '../src/parse'
+import { dedupeErrors, normalizeSince, parseJournalJson, parseShow, parseShowMulti, parseTimers, parseUnits } from '../src/parse'
 
 describe('normalizeSince', () => {
   test('prefixes compact timespans with a minus sign', () => {
@@ -216,7 +216,7 @@ describe('parseJournalJson', () => {
     expect(redacted[0]?.priorityName).toBe('err')
     expect(redacted[0]?.pid).toBe(555)
     expect(redacted[0]?.message).toBe('connect postgres://admin:***@db:5432/app failed')
-    expect(redacted[1]?.message).toBe('token=*** failed')
+    expect(redacted[1]?.message).not.toContain('ghp_1234567890abcdef1234567890')
 
     const raw = parseJournalJson(ndjson, false)
 
@@ -225,30 +225,55 @@ describe('parseJournalJson', () => {
   })
 })
 
-describe('LineRedactor and dedupeErrors', () => {
-  test('redacts tokens, URL passwords, and multi-line PEM private keys', () => {
-    const redactor = new LineRedactor()
-    const lines = [
-      'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.sig1234567890',
-      '-----BEGIN PRIVATE KEY-----',
-      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==',
-      '-----END PRIVATE KEY-----',
-      'ordinary line',
+describe('secrets in journal messages, ExecStart and descriptions', () => {
+  const journal = (message: string) => JSON.stringify({ __REALTIME_TIMESTAMP: '1764720000000000', _SYSTEMD_USER_UNIT: 'api.service', PRIORITY: '3', MESSAGE: message })
+
+  test('masks keyed secrets, Basic auth and API key headers in journal messages', () => {
+    const secrets = ['hunter2hunter2', 'hunter22', 'dXNlcjpwYXNzd29yZA', 'abc123def456', 'abcd1234']
+    const messages = [
+      'login failed: password=hunter2hunter2',
+      'DB_PASSWORD=hunter22',
+      'sent Authorization: Basic dXNlcjpwYXNzd29yZA',
+      'X-Api-Key: abc123def456',
+      'retry with token=abcd1234',
     ]
+    const entries = parseJournalJson(messages.map(journal).join('\n'), true)
 
-    const out = lines.map(line => redactor.redactLine(line))
-
-    expect(out[0]).not.toContain('eyJhbGci')
-    expect(out[1]).toBe('***')
-    expect(out[2]).toBe('***')
-    expect(out[3]).toBe('***')
-    expect(out[4]).toBe('ordinary line')
+    for (const [index, secret] of secrets.entries())
+      expect(entries[index]?.message).not.toContain(secret)
   })
 
-  test('deduplicates repeated errors across timestamps, UUIDs and numbers while redacting secrets', () => {
+  test('replaces the body of a private key logged over several lines', () => {
+    const [entry] = parseJournalJson(journal('loaded\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n-----END PRIVATE KEY-----\ndone'), true)
+
+    expect(entry?.message).not.toContain('MIIEvQIBADAN')
+    expect(entry?.message).toStartWith('loaded\n')
+    expect(entry?.message).toEndWith('\ndone')
+  })
+
+  test('masks flags of ExecStart and the command line systemd-run puts in a description', () => {
+    const detail = parseShow([
+      'Id=run-u42.service',
+      'Description=[systemd-run] /usr/bin/app --password=hunter22 --token abcd1234',
+      'ExecStart={ path=/usr/bin/app ; argv[]=/usr/bin/app --db-password=hunter22 --token abcd1234 ; ignore_errors=no }',
+    ].join('\n'), Date.now())
+
+    expect(detail.execStart).not.toContain('hunter22')
+    expect(detail.execStart).not.toContain('abcd1234')
+    expect(detail.description).not.toContain('hunter22')
+    expect(detail.description).not.toContain('abcd1234')
+
+    const [unit] = parseUnits(JSON.stringify([{ unit: 'run-u42.service', load: 'loaded', active: 'active', sub: 'running', description: '[systemd-run] /usr/bin/app --password=hunter22' }]))
+
+    expect(unit?.description).toBe('[systemd-run] /usr/bin/app --password=hu***(8)')
+  })
+})
+
+describe('dedupeErrors', () => {
+  test('deduplicates repeated errors across timestamps, UUIDs and numbers', () => {
     const lines = [
-      '2026-12-03T00:01:00Z req 550e8400-e29b-41d4-a716-446655440000 failed connecting to postgres://u:secret1@db/app (attempt 1)',
-      '2026-12-03T00:02:00Z req 660e8400-e29b-41d4-a716-446655440001 failed connecting to postgres://u:secret2@db/app (attempt 2)',
+      '2026-12-03T00:01:00Z req 550e8400-e29b-41d4-a716-446655440000 failed connecting to db (attempt 1)',
+      '2026-12-03T00:02:00Z req 660e8400-e29b-41d4-a716-446655440001 failed connecting to db (attempt 2)',
       '2026-12-03T00:03:00Z ECONNREFUSED 127.0.0.1:5432',
     ]
 
@@ -256,9 +281,6 @@ describe('LineRedactor and dedupeErrors', () => {
 
     expect(deduped).toHaveLength(2)
     expect(deduped[0]?.count).toBe(2)
-    expect(deduped[0]?.line).toContain('postgres://u:***@db/app')
-    expect(deduped[0]?.line).not.toContain('secret1')
-    expect(deduped[0]?.line).not.toContain('secret2')
     expect(deduped[1]?.count).toBe(1)
     expect(deduped[1]?.line).toContain('ECONNREFUSED')
   })

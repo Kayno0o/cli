@@ -85,8 +85,13 @@ describe('maskText', () => {
       'Contact me@example.com: we will reply soon',
       'web:8080,db:5432',
       'would not give this file back as it is',
+      'scp me@host.com:backup.tar.gz .',
+      'rsync -a deploy@host.example.com:data ./out',
+      'sftp bob@files.example.com:reports',
     ])
       expect(maskText(line)).toBe(line)
+
+    expect(maskText('login me@example.com:report.pdf2x failed')).toBe(`login me@example.com:${MASK} failed`)
   })
 })
 
