@@ -100,7 +100,7 @@ export async function runCmd(args: string[]): Promise<number> {
           }
 
           if (step.total === undefined && minTimeMs > 0)
-            progress.update({ step: `run ${label}`, done: Math.round(step.elapsedMs), total: minTimeMs, unit: 'ms' })
+            progress.update({ step: `run ${label}`, done: Math.round(step.elapsedMs), total: minTimeMs, count: `${step.done} run${step.done === 1 ? '' : 's'}` })
           else
             progress.update({ step: `run ${label}`, done: step.done, total: step.total })
         },
