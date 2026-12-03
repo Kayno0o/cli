@@ -134,6 +134,7 @@ export async function checkCommand(command: string, context: Context): Promise<V
     allowHosts: context.config?.allowHosts ?? loaded.allowHosts,
     protectPaths: context.config?.protectPaths ?? loaded.protectPaths,
     allowCommands: context.config?.allowCommands ?? loaded.allowCommands,
+    log: context.config?.log ?? loaded.log,
   }
 
   if (matchesAllowed(command, config.allowCommands))

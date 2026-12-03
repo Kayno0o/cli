@@ -289,7 +289,8 @@ describe('substitutions', () => {
 
 describe('the bin', () => {
   test('hands a hook its verdict as JSON, exiting 1 on a broken rule', async () => {
-    const run = Bun.spawn(['bun', `${import.meta.dir}/../src/cli.ts`, 'check', '--json', '--no-wrap', '--cwd', import.meta.dir, '-'], { stdin: new TextEncoder().encode('git stash'), stdout: 'pipe' })
+    const state = temp('guard-check-state-')
+    const run = Bun.spawn(['bun', `${import.meta.dir}/../src/cli.ts`, 'check', '--json', '--no-wrap', '--cwd', import.meta.dir, '-'], { stdin: new TextEncoder().encode('git stash'), stdout: 'pipe', env: { ...process.env, XDG_STATE_HOME: state } })
     const verdict = JSON.parse(await new Response(run.stdout).text()) as Record<string, unknown>
 
     expect(await run.exited).toBe(1)

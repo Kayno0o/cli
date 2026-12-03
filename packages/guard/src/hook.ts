@@ -1,5 +1,7 @@
+import type { AuditEvent } from './audit'
 import type { Context, Violation } from './check'
 import { isEnvFile } from '@kaynooo/cli-env/guard'
+import { extractProgram } from './audit'
 import { BINS, binsSection } from './bins'
 import { cachedBriefs } from './bins-cache'
 import { checkCommand, checkPath } from './check'
@@ -40,6 +42,8 @@ export interface Machine {
   remove: (path: string) => void
   // Keeps a line of the guard's error log, when the machine has one.
   log?: (text: string) => void
+  // Records an audit event (block/rewrite), when the machine keeps an audit log.
+  audit?: (event: Omit<AuditEvent, 'ts'>) => void
 }
 
 const PUSH_WORD = /\b(?:push|pousser?|poussez)\b/i
@@ -108,10 +112,22 @@ async function checkedBashCall(command: string, input: HookInput, machine: Machi
     onError: (rule, error, each) => machine.log?.(`${new Date().toISOString()} ${rule} crashed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n  command: ${each}\n`),
   })
 
-  if (verdict.violations.length > 0 || !machine.has('pkg'))
+  if (verdict.violations.length > 0) {
+    const program = extractProgram(command)
+
+    for (const violation of verdict.violations)
+      machine.audit?.({ source: 'hook', action: 'block', rule: violation.rule, program, command, cwd })
+
     return deny(verdict.violations)
+  }
+
+  if (!machine.has('pkg'))
+    return null
 
   const pkgViolation = await checkPackages(verdict.packages, cwd, machine.run)
+
+  if (pkgViolation !== null)
+    machine.audit?.({ source: 'hook', action: 'block', rule: pkgViolation.rule, program: extractProgram(command), command, cwd })
 
   return pkgViolation === null ? null : deny([pkgViolation])
 }
@@ -149,8 +165,22 @@ function preToolUse(input: HookInput, machine: Machine): Promise<HookOutput | nu
 
   const field = tool === undefined ? undefined : FILE_TOOLS.get(tool)
   const paths = [field === undefined ? undefined : given[field], tool === 'Grep' ? given.glob : undefined]
+  const cwd = input.cwd ?? machine.home
+  const violations: Violation[] = []
 
-  return deny(paths.flatMap(path => typeof path === 'string' ? [checkPath(path)] : []).filter(each => each !== null))
+  for (const candidate of paths) {
+    if (typeof candidate !== 'string')
+      continue
+
+    const violation = checkPath(candidate)
+
+    if (violation !== null) {
+      violations.push(violation)
+      machine.audit?.({ source: 'hook', action: 'block', rule: violation.rule, program: tool ?? null, command: candidate, cwd })
+    }
+  }
+
+  return deny(violations)
 }
 
 // Claude Code tells no typed prompt from one it sends itself, so any prompt naming a push counts; short affirmative replies keep an existing push permission alive.

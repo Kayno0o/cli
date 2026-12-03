@@ -11,6 +11,8 @@ export interface GuardConfig {
   protectPaths: string[]
   // Regex patterns for commands explicitly allowed to bypass rules.
   allowCommands: string[]
+  // Whether blocks and rewrites are appended to the local audit log (default: true).
+  log: boolean
 }
 
 function stringList(value: unknown): string[] {
@@ -28,6 +30,7 @@ function parseLayer(raw: unknown): Partial<GuardConfig> {
     allowHosts: stringList(obj.allowHosts),
     protectPaths: stringList(obj.protectPaths),
     allowCommands: stringList(obj.allowCommands),
+    ...(typeof obj.log === 'boolean' ? { log: obj.log } : {}),
   }
 }
 
@@ -56,5 +59,6 @@ export function loadGuardConfig(cwd: string, home: string): GuardConfig {
     allowHosts: [...new Set(user.allowHosts ?? [])],
     protectPaths: merge(user.protectPaths, project.protectPaths),
     allowCommands: [...new Set(user.allowCommands ?? [])],
+    log: user.log ?? true,
   }
 }

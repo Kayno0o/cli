@@ -33,7 +33,13 @@ Every rule reads the command with one shell parser (`packages/kit/src/shell.ts`)
 - `--push-asked` lets `git push` through, for a hook that knows the user asked for one.
 - `--json` prints `{ violations: [{ rule, message }], command, notes, packages }` for a hook: `command` is what to run instead, `notes` what a rewrite changed, `packages` the registry packages the command adds, for `pkg` to check first.
 - `guard path <path>...` checks the paths a Read, Edit or Write would open.
-- Exit codes: 0 clean, 1 a rule broken, 2 a usage error.
+- `guard log [-n <count>] [--rule <name>] [--action block|rewrite] [--since <dur>] [--json]` lists recent blocked or rewritten events from the local audit log, most recent first (`--since` takes a duration such as `30m`, `2h`, `7d`, `1w` or an ISO date).
+- `guard stats [--since <dur>] [--json]` summarizes total events, block vs rewrite counts, top triggered rules and top blocked programs with horizontal bars.
+- Exit codes: 0 clean (or listed/summarized), 1 a rule broken, 2 a usage error.
+
+## Audit log
+
+Every block or rewrite from `guard check`, `guard path` or `guard hook` appends one redacted JSONL event (`{ ts, source, action, rule, program, command, cwd }`) to `$XDG_STATE_HOME/guard/events.jsonl` (`~/.local/state/guard/events.jsonl` by default). Secrets in commands (tokens, URL credentials, PEM keys, secret env assignments) are masked before writing, and write failures are ignored so logging never breaks a check or hook. Set `KAYNOOO_GUARD_NO_LOG=1` or `"log": false` in the `guard` user config to disable recording (project `.kaynooo/guard.json` cannot disable it).
 
 ## Claude Code hooks
 

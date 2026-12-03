@@ -7,8 +7,10 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, 
 import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import process from 'node:process'
-import { badUsage, fail, jsonOption, parse, printJson, readInput, role, runCli, runCommand, stateHome, UsageError } from '@kaynooo/cli-kit'
+import { badUsage, fail, jsonOption, parse, printHeader, printJson, readInput, role, runCli, runCommand, stateHome, UsageError, wholeNumber } from '@kaynooo/cli-kit'
+import { extractProgram, parseSince, readAuditEvents, recordAuditEvent, renderAuditLog, renderAuditStats, summarizeAuditEvents } from './audit'
 import { checkCommand, checkPath } from './check'
+import { loadGuardConfig } from './config'
 import { checkPackages, commandPrintsTrackedEnv, EVENTS, hook } from './hook'
 import { RULES } from './rules'
 
@@ -70,10 +72,12 @@ async function check(args: string[]): Promise<number> {
   const given = positionals[0] ?? '-'
   const command = given === '-' ? await readInput('-', { noStdin: 'give the command, or pipe it on stdin' }) : given
   const cwd = values.cwd ?? process.cwd()
+  const home = homedir()
+  const guardConfig = loadGuardConfig(cwd, home)
   const run = async (argv: string[], dir: string) => runCommand(argv, { cwd: dir })
   const context: Context = {
     cwd,
-    home: homedir(),
+    home,
     isPushAsked: values['push-asked'] === true,
     canRewrite: true,
     canWrap: values.wrap !== false && Bun.which('out') !== null,
@@ -81,6 +85,7 @@ async function check(args: string[]): Promise<number> {
     read: readText,
     exists: existsSync,
     hasTrackedEnv: await commandPrintsTrackedEnv(command, cwd, run),
+    config: guardConfig,
   }
   const verdict: Verdict = await checkCommand(command, context)
 
@@ -89,6 +94,18 @@ async function check(args: string[]): Promise<number> {
 
     if (pkgViolation !== null)
       verdict.violations.push(pkgViolation)
+  }
+
+  if (verdict.violations.length > 0) {
+    const program = extractProgram(command)
+
+    for (const violation of verdict.violations)
+      recordAuditEvent({ source: 'check', action: 'block', rule: violation.rule, program, command, cwd }, { enabled: guardConfig.log })
+  }
+  else if (verdict.command !== command) {
+    const rule = verdict.notes.length > 0 ? 'package-manager' : 'out'
+
+    recordAuditEvent({ source: 'check', action: 'rewrite', rule, program: extractProgram(command), command, cwd }, { enabled: guardConfig.log })
   }
 
   const format = values.format ?? (values.json === true ? 'json' : 'text')
@@ -119,7 +136,18 @@ function path(args: string[]): number {
   if (parsed.positionals.length === 0)
     badUsage('give at least one path')
 
-  const violations = parsed.positionals.flatMap(each => checkPath(each) ?? [])
+  const cwd = process.cwd()
+  const guardConfig = loadGuardConfig(cwd, homedir())
+  const violations: Violation[] = []
+
+  for (const each of parsed.positionals) {
+    const violation = checkPath(each)
+
+    if (violation !== null) {
+      violations.push(violation)
+      recordAuditEvent({ source: 'check', action: 'block', rule: violation.rule, program: null, command: each, cwd }, { enabled: guardConfig.log })
+    }
+  }
 
   if (parsed.values.json === true)
     printJson({ violations })
@@ -180,6 +208,11 @@ function machine(): Machine {
         // the log is a courtesy: the refusal stands without it
       }
     },
+    audit: (event) => {
+      const guardConfig = loadGuardConfig(event.cwd, home)
+
+      recordAuditEvent(event, { enabled: guardConfig.log })
+    },
   }
 }
 
@@ -230,6 +263,81 @@ async function hookCommand(args: string[]): Promise<number> {
   return 0
 }
 
+const DEFAULT_LOG_LIMIT = 20
+
+const logUsage = `guard log [options]
+
+Shows recent blocked or rewritten events from the redacted local audit log ($XDG_STATE_HOME/guard/events.jsonl), most recent first.
+Set \`KAYNOOO_GUARD_NO_LOG=1\` or \`"log": false\` in guard user config to stop recording.`
+
+const LOG_EXITS: ExitRow[] = [[0, 'it listed the events'], [2, 'a usage error']]
+
+const logOptions = {
+  limit: { type: 'string', short: 'n', description: `maximum events to show (default ${DEFAULT_LOG_LIMIT})` },
+  rule: { type: 'string', candidates: () => [...RULES.map(rule => rule.name), 'out'], description: 'only events for this rule' },
+  action: { type: 'string', choices: ['block', 'rewrite'] as const, description: 'only events with this action' },
+  since: { type: 'string', description: 'only events since a duration (30m, 2h, 7d, 1w) or ISO date' },
+  json: jsonOption('[{ts, source, action, rule, program, command, cwd}]'),
+} as const
+
+async function logCommand(args: string[]): Promise<number> {
+  const { values } = parse(args, logUsage, logOptions, {
+    positionals: [],
+    exits: LOG_EXITS,
+    examples: ['guard log', ['guard log -n 10 --rule git', 'last ten git rule events'], ['guard log --action block --since 24h', 'blocks in the last day']],
+  })
+  const limit = wholeNumber(values.limit, 'limit', DEFAULT_LOG_LIMIT, 1)
+  const since = values.since === undefined ? undefined : parseSince(values.since)
+  const events = (await readAuditEvents(undefined, { rule: values.rule, action: values.action, since })).slice(-limit).reverse()
+
+  if (values.json === true) {
+    printJson(events)
+
+    return 0
+  }
+
+  if (events.length > 0)
+    printHeader('guard', `log · ${events.length} events`)
+
+  console.log(renderAuditLog(events))
+
+  return 0
+}
+
+const statsUsage = `guard stats [--since <dur>] [--json]
+
+Summarizes total guard audit events, block vs rewrite counts, top triggered rules and top blocked programs from $XDG_STATE_HOME/guard/events.jsonl.`
+
+const STATS_EXITS: ExitRow[] = [[0, 'it printed the summary'], [2, 'a usage error']]
+
+const statsOptions = {
+  since: { type: 'string', description: 'only events since a duration (30m, 2h, 7d, 1w) or ISO date' },
+  json: jsonOption('{total, blocks, rewrites, bySource, topRules, topPrograms}'),
+} as const
+
+async function statsCommand(args: string[]): Promise<number> {
+  const { values } = parse(args, statsUsage, statsOptions, {
+    positionals: [],
+    exits: STATS_EXITS,
+    examples: ['guard stats', ['guard stats --since 7d', 'events in the last week']],
+  })
+  const since = values.since === undefined ? undefined : parseSince(values.since)
+  const stats = summarizeAuditEvents(await readAuditEvents(undefined, { since }))
+
+  if (values.json === true) {
+    printJson(stats)
+
+    return 0
+  }
+
+  if (stats.total > 0)
+    printHeader('guard', `stats · ${stats.total} events`)
+
+  console.log(renderAuditStats(stats))
+
+  return 0
+}
+
 process.exitCode = await runCli({
   name: 'guard',
   usage: false,
@@ -241,6 +349,8 @@ process.exitCode = await runCli({
     path: { run: async args => Promise.resolve(path(args)), summary: 'check a path a file tool would open' },
     rules: { run: async args => Promise.resolve(rules(args)), summary: 'list every rule with what it refuses and its route' },
     hook: { run: hookCommand, summary: 'answer a Claude Code hook event, JSON in and out' },
+    log: { run: logCommand, summary: 'show recent blocked or rewritten guard events' },
+    stats: { run: statsCommand, summary: 'summarize guard blocks, rewrites, top rules and programs' },
   },
   defaultCommand: 'check',
 })
