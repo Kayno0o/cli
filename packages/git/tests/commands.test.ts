@@ -334,6 +334,39 @@ describe('gu', () => {
     expect(readFileSync(join(work, 'a.txt'), 'utf8')).toBe('one\nlost?\n')
   })
 
+  test('discard message, help and README point at git apply --3way, which restores changes after the file moves on', () => {
+    commit(work, 'a.txt', 'line1\nline2\nline3\nline4\nline5\nline6\nline7\n')
+    writeFileSync(join(work, 'a.txt'), 'line1\nline2\nline3\nline4-discarded\nline5\nline6\nline7\n')
+
+    const discarded = bin('gu', work, 'a.txt')
+
+    expect(discarded.code).toBe(0)
+    expect(discarded.out).toContain('git apply --3way')
+    expect(discarded.out).toContain('stage')
+    expect(discarded.out).toContain('conflict')
+    expect(bin('gu', work, '--help').out).toContain('git apply --3way')
+    expect(bin('gu', work, 'discard', '--help').out).toContain('git apply --3way')
+    expect(readFileSync(new URL('../README.md', import.meta.url).pathname, 'utf8')).toContain('git apply --3way')
+
+    const saved = json<{ path: string }[]>(bin('gu', work, 'ls', '--json').out)[0]?.path ?? ''
+
+    expect(saved).not.toBe('')
+
+    // Later edit inside the hunk's context without touching the changed line: plain git apply fails, --3way merges and stages it.
+    commit(work, 'a.txt', 'line1\nline2-moved\nline3\nline4\nline5\nline6\nline7\n')
+    expect(run(['git', 'apply', saved], work).code).not.toBe(0)
+    expect(run(['git', 'apply', '--3way', saved], work).code).toBe(0)
+    expect(readFileSync(join(work, 'a.txt'), 'utf8')).toBe('line1\nline2-moved\nline3\nline4-discarded\nline5\nline6\nline7\n')
+    expect(git(work, 'status', '--porcelain')).toBe('M  a.txt')
+
+    // Later edit on the line next to the changed one: --3way exits 1 with conflict markers, keeping the saved patch.
+    git(work, 'reset', '--hard', '-q', 'HEAD~1')
+    commit(work, 'a.txt', 'line1\nline2\nline3-adjacent\nline4\nline5\nline6\nline7\n')
+    expect(run(['git', 'apply', '--3way', saved], work).code).toBe(1)
+    expect(readFileSync(join(work, 'a.txt'), 'utf8')).toContain('<<<<<<<')
+    expect(existsSync(saved)).toBe(true)
+  })
+
   test('takes an intent-to-add file out of the index and off the disk, so its patch puts it back', () => {
     mkdirSync(join(work, 'sub'))
     writeFileSync(join(work, 'sub', 'new.txt'), 'new\n')

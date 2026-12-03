@@ -11,7 +11,8 @@ g u --staged <path>...: unstages the paths, leaving the working tree untouched
 g u --commit: undoes the last commit, leaving its changes staged (refused when pushed or a merge)
 
 Without a path it is a usage error, never "everything"; a path with no change is refused with nothing done.
-A file added with git add -N leaves the index and the disk.`
+A file added with git add -N leaves the index and the disk.
+Put a saved patch back with \`g u pop\`, or \`git apply --3way <patch>\` when the file has moved on (stages the restored change; on overlap it leaves conflict markers in the file and keeps the patch).`
 
 const EXITS: ExitRow[] = [[0, 'it undid what was asked'], [1, 'a path has no change, the commit is pushed, a patch cannot apply or git refused'], [2, 'a usage error or outside a git repository']]
 
@@ -196,7 +197,7 @@ async function guPop(argv: string[]): Promise<number> {
   const check = await git(['-C', top, 'apply', '--check', '--whitespace=nowarn', patch.path])
 
   if (check.code !== 0)
-    fail(`patch ${patch.id} does not apply cleanly, kept in ${patch.path}:\n${check.stderr.trim()}`, 1)
+    fail(`patch ${patch.id} does not apply cleanly, kept in ${patch.path} (try git apply --3way ${patch.path}; it stages the change and leaves conflict markers on overlap):\n${check.stderr.trim()}`, 1)
 
   await checked(['-C', top, 'apply', '--whitespace=nowarn', patch.path], `patch kept in ${patch.path}`)
   rmSync(patch.path, { force: true })
@@ -385,7 +386,7 @@ async function guDiscard(argv: string[]): Promise<number> {
   if (values.json === true)
     printJson({ action: 'discard', paths, saved })
   else
-    console.log(`discarded ${paths.join(', ')}, saved to ${saved} (g u pop or git apply puts it back)`)
+    console.log(`discarded ${paths.join(', ')}, saved to ${saved} (g u pop or git apply --3way puts it back; --3way stages the change and leaves conflict markers on overlap, keeping the patch)`)
 
   return 0
 }
@@ -394,10 +395,10 @@ export const gu: Command = {
   summary: 'undo changes saving patches (ls/list, show, pop, drop, --staged, --commit, revert)',
   defaultCommand: 'discard',
   commands: {
-    discard: { run: guDiscard, summary: 'discard unstaged changes (saved as a patch), unstage (--staged) or undo last commit (--commit)' },
+    discard: { run: guDiscard, summary: 'discard unstaged changes (saved as a patch; restore with g u pop or git apply --3way), unstage (--staged) or undo last commit (--commit)' },
     ls: { run: guLs, summary: 'list saved discard patches in .git/gu/' },
     show: { run: guShow, summary: 'show a saved patch (newest by default)' },
-    pop: { run: guPop, summary: 'apply and remove a saved patch (newest by default)' },
+    pop: { run: guPop, summary: 'apply and remove a saved patch (newest by default; use git apply --3way when the file has moved on)' },
     drop: { run: guDrop, summary: 'remove a saved patch (or --all of them)' },
     revert: { run: guRevert, summary: 'revert a commit with git revert --no-edit' },
   },
