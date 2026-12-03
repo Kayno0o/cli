@@ -573,4 +573,47 @@ describe('workflow additions (#358)', () => {
     expect(synced.code).toBe(0)
     expect(json<{ branch: string, outcome: string, commits: number }[]>(synced.out)[0]).toMatchObject({ branch: 'main', outcome: 'updated', commits: 1 })
   })
+
+  test('g st supports -S/--pickaxe and -G/--pickaxe-regex alongside --path, --author, -n and --json', () => {
+    writeFileSync(join(work, 'app.ts'), 'const alpha = 1\n')
+    git(work, 'add', 'app.ts')
+    run(['git', 'commit', '-q', '-m', 'feat: introduce magicToken', '--author', 'Alice <alice@example.com>'], work)
+
+    writeFileSync(join(work, 'app.ts'), 'const alpha = 1\nconst magicToken = "abc123"\n')
+    git(work, 'add', 'app.ts')
+    run(['git', 'commit', '-q', '-m', 'feat: add magicToken value', '--author', 'Alice <alice@example.com>'], work)
+
+    writeFileSync(join(work, 'app.ts'), 'const alpha = 2\nconst magicToken = "xyz999"\n')
+    git(work, 'add', 'app.ts')
+    run(['git', 'commit', '-q', '-m', 'chore: change magicToken value', '--author', 'Bob <bob@example.com>'], work)
+
+    writeFileSync(join(work, 'other.ts'), 'const magicToken = true\n')
+    git(work, 'add', 'other.ts')
+    run(['git', 'commit', '-q', '-m', 'feat: magicToken in other', '--author', 'Bob <bob@example.com>'], work)
+
+    // -S only matches commits that changed the occurrence count of `magicToken` (not the edit that kept count at 1).
+    const pickaxeAll = json<{ commits: { title: string }[] }>(bin('gst', work, '-S', 'magicToken', '--json').out)
+
+    expect(pickaxeAll.commits.map(c => c.title)).toEqual(['feat: magicToken in other', 'feat: add magicToken value'])
+
+    // Combined with --path and --author.
+    const pickaxeFiltered = json<{ commits: { title: string }[] }>(bin('gst', work, '--pickaxe', 'magicToken', '--path', 'app.ts', '--author', 'Alice', '--json').out)
+
+    expect(pickaxeFiltered.commits.map(c => c.title)).toEqual(['feat: add magicToken value'])
+
+    // -G matches commits whose diff text matches the regex (including the value change).
+    const regexFiltered = json<{ commits: { title: string }[] }>(bin('gst', work, '-G', 'magicToken\\s*=\\s*"(abc|xyz)', '--path', 'app.ts', '--json').out)
+
+    expect(regexFiltered.commits.map(c => c.title)).toEqual(['chore: change magicToken value', 'feat: add magicToken value'])
+
+    // -n caps the returned commits.
+    const limited = json<{ commits: { title: string }[] }>(bin('gst', work, '-S', 'magicToken', '-n', '1', '--json').out)
+
+    expect(limited.commits).toHaveLength(1)
+
+    // -S and -G conflict (usage error exit 2), empty values exit 2.
+    expect(bin('gst', work, '-S', 'foo', '-G', 'bar').code).toBe(2)
+    expect(bin('gst', work, '-S', '').code).toBe(2)
+    expect(bin('gst', work, '-G', '').code).toBe(2)
+  })
 })

@@ -369,4 +369,109 @@ describe('gm', () => {
 
     expect(gm('--abort').code).toBe(0)
   })
+
+  test('--pick cherry-picks one or more commits cleanly, refuses dirty trees and reports JSON', () => {
+    setup(true)
+    const featureCommits = git('rev-list', '--reverse', 'main..feature').split('\n')
+    const [firstSha = '', secondSha = ''] = featureCommits
+
+    // Dirty tree is refused before touching HEAD.
+    writeFileSync(join(dir, 'base.txt'), 'dirty\n')
+    expect(gm('--pick', secondSha)).toMatchObject({ code: 1, err: expect.stringContaining('uncommitted changes prevent cherry-picking (base.txt)') })
+    git('checkout', '-q', '--', 'base.txt')
+
+    // Staged changes are also refused.
+    writeFileSync(join(dir, 'base.txt'), 'staged\n')
+    git('add', 'base.txt')
+    expect(gm('-p', secondSha)).toMatchObject({ code: 1, err: expect.stringContaining('staged changes prevent cherry-picking (base.txt)') })
+    git('reset', '-q', 'HEAD', '--', 'base.txt')
+    git('checkout', '-q', '--', 'base.txt')
+
+    // Single commit via -p with --json.
+    const single = gm('-p', secondSha, '--json')
+
+    expect(single.code).toBe(0)
+    expect(JSON.parse(single.out)).toMatchObject({
+      outcome: 'picked',
+      commits: 1,
+      into: 'main',
+      files: [{ status: 'A', path: 'b.txt' }],
+    })
+    expect(readFileSync(join(dir, 'b.txt'), 'utf8')).toBe('b\n')
+
+    // Multiple commits in one call onto a fresh branch.
+    git('checkout', '-q', '-b', 'clean-target', 'main~1')
+    const multi = gm('--pick', firstSha, secondSha)
+
+    expect(multi.code).toBe(0)
+    expect(multi.out).toContain('picked 2 commits onto clean-target')
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toContain('THREE from feature')
+    expect(readFileSync(join(dir, 'b.txt'), 'utf8')).toBe('b\n')
+
+    // Validation & option conflicts exit 2, unknown commit exits 1.
+    expect(gm('--pick').code).toBe(2)
+    expect(gm('--pick', firstSha, '--rebase').code).toBe(2)
+    expect(gm('--pick', 'deadbeef9999').code).toBe(1)
+  })
+
+  test('--pick handles conflicts with conflict hunks, --continue and --abort (including multi-commit)', () => {
+    commit('a.txt', 'base a\n')
+    commit('b.txt', 'base b\n')
+    git('checkout', '-q', '-b', 'feature')
+    commit('a.txt', 'feature a\n', 'feat a')
+
+    const shaA = git('rev-parse', 'HEAD')
+
+    commit('b.txt', 'feature b\n', 'feat b')
+
+    const shaB = git('rev-parse', 'HEAD')
+
+    git('checkout', '-q', 'main')
+    commit('a.txt', 'main a\n', 'main a')
+    commit('b.txt', 'main b\n', 'main b')
+
+    const first = gm('--pick', shaA, shaB)
+
+    expect(first.code).toBe(1)
+    expect(first.out).toContain('cherry-picking')
+    expect(first.out).toContain('left 1 conflicted file')
+    expect(first.out).toContain('a.txt:')
+    expect(first.out).toContain('<<<<<<< HEAD')
+
+    // Refuses --continue while conflict markers remain.
+    const refused = gm('--continue')
+
+    expect(refused.code).toBe(1)
+    expect(refused.out).toContain('conflict markers remain in a.txt')
+
+    // Resolve first commit, continue hits conflict on second commit.
+    writeFileSync(join(dir, 'a.txt'), 'resolved a\n')
+
+    const second = gm('--continue')
+
+    expect(second.code).toBe(1)
+    expect(second.out).toContain('cherry-picking')
+    expect(second.out).toContain('b.txt')
+
+    // Resolve second commit and finish with --json.
+    writeFileSync(join(dir, 'b.txt'), 'resolved b\n')
+
+    const done = gm('--continue', '--json')
+
+    expect(done.code).toBe(0)
+    expect(JSON.parse(done.out)).toMatchObject({ outcome: 'picked', into: 'main' })
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('resolved a\n')
+    expect(readFileSync(join(dir, 'b.txt'), 'utf8')).toBe('resolved b\n')
+    expect(git('status', '--porcelain')).toBe('')
+
+    // Abort path restores clean working tree.
+    git('checkout', '-q', '-b', 'abort-branch', 'main~2')
+    expect(gm('--pick', shaA).code).toBe(1)
+
+    const aborted = gm('--abort')
+
+    expect(aborted.code).toBe(0)
+    expect(aborted.out).toContain('cherry-pick onto abort-branch aborted')
+    expect(git('status', '--porcelain')).toBe('')
+  })
 })

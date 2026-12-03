@@ -9,22 +9,25 @@ import { branchCandidates, load } from './branch'
 import { conflictHunks } from './conflicts'
 import { fileLine, parseNameStatus } from './diff-helpers'
 import { git } from './git'
+import { operationOf } from './operation'
 
 const USAGE = `g m [branch]: merges the branch into the current one with git merge --no-edit, saying what came in
 g m --rebase <branch>: rebases the current branch onto <branch>, using the same conflict reporting and --continue / --abort
+g m --pick <sha>...: cherry-picks one or more commits onto the current branch, using the same conflict reporting and --continue / --abort
 
-Without a branch, on a terminal, picks one with a preview of what merging it would do (enter merges, ctrl-s squashes); without a terminal it lists the branches with that verdict. A merge or rebase in progress is refused here: \`g m --continue\` or \`g m --abort\`.
+Without a branch, on a terminal, picks one with a preview of what merging it would do (enter merges, ctrl-s squashes); without a terminal it lists the branches with that verdict. A merge, rebase or cherry-pick in progress is refused here: \`g m --continue\` or \`g m --abort\`.
 Staged changes are refused, and so are unstaged ones in files the merge changes; other unstaged edits stay as they are.
 On a conflict every conflicted file is listed with its conflict regions and the exit is 1.`
-const EXITS: ExitRow[] = [[0, 'it merged or rebased, the branch was already up to date, or --dry-run found no conflict'], [1, 'a conflict, a dirty tree, an unknown branch, a refused step or git failed'], [2, 'outside a git repository or a usage error']]
+const EXITS: ExitRow[] = [[0, 'it merged, rebased or cherry-picked, the branch was already up to date, or --dry-run found no conflict'], [1, 'a conflict, a dirty tree, an unknown branch or commit, a refused step or git failed'], [2, 'outside a git repository or a usage error']]
 
 const OPTIONS = {
-  'abort': { type: 'boolean', description: 'give up the merge, rebase, or conflicted squash in progress', conflicts: ['continue', 'dry-run', 'rebase'] },
-  'continue': { type: 'boolean', description: 'finish the merge or rebase in progress once no conflict marker is left', conflicts: ['abort', 'dry-run', 'rebase'] },
-  'squash': { type: 'boolean', short: 's', description: 'stage the branch\'s changes without committing or recording a merge', conflicts: ['abort', 'continue', 'dry-run', 'rebase'] },
-  'rebase': { type: 'boolean', short: 'r', description: 'rebase the current branch onto the target branch instead of merging', conflicts: ['abort', 'continue', 'squash', 'dry-run'] },
-  'dry-run': { type: 'boolean', short: 'n', description: 'say whether the merge would conflict, and where, without touching the tree', conflicts: ['abort', 'continue', 'rebase'] },
-  'json': jsonOption('{outcome, branch, into, sha?, commits?, files?: [{status, path, from?}], conflicts?: [{path, hunks: [{from, to, lines: [{line, text}]}]}]}, outcome being fast-forward, merge, squashed, rebased, up-to-date, conflict, clean (dry run), aborted or refused; with no branch an array of {name, remote, ahead, behind, outcome, conflicts: [path], when, subject}'),
+  'abort': { type: 'boolean', description: 'give up the merge, rebase, cherry-pick, or conflicted squash in progress', conflicts: ['continue', 'dry-run', 'rebase', 'pick'] },
+  'continue': { type: 'boolean', description: 'finish the merge, rebase or cherry-pick in progress once no conflict marker is left', conflicts: ['abort', 'dry-run', 'rebase', 'pick'] },
+  'squash': { type: 'boolean', short: 's', description: 'stage the branch\'s changes without committing or recording a merge', conflicts: ['abort', 'continue', 'dry-run', 'rebase', 'pick'] },
+  'rebase': { type: 'boolean', short: 'r', description: 'rebase the current branch onto the target branch instead of merging', conflicts: ['abort', 'continue', 'squash', 'dry-run', 'pick'] },
+  'pick': { type: 'boolean', short: 'p', description: 'cherry-pick one or more commits onto the current branch', conflicts: ['abort', 'continue', 'squash', 'rebase', 'dry-run'] },
+  'dry-run': { type: 'boolean', short: 'n', description: 'say whether the merge would conflict, and where, without touching the tree', conflicts: ['abort', 'continue', 'rebase', 'pick'] },
+  'json': jsonOption('{outcome, branch?, picked?, into, sha?, commits?, files?: [{status, path, from?}], conflicts?: [{path, hunks: [{from, to, lines: [{line, text}]}]}]}, outcome being fast-forward, merge, squashed, rebased, picked, up-to-date, conflict, clean (dry run), aborted or refused; with no branch an array of {name, remote, ahead, behind, outcome, conflicts: [path], when, subject}'),
 } as const
 
 const NOT_A_REPOSITORY = /not a git repository/i
@@ -66,8 +69,10 @@ async function gitDirPath(): Promise<string> {
   return (await ran(['rev-parse', '--absolute-git-dir'])).trim()
 }
 
-async function merging(): Promise<boolean> {
-  return succeeds(['rev-parse', '-q', '--verify', 'MERGE_HEAD'])
+async function activeOperation(): Promise<'merge' | 'rebase' | 'cherry-pick' | null> {
+  const kind = operationOf(await gitDirPath())?.kind
+
+  return kind === 'merge' || kind === 'rebase' || kind === 'cherry-pick' ? kind : null
 }
 
 async function rebaseDir(): Promise<string | undefined> {
@@ -81,10 +86,6 @@ async function rebaseDir(): Promise<string | undefined> {
   }
 
   return undefined
-}
-
-async function rebasing(): Promise<boolean> {
-  return await rebaseDir() !== undefined
 }
 
 function readTrimmed(path: string): string | undefined {
@@ -181,15 +182,20 @@ function conflictLines(conflicts: Conflict[]): string[] {
     : hunks.flatMap(hunk => [role('path', process.stdout)(`${path}:${hunk.from}-${hunk.to}`), ...hunk.lines.map(({ line, text }) => `${line}  ${text}`), '']))
 }
 
-// Reports a merge, squash, or rebase that left conflicts, exit 1.
-function conflictReport(branch: string, into: string, conflicts: Conflict[], json: boolean, kind: 'merge' | 'squash' | 'rebase' = 'merge'): number {
+// Reports a merge, squash, rebase, or cherry-pick that left conflicts, exit 1.
+function conflictReport(branch: string, into: string, conflicts: Conflict[], json: boolean, kind: 'merge' | 'squash' | 'rebase' | 'cherry-pick' = 'merge'): number {
   if (json) {
     printJson({ outcome: 'conflict', branch, into, conflicts: conflicts.map(({ path, hunks }) => ({ path, hunks })) })
 
     return 1
   }
 
-  const verb = kind === 'rebase' ? `rebasing ${into} onto ${branch}` : `merging ${branch} into ${into}`
+  let verb = `merging ${branch} into ${into}`
+
+  if (kind === 'rebase')
+    verb = `rebasing ${into} onto ${branch}`
+  else if (kind === 'cherry-pick')
+    verb = `cherry-picking ${branch} onto ${into}`
 
   console.log([marked('problem', `${verb} left ${conflicts.length} conflicted ${conflicts.length === 1 ? 'file' : 'files'}`, process.stdout), ...conflictLines(conflicts)].join('\n').trimEnd())
   console.log(kind === 'squash' ? '\nresolve the files and commit them with gc --staged, or gm --abort to give up' : '\nresolve the files, then gm --continue, or gm --abort')
@@ -235,6 +241,25 @@ async function rebasedReport(branch: string, into: string, json: boolean): Promi
   const list = changed.split('\n').filter(Boolean)
 
   console.log([marked('ok', `rebased ${into} onto ${branch} (${sha.slice(0, 7)}, ${count}, ${list.length} ${list.length === 1 ? 'file' : 'files'} changed)`, process.stdout), ...list.map(fileLine)].join('\n'))
+
+  return 0
+}
+
+async function pickedReport(before: string, picked: readonly string[], into: string, json: boolean): Promise<number> {
+  const sha = (await ran(['rev-parse', 'HEAD'])).trim()
+  const commits = Number((await ran(['rev-list', '--count', `${before}..HEAD`])).trim())
+  const changed = await ran(['diff', '--name-status', '-M', before, 'HEAD'])
+
+  if (json) {
+    printJson({ outcome: 'picked', picked, into, sha, commits, files: parseNameStatus(changed) })
+
+    return 0
+  }
+
+  const count = `${commits} ${commits === 1 ? 'commit' : 'commits'}`
+  const list = changed.split('\n').filter(Boolean)
+
+  console.log([marked('ok', `picked ${count} onto ${into} (${sha.slice(0, 7)}, ${list.length} ${list.length === 1 ? 'file' : 'files'} changed)`, process.stdout), ...list.map(fileLine)].join('\n'))
 
   return 0
 }
@@ -357,20 +382,28 @@ async function choose(into: string): Promise<{ branch: string, squash: boolean }
 }
 
 // Staged changes would go into the merge commit, and an abort could not give back an unstaged edit in a file the merge changes; other unstaged edits stay as they are.
-async function refuseUnsafeChanges(branch: string, isRebase = false): Promise<void> {
+async function refuseUnsafeChanges(branch: string, mode: 'merge' | 'rebase' | 'cherry-pick' = 'merge'): Promise<void> {
   const paths = async (args: string[]) => (await ran([...args, '--name-only', '-z'])).split('\0').filter(path => path !== '')
   const staged = await paths(['diff', '--cached'])
 
-  if (staged.length > 0)
-    fail(`staged changes ${isRebase ? 'prevent rebasing' : 'would go into the merge'} (${staged.join(', ')}): commit them first (gc), or unstage them (gu --staged)`, 1)
+  if (staged.length > 0) {
+    let reason = 'would go into the merge'
+
+    if (mode === 'rebase')
+      reason = 'prevent rebasing'
+    else if (mode === 'cherry-pick')
+      reason = 'prevent cherry-picking'
+
+    fail(`staged changes ${reason} (${staged.join(', ')}): commit them first (gc), or unstage them (gu --staged)`, 1)
+  }
 
   const dirty = await paths(['diff'])
 
   if (dirty.length === 0)
     return
 
-  if (isRebase)
-    fail(`uncommitted changes prevent rebasing (${dirty.join(', ')}): commit them first (gc), or set them aside as a patch (gu)`, 1)
+  if (mode === 'rebase' || mode === 'cherry-pick')
+    fail(`uncommitted changes prevent ${mode === 'rebase' ? 'rebasing' : 'cherry-picking'} (${dirty.join(', ')}): commit them first (gc), or set them aside as a patch (gu)`, 1)
 
   const touched = new Set(await paths(['diff', '--no-renames', `HEAD...${branch}`]))
   const overlap = dirty.filter(path => touched.has(path))
@@ -402,25 +435,27 @@ function checkUnresolved(conflicts: Conflict[], into: string, json: boolean): nu
 
 export async function gm(argv: string[]): Promise<number> {
   const { values, positionals } = parse(argv, USAGE, OPTIONS, {
-    positionals: ['[branch]'],
-    candidates: { '[branch]': () => branchCandidates(true) },
+    positionals: ['[branch...]'],
+    candidates: { '[branch...]': () => branchCandidates(true) },
     exits: EXITS,
-    replaces: 'git merge, git rebase and reading each conflicted file for markers',
-    examples: ['g m feature', ['g m --rebase main', 'rebase onto main with conflict UI'], ['g m --dry-run feature', 'whether it would conflict, and where'], ['g m --continue', 'finish once conflicts are resolved'], ['g m --abort', 'give up the merge, rebase, or conflicted squash']],
+    replaces: 'git merge, git rebase, git cherry-pick and reading each conflicted file for markers',
+    examples: ['g m feature', ['g m --rebase main', 'rebase onto main with conflict UI'], ['g m --pick a1b2c3d', 'cherry-pick a commit with conflict UI'], ['g m --dry-run feature', 'whether it would conflict, and where'], ['g m --continue', 'finish once conflicts are resolved'], ['g m --abort', 'give up the merge, rebase, cherry-pick, or conflicted squash']],
   })
   const json = values.json === true
   const into = await currentBranch()
 
   if (values.abort === true || values.continue === true) {
     if (positionals.length > 0)
-      badUsage('--abort and --continue take no branch')
+      badUsage('--abort and --continue take no branch or commit')
 
-    const isMerging = await merging()
-    const isRebasing = await rebasing()
-    const isSquashConflict = !isMerging && !isRebasing && await squashConflicted()
+    const op = await activeOperation()
+    const isMerging = op === 'merge'
+    const isRebasing = op === 'rebase'
+    const isCherryPicking = op === 'cherry-pick'
+    const isSquashConflict = op === null && await squashConflicted()
 
-    if (!isMerging && !isRebasing && !isSquashConflict)
-      fail('no merge or rebase in progress', 1)
+    if (!isMerging && !isRebasing && !isCherryPicking && !isSquashConflict)
+      fail('no merge, rebase or cherry-pick in progress', 1)
 
     if (values.abort === true) {
       if (isMerging) {
@@ -428,6 +463,9 @@ export async function gm(argv: string[]): Promise<number> {
       }
       else if (isRebasing) {
         await ran(['rebase', '--abort'])
+      }
+      else if (isCherryPicking) {
+        await ran(['cherry-pick', '--abort'])
       }
       else {
         await ran(['reset', '--merge'])
@@ -438,13 +476,15 @@ export async function gm(argv: string[]): Promise<number> {
 
       if (isRebasing)
         kind = 'rebase'
+      else if (isCherryPicking)
+        kind = 'cherry-pick'
       else if (isSquashConflict)
         kind = 'squash merge'
 
       if (json)
         printJson({ outcome: 'aborted', into })
       else
-        console.log(`${kind} into ${into} aborted`)
+        console.log(`${kind} ${isCherryPicking ? 'onto' : 'into'} ${into} aborted`)
 
       return 0
     }
@@ -485,12 +525,69 @@ export async function gm(argv: string[]): Promise<number> {
       return 0
     }
 
+    if (isCherryPicking) {
+      const cont = await git(['cherry-pick', '--continue'], EDITOR_OFF)
+
+      if (cont.code !== 0) {
+        const nextConflicts = await conflicted()
+
+        if (nextConflicts.length > 0) {
+          const picking = (await ran(['rev-parse', '--short', 'CHERRY_PICK_HEAD'])).trim()
+
+          return conflictReport(picking, into, nextConflicts, json, 'cherry-pick')
+        }
+
+        fail(`git cherry-pick --continue failed:\n${(cont.stderr || cont.stdout).trim()}`, 1)
+      }
+
+      const sha = (await ran(['rev-parse', 'HEAD'])).trim()
+
+      if (json)
+        printJson({ outcome: 'picked', into, sha })
+      else
+        console.log(marked('ok', `cherry-picked onto ${into} (${sha.slice(0, 7)})`, process.stdout))
+
+      return 0
+    }
+
     const before = (await ran(['rev-parse', 'HEAD'])).trim()
     const incoming = (await ran(['rev-parse', 'MERGE_HEAD'])).trim()
 
     await ran(['commit', '--no-edit'], EDITOR_OFF)
 
     return mergedReport(before, incoming.slice(0, 7), into, json)
+  }
+
+  if (values.pick === true) {
+    if (positionals.length === 0)
+      badUsage('--pick needs at least one commit')
+
+    for (const commit of positionals) {
+      if (commit.startsWith('-'))
+        badUsage(`${commit} is no commit`)
+
+      if (!await succeeds(['rev-parse', '--verify', '-q', `${commit}^{commit}`]))
+        fail(`no branch or commit named ${commit}`, 1)
+    }
+
+    if (await activeOperation() !== null)
+      fail('a merge, rebase or cherry-pick is already in progress: gm --continue once the conflicts are resolved, or gm --abort', 1)
+
+    await refuseUnsafeChanges(positionals[0]!, 'cherry-pick')
+
+    const before = (await ran(['rev-parse', 'HEAD'])).trim()
+    const picked = await git(['cherry-pick', ...positionals], EDITOR_OFF)
+
+    if (picked.code === 0)
+      return pickedReport(before, positionals, into, json)
+
+    if (await activeOperation() === 'cherry-pick') {
+      const picking = (await ran(['rev-parse', '--short', 'CHERRY_PICK_HEAD'])).trim()
+
+      return conflictReport(picking, into, await conflicted(), json, 'cherry-pick')
+    }
+
+    return fail(`git cherry-pick failed:\n${(picked.stderr || picked.stdout).trim()}`, NOT_A_REPOSITORY.test(picked.stderr) ? 2 : 1)
   }
 
   const [named, ...extra] = positionals
@@ -505,8 +602,8 @@ export async function gm(argv: string[]): Promise<number> {
   let squash = values.squash === true
 
   if (branch === undefined) {
-    if (await merging() || await rebasing())
-      fail('a merge or rebase is in progress: gm --continue once the conflicts are resolved, or gm --abort', 1)
+    if (await activeOperation() !== null)
+      fail('a merge, rebase or cherry-pick is in progress: gm --continue once the conflicts are resolved, or gm --abort', 1)
 
     if (!isInteractive() || json)
       return listing(json)
@@ -529,12 +626,12 @@ export async function gm(argv: string[]): Promise<number> {
   if (values['dry-run'] === true)
     return dryRun(branch, into, json)
 
-  if (await merging() || await rebasing())
-    fail('a merge or rebase is already in progress: gm --continue once the conflicts are resolved, or gm --abort', 1)
+  if (await activeOperation() !== null)
+    fail('a merge, rebase or cherry-pick is already in progress: gm --continue once the conflicts are resolved, or gm --abort', 1)
 
   const isRebase = values.rebase === true
 
-  await refuseUnsafeChanges(branch, isRebase)
+  await refuseUnsafeChanges(branch, isRebase ? 'rebase' : 'merge')
 
   if (await succeeds(['merge-base', '--is-ancestor', branch, 'HEAD'])) {
     if (json)
@@ -551,7 +648,7 @@ export async function gm(argv: string[]): Promise<number> {
     if (rebased.code === 0)
       return rebasedReport(branch, into, json)
 
-    if (await rebasing())
+    if (await activeOperation() === 'rebase')
       return conflictReport(branch, into, await conflicted(), json, 'rebase')
 
     return fail(`git rebase failed:\n${(rebased.stderr || rebased.stdout).trim()}`, NOT_A_REPOSITORY.test(rebased.stderr) ? 2 : 1)
@@ -569,7 +666,7 @@ export async function gm(argv: string[]): Promise<number> {
     if (conflicts.length > 0)
       return conflictReport(branch, into, conflicts, json, 'squash')
   }
-  else if (await merging()) {
+  else if (await activeOperation() === 'merge') {
     return conflictReport(branch, into, await conflicted(), json, 'merge')
   }
 

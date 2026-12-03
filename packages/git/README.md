@@ -11,7 +11,7 @@ g b                                                  # pick or switch branch
 g d src/api.ts                                       # diff stats or file patch
 g f                                                  # fetch with prune + fast-forward
 g p                                                  # push when ahead of upstream
-g m feature                                          # merge (or --rebase) with conflict UI
+g m feature                                          # merge, --rebase or --pick with conflict UI
 g cl kaynooo/cli                                     # clone over ssh first
 g u src/api.ts                                       # discard, saving a patch (`g u pop`)
 g base -- bun test tests/api.test.ts                 # run at HEAD in a temporary worktree
@@ -35,13 +35,13 @@ eval "$(g aliases bash)"
 
 | Command | Aliases | What it does |
 | --- | --- | --- |
-| `g st [dir]` | `status` (default bare `g`) | branch, upstream, changed files, HEAD, staged/unstaged/untracked/conflicted paths and filtered commit log (`-n`, `--author`, `--path`, `--since`, `--range`, `--watch`, `--json`) |
+| `g st [dir]` | `status` (default bare `g`) | branch, upstream, changed files, HEAD, staged/unstaged/untracked/conflicted paths and filtered commit log (`-n`, `--author`, `--path`, `--since`, `--range`, `-S`/`--pickaxe`, `-G`/`--pickaxe-regex`, `--watch`, `--json`) |
 | `g c <title> -- <path>...` | `commit` | stages and commits only the paths given after checking Conventional Commit rules (`-m`, `--ticket`, `--staged`, `--amend`, `-q`, `--json`) |
 | `g b [branch]` | `branch` | interactive branch picker, switch (`g b -`), create (`-c`), delete (`-d`/`-D`) or rename (`-m`) |
 | `g d [path]...` | `diff` | tracked file stats or patches (`--staged`, `--ref`, `--commit`, `-p`, `--stat`, `--json`) |
 | `g f [-b <branch>] [dir]...` | `fetch`, `pull` | `git fetch --prune` and fast-forward onto upstream (`--no-pull`, `--json`) |
 | `g p [-b <branch>] [dir]...` | `push` | push ahead branches (or with `-u` when no upstream yet), passing flags after `--` (`--dry-run`, `--json`) |
-| `g m [branch]` | `merge` | merge (`--no-edit`), `--squash` or `--rebase`, with conflict regions, `--dry-run`, `--continue` and `--abort` |
+| `g m [branch]` | `merge` | merge (`--no-edit`), `--squash`, `--rebase` or `--pick` (`-p`, cherry-pick), with conflict regions, `--dry-run`, `--continue` and `--abort` |
 | `g cl <repo> [dir]` | `clone` | clone a URL, `owner/name`, `gh:`/`gl:`/`fj:` shorthand or scp-with-port address (`--depth`, `-b`, `--json`) |
 | `g u <path>...` | `undo` | discard unstaged changes after saving a patch in `.git/gu/`, unstage (`--staged`), undo last commit (`--commit`), `ls`/`list`, `show`, `pop`, `drop`, `revert` |
 | `g base -- <cmd>...` | - | run a command at HEAD or `--ref` in a temporary worktree linking `node_modules`/env files (`--keep`, `--no-link`) |
