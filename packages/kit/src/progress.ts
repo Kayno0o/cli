@@ -13,6 +13,8 @@ export interface Progress extends BarStyle {
   done?: number | undefined
   total?: number | undefined
   unit?: string | undefined
+  // Shown instead of `done/total unit` where the bar measures something else than what is worth counting (`412 runs` on a bar filling with time).
+  count?: string | undefined
   // Optional active sub-detail shown quietly on a second line (`↳ <detail>`) until the task finishes.
   detail?: string | undefined
   // Shows the task as queued (`○ <step>  waiting`) without sweeping until it starts.
@@ -290,7 +292,7 @@ export async function task<T>(label: string, run: (update: (progress: Omit<Progr
 
 // `▸ prerendering ━━━━━━━━━━──────────  50% 5/10 routes 1s`; plain text representation of a progress line.
 export function progressText(progress: Progress, head: string, ms: number): string {
-  const { step, done, total, unit, waiting, glyph } = progress
+  const { step, done, total, unit, count, waiting, glyph } = progress
 
   if (waiting === true)
     return `${activeTheme().theme.glyphs.queued} ${step} waiting`
@@ -308,7 +310,7 @@ export function progressText(progress: Progress, head: string, ms: number): stri
     const empty = Math.max(0, BAR_WIDTH - full - half)
     const barText = `${cell.repeat(full)}${half === 1 ? theme.glyphs.halfBar : ''}${glyph === undefined ? theme.glyphs.track.repeat(empty) : cell.repeat(empty)}`
 
-    return `${head} ${step} ${barText}${pct} ${counted}/${total}${unit === undefined ? '' : ` ${unit}`} ${formatElapsed(ms)}`
+    return `${head} ${step} ${barText}${pct} ${count ?? `${counted}/${total}${unit === undefined ? '' : ` ${unit}`}`} ${formatElapsed(ms)}`
   }
 
   return `${head} ${step} ${formatElapsed(ms)}`
@@ -366,7 +368,7 @@ function renderProgressLines(progress: Progress, head: string, frame: number, ms
 
   const prefix = tinted(colors, theme.colors.accent, env)(head)
   const label = sweepLabel(progress.step, stepWidth, frame, theme, colors, env)
-  const { done, total, unit, color, gradient, glyph, detail } = progress
+  const { done, total, unit, count, color, gradient, glyph, detail } = progress
   let main: string
 
   if (total !== undefined && total > 0) {
@@ -374,9 +376,9 @@ function renderProgressLines(progress: Progress, head: string, frame: number, ms
     const ratio = counted / total
     const barDrawn = renderBar(theme, colors, ratio, BAR_WIDTH, env, { color, gradient, glyph })
     const pct = unit?.includes('%') === true ? '' : ` ${tinted(colors, theme.colors.value, env)(`${Math.round(ratio * 100)}%`.padStart(4))}`
-    const count = muted(`${counted}/${total}${unit === undefined ? '' : ` ${unit}`}`)
+    const counter = muted(count ?? `${counted}/${total}${unit === undefined ? '' : ` ${unit}`}`)
 
-    main = `${prefix} ${label} ${barDrawn}${pct} ${count} ${muted(formatElapsed(ms))}`
+    main = `${prefix} ${label} ${barDrawn}${pct} ${counter} ${muted(formatElapsed(ms))}`
   }
   else {
     const glide = renderIndeterminateBar(theme, colors, frame, env, { color, gradient, glyph })

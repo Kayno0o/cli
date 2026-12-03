@@ -45,6 +45,7 @@ describe('the progress line', () => {
     expect(progressText({ step: 'encoding images', done: 12, total: 10 }, '▸', 0)).toBe('▸ encoding images ━━━━━━━━━━━━━━━━━━━━ 100% 10/10 0s')
     expect(progressText({ step: 'unpacking', done: 1, total: 2, unit: 'MiB (50%)' }, '▸', 0)).toBe('▸ unpacking ━━━━━━━━━━────────── 1/2 MiB (50%) 0s')
     expect(progressText({ step: 'bundling' }, '▸', 240)).toBe('▸ bundling 0s')
+    expect(progressText({ step: 'run sleep', done: 34_349, total: 50_000, count: '412 runs' }, '▸', 34_349)).toBe('▸ run sleep ━━━━━━━━━━━━━╸──────  69% 412 runs 34s')
     expect(progressText({ step: 'bundling', done: 0, total: 0 }, '▸', 61_900)).toBe('▸ bundling 1m 1s')
     expect(progressText({ step: 'build', waiting: true }, '▸', 0)).toBe('○ build waiting')
   })
