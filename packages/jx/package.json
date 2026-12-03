@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-jx",
   "type": "module",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "jx: query, inspect shape, semantically diff, surgically patch and aggregate JSON, JSONC, YAML, TOML, JSONL and CSV.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
