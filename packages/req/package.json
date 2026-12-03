@@ -1,0 +1,39 @@
+{
+  "name": "@kaynooo/cli-req",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "req: secret-safe HTTP/API, SSE and WebSocket client for coding agents and terminal users.",
+  "author": "Kaynooo <contact@kaynooo.fr>",
+  "license": "MIT",
+  "homepage": "https://github.com/Kayno0o/cli/tree/main/packages/req#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kayno0o/cli.git",
+    "directory": "packages/req"
+  },
+  "bugs": "https://github.com/Kayno0o/cli/issues",
+  "keywords": [
+    "cli",
+    "http",
+    "api",
+    "curl",
+    "sse",
+    "websocket"
+  ],
+  "bin": {
+    "req": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "bun": ">=1.4.3"
+  },
+  "scripts": {
+    "build": "$npm_execpath ../../scripts/build.ts src/cli.ts",
+    "req": "$npm_execpath src/cli.ts"
+  },
+  "devDependencies": {
+    "@kaynooo/cli-kit": "workspace:*"
+  }
+}
