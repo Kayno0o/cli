@@ -1,5 +1,5 @@
 {
   "packages/git/src/status.ts": { "copy": "git-facts/hooks/status.ts", "sha256": "ee6ff7053dba6e321a36bd60e9373421a61f012c3141e7325c507bc0b9ef7eaa" },
   "packages/kit/src/shell.ts": { "copy": "guards/hooks/shell.ts", "sha256": "43f570860ce8bdb587013eb17608009bb326ea1ceed17667746099fed79109db" },
-  "packages/guard/src/bins.ts": { "copy": "cli/hooks/bins.ts", "sha256": "4be44ac0e4b362a3e6e7dd535b8cb3d76e06ee624d963d39cb4263e5d7bd5b78" }
+  "packages/guard/src/bins.ts": { "copy": "cli/hooks/bins.ts", "sha256": "b008962df25afc7116336e7a051f1705f190a6c3009f4f9ee4a8d26acba4672b" }
 }

@@ -19,6 +19,16 @@
         "@kaynooo/cli-kit": "workspace:*",
       },
     },
+    "packages/bench": {
+      "name": "@kaynooo/cli-bench",
+      "version": "0.1.0",
+      "bin": {
+        "bench": "./dist/cli.js",
+      },
+      "devDependencies": {
+        "@kaynooo/cli-kit": "workspace:*",
+      },
+    },
     "packages/check": {
       "name": "@kaynooo/cli-check",
       "version": "0.27.0",
@@ -170,6 +180,16 @@
         "@kaynooo/cli-kit": "workspace:*",
       },
     },
+    "packages/jx": {
+      "name": "@kaynooo/cli-jx",
+      "version": "0.1.0",
+      "bin": {
+        "jx": "./dist/cli.js",
+      },
+      "devDependencies": {
+        "@kaynooo/cli-kit": "workspace:*",
+      },
+    },
     "packages/kit": {
       "name": "@kaynooo/cli-kit",
       "version": "0.54.0",
@@ -249,6 +269,26 @@
       "version": "0.11.0",
       "bin": {
         "proc": "./dist/proc-cli.js",
+      },
+      "devDependencies": {
+        "@kaynooo/cli-kit": "workspace:*",
+      },
+    },
+    "packages/req": {
+      "name": "@kaynooo/cli-req",
+      "version": "0.1.0",
+      "bin": {
+        "req": "./dist/cli.js",
+      },
+      "devDependencies": {
+        "@kaynooo/cli-kit": "workspace:*",
+      },
+    },
+    "packages/svc": {
+      "name": "@kaynooo/cli-svc",
+      "version": "0.1.0",
+      "bin": {
+        "svc": "./dist/cli.js",
       },
       "devDependencies": {
         "@kaynooo/cli-kit": "workspace:*",
@@ -359,6 +399,8 @@
 
     "@kaynooo/cli-arc": ["@kaynooo/cli-arc@workspace:packages/arc"],
 
+    "@kaynooo/cli-bench": ["@kaynooo/cli-bench@workspace:packages/bench"],
+
     "@kaynooo/cli-check": ["@kaynooo/cli-check@workspace:packages/check"],
 
     "@kaynooo/cli-code": ["@kaynooo/cli-code@workspace:packages/code"],
@@ -385,6 +427,8 @@
 
     "@kaynooo/cli-icons": ["@kaynooo/cli-icons@workspace:packages/icons"],
 
+    "@kaynooo/cli-jx": ["@kaynooo/cli-jx@workspace:packages/jx"],
+
     "@kaynooo/cli-kit": ["@kaynooo/cli-kit@workspace:packages/kit"],
 
     "@kaynooo/cli-out": ["@kaynooo/cli-out@workspace:packages/out"],
@@ -398,6 +442,10 @@
     "@kaynooo/cli-probe": ["@kaynooo/cli-probe@workspace:packages/probe"],
 
     "@kaynooo/cli-proc": ["@kaynooo/cli-proc@workspace:packages/proc"],
+
+    "@kaynooo/cli-req": ["@kaynooo/cli-req@workspace:packages/req"],
+
+    "@kaynooo/cli-svc": ["@kaynooo/cli-svc@workspace:packages/svc"],
 
     "@kaynooo/cli-view": ["@kaynooo/cli-view@workspace:packages/view"],
 

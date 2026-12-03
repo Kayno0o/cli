@@ -19,6 +19,21 @@ arc extract release.tar.gz  # bomb-proof extract into subfolder when needed
 arc extract --verify /mnt/backup/old-project.tar.zst ~/restored  # extract and verify against archive
 ```
 
+## bench
+
+command and HTTP benchmarking with git-ref regression comparison and baseline diffing. Package `bench`.
+
+Instead of: shell time loops, hyperfine, ab, wrk and oha
+
+```sh
+bench <command> [options]
+bench -n 20 -- bun -e "1 + 1"  # benchmark a command (default run)
+bench --cmd "bun -e 1" --cmd "true"  # compare commands side-by-side with Welch t-test
+bench compare --base HEAD -- bun test  # compare a command against a git ref in a temporary worktree
+bench http -c 10 -n 100 http://localhost:3000/health  # concurrent HTTP load test
+bench diff baseline.json current.json  # compare two saved benchmark JSON files
+```
+
 ## check
 
 runs the repo's typecheck, lint, fmt and test steps (`check --fix` to auto-fix and format) across package.json, composer.json, deno.json, Justfile, Makefile, Taskfile, mise, pyproject.toml, Go, Rust, Python, PHP or .checkrc.json; a folder with no steps runs its subfolders and workspaces. Package `check`.
@@ -26,10 +41,12 @@ runs the repo's typecheck, lint, fmt and test steps (`check --fix` to auto-fix a
 Instead of: chaining docker compose exec <service> bun run check | tail, lint and test by hand, or bun run check && bun run lint && bun run test read through tail, and with --fix each fixer and formatter run by hand
 
 ```sh
-check [path|workspace...] [--only <steps>] [--changed [--base <ref>]] [--failed] [--fail-fast] [--retry <n>] [--watch] [--quiet] [--timeout <duration>] [--slot | --no-slot] [--lock <name>] [--parallel | --no-parallel] [--in <service> | --host] [--list]
+check [path|workspace...] [--only <steps>] [--changed [--base <ref>]] [--failed] [--fail-fast] [--retry <n>] [--flaky <n>] [--coverage [threshold]] [--watch] [--quiet] [--timeout <duration>] [--slot | --no-slot] [--lock <name>] [--parallel | --no-parallel] [--in <service> | --host] [--list]
 check
 check packages/kit --only lint,test  # one workspace, two steps
 check --changed --base main -x  # narrowed to branch diff, fail fast
+check --only test --flaky 5  # run tests 5 times to spot flakes
+check --coverage 80  # run tests with coverage and list files below 80%
 check --in app  # every step inside the app service
 check --fix --changed  # fixers on changed files only
 ```
@@ -59,9 +76,11 @@ db <command> [options]
 db "select count(*) from users"
 db ./app.db "select count(*) from users"  # query a local SQLite file directly
 db schema  # compact map of all tables, columns, PKs, and FKs
+db erd --tables users,orders  # Mermaid erDiagram of the database schema
 db describe users  # columns, indexes and foreign keys of a table
 db indexes --missing-fk  # indexes, unused indexes (Postgres), and unindexed foreign keys
 db sample users --latest  # newest rows of a table, sensitive columns masked
+db export users --format jsonl --out users.jsonl  # export masked table rows as CSV, JSONL or JSON
 db explain "select * from users where email = 'a'"  # the plan, nothing executed
 ```
 
@@ -85,9 +104,9 @@ dc up -d  # pass through to docker compose on the nearest stack
 
 ## dev
 
-small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, URLs, file hashes, HMACs, X.509 certs, CIDRs, regexes, cron schedules, JSON/YAML/TOML conversion and shell command explanations. Package `dev`.
+small developer utilities: passwords and bcrypt hashes, JWTs, timestamps, IDs, encodings, colors, semver, URLs, file hashes, HMACs, X.509 certs, CIDRs, regexes, cron schedules, JSON/YAML/TOML conversion and shell command explanations. Package `dev`.
 
-Instead of: openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, openssl x509, ipcalc, regex101, crontab.guru, yq, explainshell and one-off scripts for each
+Instead of: openssl rand, htpasswd, jwt.io, date -d, uuidgen, base64, sha256sum, openssl x509, ipcalc, regex101, crontab.guru, yq, explainshell, npx semver and online color tools
 
 ```sh
 dev <command> [options]
@@ -96,6 +115,8 @@ dev jwt <token>  # header, payload and expiry
 dev ts 1700000000  # an epoch as dates
 dev id v7  # time-ordered UUID
 dev enc b64url hello  # URL-safe base64
+dev color "#3b82f6" --against "#ffffff"  # color formats and WCAG contrast
+dev semver 1.2.3 "^1.0.0"  # check semver range
 dev hmac sha256 secret "hello"  # HMAC-SHA256 digest
 dev cert fullchain.pem  # inspect a PEM certificate
 dev cidr 192.168.1.42/24  # subnet details
@@ -208,6 +229,23 @@ j just:check  # the one of a runner, when several share the name
 j -  # the last one again
 ```
 
+## jx
+
+query, inspect shape, semantically diff, surgically patch and aggregate JSON, JSONC, YAML, TOML, JSONL and CSV. Package `jx`.
+
+Instead of: jq, yq, python -c "import json...", awk and sort | uniq -c on structured files and logs
+
+```sh
+jx <command> [options]
+jx get .version package.json  # query a value by path
+jx get "items[?status==error].msg" logs.jsonl  # filter records and extract a field
+jx shape events.jsonl  # compact structural schema with secret masking
+jx diff config.json config.yaml  # semantic diff across formats
+jx set config.yaml server.port=8080  # atomically patch a structured file
+jx group --top 10 level logs.jsonl  # count and rank occurrences with bars
+jx stats latency_ms requests.csv  # min, p50, p95, p99, max, mean, sum and sparkline
+```
+
 ## out
 
 runs the command and shortens its output when it is long, exiting with its code. Package `out`.
@@ -226,16 +264,17 @@ out show 1-40  # inspect lines 1-40 of the latest log
 
 ## page
 
-shoots HTML files or URLs at several widths in a local Chromium and reports their layout defects one line each, or diffs a built page against its mockup, by pixel or by what moved. Package `page`.
+shoots HTML files or URLs at several widths in a local Chromium and reports their layout defects one line each, diffs a built page against its mockup, or prints a page to PDF. Package `page`.
 
-Instead of: reading screenshots by eye for overflow, squashed controls and fallback fonts, and one-off Playwright scripts shooting a page
+Instead of: reading screenshots by eye for overflow, squashed controls and fallback fonts, and one-off Playwright scripts shooting or printing a page
 
 ```sh
 page <command> [options]
 page check mockup.html  # PNGs at 1440 and 400px, then the defects by width and kind
-page check http://localhost:5173/ -w 1280,375
+page check http://localhost:5173/ -w 1280,375 --perf
 page diff mockup.html http://localhost:5173/  # side-by-side and pixel-diff PNGs, differing regions boxed
 page shift before.html after.html  # what moved or resized, one line per cause
+page pdf invoice.html  # prints invoice.pdf via @media print
 ```
 
 ## pick
@@ -298,6 +337,22 @@ proc top
 proc cleanup  # leftover or heavy dev processes, dry-run first
 ```
 
+## req
+
+secret-safe HTTP/API, SSE and WebSocket client. Package `req`.
+
+Instead of: curl -X POST ... -H "Authorization: Bearer ..." | jq, httpie, websocat and throwaway fetch scripts
+
+```sh
+req <command> [options]
+req https://api.example.com/health
+req post https://api.example.com/items -d '{"name":"demo"}' --bearer-env API_TOKEN  # authenticated JSON POST
+req https://api.example.com/users --shape  # compact schema of a JSON response
+req diff https://staging.example.com/v1/users https://prod.example.com/v1/users  # semantic JSON diff
+req sse https://api.example.com/events --count 5 --timeout 10s  # bounded SSE reader
+req ws wss://api.example.com/ws --send "ping" --count 1  # bounded WebSocket exchange
+```
+
 ## slot
 
 waits in FIFO order for free machine-wide slots, then runs the command and exits with its code. Package `wait`.
@@ -314,13 +369,15 @@ slot ls  # list active holders and waiters
 
 ## src
 
-reads, outlines, graphs and ranks source code: spans, definitions, references, deps, dead code, coupling, TODOs and hotspots. Package `code`.
+reads, outlines, blames, counts, graphs and ranks source code: spans, definitions, references, blame, stats, deps, dead code, coupling, TODOs and hotspots. Package `code`.
 
-Instead of: sed -n N,Mp, grep -n chains and grep -rn TODO
+Instead of: sed -n N,Mp, grep -n chains, git blame -L, cloc and grep -rn TODO
 
 ```sh
 src <command> [options]
 src peek src/cli.ts:10-40
+src blame src/cli.ts:1-20
+src stats --by-dir
 src def parseArgs src
 src outline src/cli.ts
 src deps src/cli.ts
@@ -339,6 +396,23 @@ sub [options] <file>...
 sub src/a.php <<'EOF' (SEARCH/REPLACE blocks, see above)  # multi-line text, no escaping
 sub --from oldName --to newName --all src/a.ts src/b.ts  # every match in two files
 sub --regex --from "v(\d+)" --to "v$1.0" --dry-run --diff README.md  # the diff, nothing written
+```
+
+## svc
+
+Linux systemd (--user / --system) and journald companion — service listing, health summary, redacted logs, timers, and lifecycle control. Package `svc`.
+
+Instead of: systemctl --user status/list-units/list-timers and journalctl -u ... --since ... chains
+
+```sh
+svc <command> [options]
+svc  # list active user systemd services
+svc ls --failed  # list failed user services
+svc health  # failed or degraded services, restarts, and deduplicated recent errors
+svc status api  # detailed unit state, PID, memory, CPU, ExecStart, and recent errors
+svc logs api -n 100 --since 1h  # redacted journald logs for api
+svc timers  # list systemd timers with next and last runs
+svc restart api  # restart api and report its post-action state
 ```
 
 ## view

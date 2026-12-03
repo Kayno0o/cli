@@ -19,7 +19,7 @@ Every file below is optional, nothing is assumed without it. User config lives i
 | `sf` (or legacy `sf.json`) | `j sf` | `service`: PHP compose service override for Symfony `bin/console` |
 | `wait` (or legacy `wait.json`) | `waitfor` | `tail`, `around`, `portTimeoutMs`: waitfor output and probe tuning |
 | `hotspots` (or legacy `hotspots.json`) | `src hotspots` | `bulk`, `limit`, `months`: churn and complexity tuning |
-| `guard` (or `.kaynooo/guard.json`) | `guard` | rule toggles, extra protected paths, and allowlists |
+| `guard` (or `.kaynooo/guard.json`) | `guard` | rule toggles, `log` (`false` disables the audit log), extra protected paths, and allowlists |
 | `slot` (or legacy `slot.json`) | `slot` | default machine-wide slot count |
 
 ## Project & state files
@@ -30,6 +30,7 @@ Every file below is optional, nothing is assumed without it. User config lives i
 | `.kaynooo/guard.json` | `guard` | project guard overrides, found upward to repository root |
 | `.pkgrc.json` | `pkg` | project `licenses`, `blockSeverity`, `minAge`, `concurrency`, `trusted` |
 | `~/.local/state/kaynooo-cli/pkg-excluded.json` | `pkg bump` | folders unchecked in the bump checklist (mutable UI state; falls back to legacy `~/.config/kaynooo-cli/pkg-excluded.json`) |
+| `~/.local/state/kaynooo-cli/guard/events.jsonl` | `guard` | redacted local audit log of blocked and rewritten calls read by `guard log` and `guard stats` |
 | `.npmrc`, `bunfig.toml` | `pkg` | registry and token per scope, read as `bun` reads them |
 | `changelog.config.{ts,mts,js,mjs,json}`, `package.json#changelog` | `ft release` | release notes groups, Discord webhook, `baseUrl`, `provider` |
 
@@ -68,6 +69,7 @@ A colour is an ANSI name or style (`cyan`, `redBright`, `bold blue`), a 256-colo
 | `KIT_HELP` | every bin | `json` makes `--help` print a machine-readable description |
 | `KAYNOOO_WORKSPACE` | `cli`, `pkg`, `ws repos`, `ws sweep` | the folder holding the repositories, over `config.json` |
 | `KAYNOOO_CLI_NO_USAGE` | every bin | anything but `0` or empty stops the run being recorded in `usage.jsonl` |
+| `KAYNOOO_GUARD_NO_LOG` | `guard` | `1` disables writing events to `guard/events.jsonl` |
 | `BROWSER` | `--open` | the command opening a URL, else the platform's opener |
 | `EDITOR`, `VISUAL` | prompts | the editor a prompt that asks for a text opens |
 | `CI` | every bin | selects the `ci` output mode, like a pipeline's log |
