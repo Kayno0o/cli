@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
 import { version } from '../package.json'
-import { answered, argumentsOf, commandFor, consoleAt, entryJson, key, live, marked, phpService, signature } from '../src/sf'
+import { answered, argumentsOf, commandFor, consoleAt, entryJson, key, live, marked, optionLabel, phpService, signature } from '../src/sf'
 
 const J = new URL('../src/j-cli.ts', import.meta.url).pathname
 
@@ -100,13 +100,19 @@ describe('commandFor', () => {
   test('counts only the arguments against the required ones, not the options or their values', () => {
     const migrate = command('app:x', { target: { is_required: true } })
 
-    migrate.definition.options = { env: { name: 'env', shortcut: '-e', accept_value: true, description: '' }, force: { name: 'force', shortcut: '', accept_value: false, description: '' } }
+    migrate.definition.options = { env: { name: '--env', shortcut: '-e', accept_value: true, description: '' }, force: { name: '--force', shortcut: '', accept_value: false, description: '' } }
 
     expect(commandFor(entry(migrate), ['--env=prod']).at(-1)).toEqual({ ask: 'target' })
     expect(commandFor(entry(migrate), ['--env', 'prod', '-e', 'dev', '--force']).at(-1)).toEqual({ ask: 'target' })
     expect(commandFor(entry(migrate), ['--force', 'v2']).at(-1)).toEqual({ given: 'v2' })
     expect(commandFor(entry(migrate), ['--', '--odd']).at(-1)).toEqual({ given: '--odd' })
     expect(commandFor(entry(migrate), ['--env', '-e', 'dev']).at(-1)).toEqual({ ask: 'target' })
+  })
+
+  test('labels an option once dashed, with its shortcuts', () => {
+    expect(optionLabel({ name: '--env', shortcut: '-e', accept_value: true, description: '' })).toBe('-e, --env=')
+    expect(optionLabel({ name: '--verbose', shortcut: '-v|-vv|-vvv', accept_value: false, description: '' })).toBe('-v, -vv, -vvv, --verbose')
+    expect(optionLabel({ name: '--help', shortcut: '', accept_value: false, description: '' })).toBe('    --help')
   })
 
   test('runs from the child folder with env -C', () => {

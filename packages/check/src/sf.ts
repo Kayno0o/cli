@@ -19,7 +19,7 @@ interface Argument {
   description: string
 }
 
-interface Option {
+export interface Option {
   name: string
   shortcut: string
   accept_value: boolean
@@ -274,6 +274,13 @@ function rows(found: Entry[]): Row[] {
   }))
 }
 
+/** An option as Symfony's help shows it (`-e, --env=`), the JSON names already carrying their dashes. */
+export function optionLabel(option: Option): string {
+  const long = `${option.name}${option.accept_value ? '=' : ''}`
+
+  return option.shortcut ? `${option.shortcut.replaceAll('|', ', ')}, ${long}` : `    ${long}`
+}
+
 /** From the cache alone, the preview being called at every move. */
 function preview(dir: string, name: string): void {
   const command = (fromCache(dir) ?? []).find(candidate => candidate.name === name)
@@ -288,7 +295,7 @@ function preview(dir: string, name: string): void {
     colors.yellow('Usage:'),
     ...command.usage.map(line => `  ${line}`),
     ...(argumentsOf(command).length ? ['', colors.yellow('Arguments:'), ...argumentsOf(command).map(argument => `  ${colors.green(argument.name.padEnd(20))} ${argument.description}`)] : []),
-    ...(optionsOf(command).length ? ['', colors.yellow('Options:'), ...optionsOf(command).map(option => `  ${colors.green(`--${option.name}${option.accept_value ? '=' : ''}`.padEnd(20))} ${option.description}`)] : []),
+    ...(optionsOf(command).length ? ['', colors.yellow('Options:'), ...optionsOf(command).map(option => `  ${colors.green(optionLabel(option).padEnd(24))} ${option.description}`)] : []),
     ...(command.help ? ['', colors.yellow('Help:'), command.help] : []),
   ]
 
@@ -297,7 +304,7 @@ function preview(dir: string, name: string): void {
 
 function takesNext(command: Command, word: string): boolean {
   const option = word.startsWith('--')
-    ? optionsOf(command).find(each => each.name === word.slice(2))
+    ? optionsOf(command).find(each => each.name === word)
     : optionsOf(command).find(each => each.shortcut.split('|').includes(word))
 
   return option?.accept_value === true
