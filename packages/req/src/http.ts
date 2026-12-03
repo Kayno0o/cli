@@ -1,4 +1,4 @@
-import { fail, readInput } from '@kaynooo/cli-kit'
+import { fail, readInput, warn } from '@kaynooo/cli-kit'
 import { redactError } from './env'
 
 export const DEFAULT_TIMEOUT_MS = 20_000
@@ -116,17 +116,25 @@ export async function fetchFollowing(input: string, init: FetchInit, follow: boo
     if (!follow || location === null || !REDIRECT_STATUSES.has(response.status))
       return { response, url }
 
+    const next = new URL(location, url)
+    const crossOrigin = next.origin !== new URL(url).origin
+
+    // A 307 or 308 resends the body, which may hold a secret, so one to another origin is shown rather than followed.
+    if (crossOrigin && body !== undefined && (response.status === 307 || response.status === 308)) {
+      warn(`HTTP ${response.status} to another origin (${next.origin}) not followed: it would resend the request body there`)
+
+      return { response, url }
+    }
+
     await response.body?.cancel()
 
     if (hops >= MAX_REDIRECTS)
       throw new Error(`too many redirects (more than ${MAX_REDIRECTS})`)
 
-    const next = new URL(location, url)
-
     if (!HTTP_PROTOCOLS.has(next.protocol))
       throw new Error(`redirected to ${next.protocol}// which req does not follow`)
 
-    if (next.origin !== new URL(url).origin)
+    if (crossOrigin)
       headers = Object.fromEntries(Object.entries(headers).filter(([name]) => PORTABLE_HEADERS.has(name.toLowerCase())))
 
     if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {

@@ -118,6 +118,9 @@ const server = Bun.serve<{ auth: string | null, closeAfterOne: boolean }>({
     if (url.pathname === '/cross-origin')
       return new Response(null, { status: 302, headers: { location: `${otherBase}/landing` } })
 
+    if (url.pathname === '/temporary-cross-origin')
+      return new Response(null, { status: 307, headers: { location: `${otherBase}/landing` } })
+
     if (url.pathname === '/sse-cross-origin')
       return new Response(null, { status: 302, headers: { location: `${otherBase}/sse-headers` } })
 
@@ -653,6 +656,13 @@ describe('req redirects', () => {
 
     expect(JSON.parse(seeOther.out)).toMatchObject({ body: { method: 'GET', body: null } })
     expect(JSON.parse(temporary.out)).toMatchObject({ body: { method: 'POST', body: { a: 1 } } })
+  })
+
+  test('returns a 307 to another origin unfollowed rather than resend the body there', async () => {
+    const res = await req(['post', `${base}/temporary-cross-origin`, '-d', '{"password":"hunter22"}', '--json'])
+
+    expect(JSON.parse(res.out)).toMatchObject({ status: 307, headers: { location: `${otherBase}/landing` } })
+    expect(res.err).toContain('another origin')
   })
 
   test('stops a redirect loop', async () => {
