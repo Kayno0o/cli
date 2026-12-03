@@ -13,7 +13,7 @@ export function resolveScope(values: { user?: boolean | undefined, system?: bool
   return values.system === true ? 'system' : 'user'
 }
 
-const GLOB = /[*?[]/
+export const GLOB = /[*?[]/
 
 // A name systemctl would read as an option (`-H host`, `--root=/`) is refused, and so is a glob where the command changes units.
 export function checkUnits(units: readonly string[], { glob = true } = {}): void {

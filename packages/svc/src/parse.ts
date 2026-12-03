@@ -423,11 +423,12 @@ export function parseJournalJson(output: string, redact = true): JournalEntry[] 
     const timestamp = Number.isFinite(timestampUs) && timestampUs > 0
       ? new Date(Math.floor(timestampUs / 1000)).toISOString()
       : ''
+    // A line systemd writes about a unit ("Main process exited") comes from init.scope and names its subject in USER_UNIT or UNIT.
     const unit = String(
-      record._SYSTEMD_USER_UNIT
-      ?? record._SYSTEMD_UNIT
-      ?? record.USER_UNIT
+      record.USER_UNIT
       ?? record.UNIT
+      ?? record._SYSTEMD_USER_UNIT
+      ?? record._SYSTEMD_UNIT
       ?? '',
     )
     const priorityNum = record.PRIORITY !== undefined ? Number(record.PRIORITY) : Number.NaN

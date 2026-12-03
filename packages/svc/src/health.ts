@@ -55,17 +55,20 @@ const DEGRADED_ACTIVE = new Set(['activating', 'deactivating', 'reloading', 'mai
 const DEGRADED_SUB = new Set(['auto-restart', 'start-pre', 'stop-sigterm', 'stop-sigkill'])
 const DEGRADED_LOAD = new Set(['error', 'bad-setting'])
 
-export function isUnitFailed(detail: Pick<UnitDetail, 'active' | 'sub'>): boolean {
-  return detail.active === 'failed' || detail.sub === 'failed'
+// A unit that stopped on a failure but was not left in the failed state (Restart= gave up, or it was reset) still failed.
+export function isUnitFailed(detail: Pick<UnitDetail, 'active' | 'sub' | 'result'>): boolean {
+  return detail.active === 'failed' || detail.sub === 'failed' || (detail.active === 'inactive' && detail.result !== undefined && detail.result !== 'success')
 }
 
-export function isUnitDegraded(detail: Pick<UnitDetail, 'load' | 'active' | 'sub'>): boolean {
+// A unit asked for by name and stopped is down, unless a timer or socket starts it and it sits idle between runs.
+export function isUnitDegraded(detail: Pick<UnitDetail, 'load' | 'active' | 'sub' | 'result' | 'triggeredBy'>, named = false): boolean {
   if (isUnitFailed(detail))
     return false
 
   return DEGRADED_ACTIVE.has(detail.active)
     || DEGRADED_SUB.has(detail.sub)
     || DEGRADED_LOAD.has(detail.load)
+    || (named && detail.active === 'inactive' && detail.triggeredBy === undefined)
 }
 
 export function buildHealthReport(
@@ -74,6 +77,7 @@ export function buildHealthReport(
   journalEntries: readonly JournalEntry[],
   limit: number,
   journalError?: string,
+  named = false,
 ): HealthSummary {
   const byUnit = new Map<string, string[]>()
 
@@ -91,7 +95,7 @@ export function buildHealthReport(
 
   const units: UnitHealthReport[] = details.map((detail) => {
     const failed = isUnitFailed(detail)
-    const degraded = isUnitDegraded(detail)
+    const degraded = isUnitDegraded(detail, named)
     const errors = dedupeErrors(byUnit.get(detail.unit) ?? [], limit)
 
     return {
@@ -241,7 +245,7 @@ export async function healthCmd(args: string[], executor: SystemdExecutor = bunE
       fail(`unit not found: ${missing.map(detail => detail.unit).join(', ')}`, 1)
   }
 
-  const report = buildHealthReport(scope, details, entries, limit, journalError)
+  const report = buildHealthReport(scope, details, entries, limit, journalError, requested.length > 0)
 
   if (values.json === true) {
     printJson(report)

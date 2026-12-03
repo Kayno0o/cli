@@ -217,14 +217,28 @@ export interface ReadJournalOptions {
   since?: string | undefined
   tail?: number | undefined
   errorsOnly?: boolean | undefined
+  grep?: string | undefined
   redact?: boolean | undefined
+}
+
+const SYSTEMD_FAILURE = /Main process exited, code=(?!exited, status=0\/)|Failed with result|Failed to start|Start request repeated too quickly|Killing process|out-of-memory|oom-kill/i
+
+// systemd logs a unit's failure at notice or warning ("Main process exited", "Failed with result"), so errors are read from notice up and kept beside the err-and-worse lines.
+function isErrorEntry(entry: JournalEntry): boolean {
+  return (entry.priority ?? 7) <= 3 || (entry.identifier === 'systemd' && SYSTEMD_FAILURE.test(entry.message))
+}
+
+// journalctl's own search runs before -n keeps the last lines, which a filter over its output would not.
+export function grepArgs(pattern: string | undefined): string[] {
+  return pattern === undefined ? [] : [`--grep=${pattern}`, '--case-sensitive=false']
 }
 
 export async function readJournalJson(scope: Scope, options: ReadJournalOptions = {}, executor: SystemdExecutor = bunExecutor): Promise<{ entries: JournalEntry[], error: string | undefined }> {
   const args = [
     ...(options.units ?? []).flatMap(unit => ['-u', unit]),
     ...(options.since === undefined ? [] : [`--since=${normalizeSince(options.since)}`]),
-    ...(options.errorsOnly === true ? ['-p', 'err..emerg'] : []),
+    ...(options.errorsOnly === true ? ['-p', 'notice..emerg'] : []),
+    ...grepArgs(options.grep),
     ...(options.tail === undefined ? [] : ['-n', String(options.tail)]),
     '-o',
     'json',
@@ -234,7 +248,9 @@ export async function readJournalJson(scope: Scope, options: ReadJournalOptions 
   if (result.exitCode !== 0)
     return { entries: [], error: firstErrorLine(result.stderr, `journalctl exited ${result.exitCode}`) }
 
-  return { entries: parseJournalJson(result.stdout, options.redact ?? true), error: undefined }
+  const entries = parseJournalJson(result.stdout, options.redact ?? true)
+
+  return { entries: options.errorsOnly === true ? entries.filter(isErrorEntry) : entries, error: undefined }
 }
 
 export type LifecycleAction = 'start' | 'stop' | 'restart' | 'reload' | 'enable' | 'disable'

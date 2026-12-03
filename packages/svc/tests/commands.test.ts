@@ -225,6 +225,50 @@ describe('healthCmd', () => {
   })
 })
 
+describe('healthCmd verdicts and error lines', () => {
+  const healthOf = async (show: string, args: string[], journal = '') => {
+    const { executor, calls } = createMockExecutor((argv) => {
+      if (argv.includes('list-units'))
+        return { stdout: SAMPLE_UNITS_JSON, stderr: '', exitCode: 0 }
+
+      if (argv.includes('show'))
+        return { stdout: show, stderr: '', exitCode: 0 }
+
+      return { stdout: argv[0] === 'journalctl' ? journal : '', stderr: '', exitCode: 0 }
+    })
+
+    return { ...(await capture(async () => healthCmd(args, executor))), calls }
+  }
+  const stopped = (result: string, triggeredBy = '') => SAMPLE_SHOW_API.replace('ActiveState=active', 'ActiveState=inactive').replace('SubState=running', 'SubState=dead').replace('Result=success', `Result=${result}`).replace('TriggeredBy=', `TriggeredBy=${triggeredBy}`)
+
+  test('exits 1 for a named unit that stopped on a failure, or that is stopped with nothing to start it', async () => {
+    expect((await healthOf(stopped('exit-code'), ['api'])).result).toBe(1)
+    expect((await healthOf(stopped('success'), ['api'])).result).toBe(1)
+  })
+
+  test('exits 0 for a named unit a timer starts, idle after a clean run', async () => {
+    expect((await healthOf(stopped('success', 'api.timer'), ['api'])).result).toBe(0)
+  })
+
+  test('shows the failure lines systemd writes about a unit, not its other notices', async () => {
+    const manager = (priority: string, message: string) => JSON.stringify({ __REALTIME_TIMESTAMP: '1764720300000000', _SYSTEMD_UNIT: 'user@1000.service', _SYSTEMD_USER_UNIT: 'init.scope', USER_UNIT: 'worker.service', _COMM: 'systemd', SYSLOG_IDENTIFIER: 'systemd', PRIORITY: priority, MESSAGE: message })
+    const journal = [
+      manager('5', 'worker.service: Main process exited, code=exited, status=1/FAILURE'),
+      manager('4', 'worker.service: Failed with result \'exit-code\'.'),
+      manager('6', 'Started worker.'),
+      JSON.stringify({ __REALTIME_TIMESTAMP: '1764720300000000', _SYSTEMD_USER_UNIT: 'worker.service', SYSLOG_IDENTIFIER: 'worker', PRIORITY: '5', MESSAGE: 'cache warmed' }),
+    ].join('\n')
+    const res = await healthOf(SAMPLE_SHOW_WORKER, ['worker', '--json'], journal)
+    const report = JSON.parse(res.out) as { units: { errors: { line: string }[] }[] }
+    const lines = report.units[0]?.errors.map(error => error.line) ?? []
+
+    expect(lines.some(line => line.includes('Main process exited'))).toBe(true)
+    expect(lines.some(line => line.includes('Failed with result'))).toBe(true)
+    expect(lines.some(line => line.includes('Started') || line.includes('cache warmed'))).toBe(false)
+    expect(res.calls.find(call => call.argv[0] === 'journalctl')?.argv).toContain('notice..emerg')
+  })
+})
+
 describe('statusCmd', () => {
   test('inspects a unit, redacts ExecStart and journal errors, and returns JSON', async () => {
     const { executor } = createMockExecutor((argv) => {
@@ -284,18 +328,35 @@ describe('logsCmd', () => {
     expect(redacted.result).toBe(0)
     expect(redacted.out).toContain('postgres://u:***@db/app')
     expect(redacted.out).not.toContain('mysecret')
-    expect(calls[0]?.argv).toEqual(['journalctl', '--user', '--no-pager', '-u', 'api', '-n', '20', '-o', 'short-iso', '--since=-1h', '-p', 'err..emerg'])
+    expect(calls.find(call => call.argv[0] === 'journalctl')?.argv).toEqual(['journalctl', '--user', '--no-pager', '-u', 'api', '-n', '20', '-o', 'short-iso', '--since=-1h', '-p', 'err..emerg'])
 
-    const raw = await capture(async () => logsCmd(['api', '--raw', '--grep', 'postgres'], executor))
+    const raw = await capture(async () => logsCmd(['api', '--raw'], executor))
 
     expect(raw.result).toBe(0)
     expect(raw.out).toContain('mysecret')
-    expect(raw.out).not.toContain('timeout')
 
     const follow = await capture(async () => logsCmd(['api', '-f'], executor))
 
     expect(follow.result).toBe(0)
-    expect(calls[2]?.argv).toContain('-f')
+    expect(calls.at(-1)?.argv).toContain('-f')
+  })
+
+  test('hands --grep to journalctl, so it searches before -n keeps the last lines', async () => {
+    const { executor, calls } = createMockExecutor(() => ({ stdout: '', stderr: '', exitCode: 0 }))
+
+    await capture(async () => logsCmd(['api', '-n', '1', '--grep', 'Scheduled'], executor))
+    await capture(async () => logsCmd(['api', '--json', '--grep', 'Scheduled'], executor))
+
+    for (const argv of calls.filter(call => call.argv[0] === 'journalctl').map(call => call.argv)) {
+      expect(argv).toContain('--grep=Scheduled')
+      expect(argv).toContain('--case-sensitive=false')
+    }
+  })
+
+  test('says a unit systemd does not know and the journal never saw is not found', async () => {
+    const { executor } = createMockExecutor(argv => ({ stdout: argv.includes('show') ? 'Id=ghost.service\nLoadState=not-found\nActiveState=inactive' : '', stderr: '', exitCode: 0 }))
+
+    await expectExit(async () => logsCmd(['ghost'], executor), 1, 'unit not found: ghost')
   })
 
   test('returns redacted structured entries with --json', async () => {

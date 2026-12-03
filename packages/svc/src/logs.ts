@@ -1,11 +1,11 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
-import type { SystemdExecutor } from './systemd'
+import type { Scope, SystemdExecutor } from './systemd'
 import process from 'node:process'
 import { Redactor } from '@kaynooo/cli-env/redactor'
 import { fail, jsonOption, parse, printJson, wholeNumber } from '@kaynooo/cli-kit'
-import { checkUnits, compileRegex, resolveScope, SCOPE_OPTIONS, unitCandidates } from './helpers'
+import { checkUnits, compileRegex, GLOB, resolveScope, SCOPE_OPTIONS, unitCandidates } from './helpers'
 import { normalizeSince } from './parse'
-import { bunExecutor, journalctlArgs, readJournalJson } from './systemd'
+import { bunExecutor, grepArgs, journalctlArgs, readJournalJson, showUnits } from './systemd'
 
 const usage = `svc logs <unit>
 
@@ -33,7 +33,6 @@ const options = {
 function createLineWriter(
   out: { write: (text: string) => unknown },
   redactor: Redactor | undefined,
-  grep: RegExp | undefined,
 ): { push: (chunk: string) => void, end: () => void } {
   let pending = ''
 
@@ -41,7 +40,7 @@ function createLineWriter(
   const emitLine = (line: string) => {
     const clean = redactor === undefined ? `${line}\n` : redactor.push(`${line}\n`)
 
-    if (clean === '' || (grep !== undefined && !grep.test(clean)))
+    if (clean === '')
       return
 
     out.write(clean)
@@ -66,6 +65,22 @@ function createLineWriter(
   }
 }
 
+// A unit systemd does not know is reported when the journal holds nothing for it either: a removed unit's past logs still show.
+async function checkKnown(scope: Scope, unit: string, executor: SystemdExecutor): Promise<void> {
+  if (GLOB.test(unit))
+    return
+
+  const { details } = await showUnits(scope, [unit], executor)
+
+  if (details[0]?.load !== 'not-found')
+    return
+
+  const { entries } = await readJournalJson(scope, { units: [unit], tail: 1, redact: true }, executor)
+
+  if (entries.length === 0)
+    fail(`unit not found: ${unit}`, 1)
+}
+
 export async function logsCmd(args: string[], executor: SystemdExecutor = bunExecutor): Promise<number> {
   const { values, positionals } = parse(args, usage, options, {
     positionals: ['<unit>'],
@@ -87,9 +102,14 @@ export async function logsCmd(args: string[], executor: SystemdExecutor = bunExe
 
   const scope = resolveScope(values)
   const tail = wholeNumber(values.tail, 'tail', 50, 0)
-  const grep = compileRegex(values.grep, '--grep')
+
+  // Checked here for a clear usage error; journalctl runs the search itself.
+  compileRegex(values.grep, '--grep')
+
   const raw = values.raw === true
   const follow = values.follow === true
+
+  await checkKnown(scope, unit, executor)
 
   if (values.json === true) {
     const { entries, error } = await readJournalJson(scope, {
@@ -97,17 +117,14 @@ export async function logsCmd(args: string[], executor: SystemdExecutor = bunExe
       since: values.since,
       tail,
       errorsOnly: values.errors === true,
+      grep: values.grep,
       redact: !raw,
     }, executor)
 
     if (error !== undefined)
       fail(error, 1)
 
-    const filtered = grep === undefined
-      ? entries
-      : entries.filter(entry => grep.test(entry.message) || grep.test(entry.identifier))
-
-    printJson(filtered)
+    printJson(entries)
 
     return 0
   }
@@ -121,11 +138,12 @@ export async function logsCmd(args: string[], executor: SystemdExecutor = bunExe
     'short-iso',
     ...(values.since === undefined ? [] : [`--since=${normalizeSince(values.since)}`]),
     ...(values.errors === true ? ['-p', 'err..emerg'] : []),
+    ...grepArgs(values.grep),
     ...(follow ? ['-f'] : []),
   ])
 
-  const stdoutWriter = createLineWriter(process.stdout, raw ? undefined : new Redactor(), grep)
-  const stderrWriter = createLineWriter(process.stderr, raw ? undefined : new Redactor(), undefined)
+  const stdoutWriter = createLineWriter(process.stdout, raw ? undefined : new Redactor())
+  const stderrWriter = createLineWriter(process.stderr, raw ? undefined : new Redactor())
 
   const exitCode = await executor.stream(
     argv,

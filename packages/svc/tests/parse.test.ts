@@ -255,6 +255,16 @@ describe('parseJournalJson', () => {
   })
 })
 
+describe('the unit of a journal entry', () => {
+  test('is the unit a systemd manager line is about, not init.scope that wrote it', () => {
+    const user = { __REALTIME_TIMESTAMP: '1796158185167980', _SYSTEMD_UNIT: 'user@1000.service', _SYSTEMD_USER_UNIT: 'init.scope', USER_UNIT: 'ceres.service', _COMM: 'systemd', SYSLOG_IDENTIFIER: 'systemd', PRIORITY: '6', MESSAGE: 'ceres.service: Scheduled restart job, restart counter is at 1.' }
+    const system = { __REALTIME_TIMESTAMP: '1796158185167980', _SYSTEMD_UNIT: 'init.scope', UNIT: 'nginx.service', _COMM: 'systemd', SYSLOG_IDENTIFIER: 'systemd', PRIORITY: '3', MESSAGE: 'nginx.service: Main process exited, code=exited, status=1/FAILURE' }
+    const own = { __REALTIME_TIMESTAMP: '1796158185167980', _SYSTEMD_USER_UNIT: 'ceres.service', PRIORITY: '6', MESSAGE: 'listening' }
+
+    expect(parseJournalJson([user, system, own].map(record => JSON.stringify(record)).join('\n'), true).map(entry => entry.unit)).toEqual(['ceres.service', 'nginx.service', 'ceres.service'])
+  })
+})
+
 describe('secrets in journal messages, ExecStart and descriptions', () => {
   const journal = (message: string) => JSON.stringify({ __REALTIME_TIMESTAMP: '1764720000000000', _SYSTEMD_USER_UNIT: 'api.service', PRIORITY: '3', MESSAGE: message })
 
