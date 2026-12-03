@@ -1,8 +1,10 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import type { RunBenchmarkResult, RunReport } from '../schema'
 import { badUsage, duration, holdSignals, jsonOption, parse, printJson, wholeNumber } from '@kaynooo/cli-kit'
+import { progressLine } from '@kaynooo/cli-kit/progress'
+import { closeLauncher } from '../launcher'
 import { renderRunReport } from '../render'
-import { benchmarkCommand, buildCommandSpec } from '../runner'
+import { benchmarkCommand, buildCommandSpec, calibrateShell } from '../runner'
 import { welchTTest } from '../stats'
 import { saveJsonReport } from './shared'
 
@@ -20,10 +22,12 @@ const RUN_OPTIONS = {
   'warmup': { type: 'string', short: 'w', description: 'number of warmup runs before timing (default 2)' },
   'min-time': { type: 'string', description: 'minimum total wall time for timed runs (e.g. 2s, 500ms)' },
   'prepare': { type: 'string', description: 'setup command run before each iteration via sh -c' },
-  'shell': { type: 'boolean', description: 'run the command through sh -c' },
+  'shell': { type: 'boolean', description: 'run every command through sh -c, its spawn time subtracted (the default)' },
+  'no-shell': { type: 'boolean', short: 'N', description: 'run every command directly, split like a shell would, with no shell to subtract' },
+  'histogram': { type: 'boolean', description: 'also print the samples sparkline and the distribution of run times' },
   'cmd': { type: 'string', short: 'c', multiple: true, description: 'command to benchmark, repeatable to compare side-by-side' },
   'save': { type: 'string', description: 'write JSON benchmark results to a file for later bench diff' },
-  'json': jsonOption('{kind, timestamp, benchmarks: [{name, command, warmup, stats, ratio?, welch?}]}'),
+  'json': jsonOption('{kind, timestamp, benchmarks: [{name, command, warmup, stats, ratio?, welch?, shell?, memory?, memoryFloorBytes?}]}'),
 } as const
 
 export async function runCmd(args: string[]): Promise<number> {
@@ -40,7 +44,11 @@ export async function runCmd(args: string[]): Promise<number> {
   const runs = wholeNumber(values.runs, 'runs', 10, 1)
   const warmup = wholeNumber(values.warmup, 'warmup', 2, 0)
   const minTimeMs = values['min-time'] === undefined ? 0 : duration(values['min-time'], 'min-time', 0, 's')
-  const forceShell = values.shell === true
+
+  if (values.shell === true && values['no-shell'] === true)
+    badUsage('pass either --shell or --no-shell, not both')
+
+  const shell = values['no-shell'] !== true
   const cmdFlags = values.cmd ?? []
   const trailing = rest ?? (positionals.length > 0 ? positionals : undefined)
 
@@ -58,21 +66,41 @@ export async function runCmd(args: string[]): Promise<number> {
       if (cmd.trim() === '')
         badUsage('--cmd cannot be empty')
 
-      return buildCommandSpec(cmd, forceShell)
+      return buildCommandSpec(cmd, shell)
     })
-    : [buildCommandSpec(trailing!, forceShell)]
+    : [buildCommandSpec(trailing!, shell)]
 
   const signals = holdSignals()
   const rawResults: RunBenchmarkResult[] = []
+  const progress = progressLine()
 
   try {
+    const calibration = await calibrateShell(undefined, signals)
+    const overheadMs = shell ? calibration.overheadMs : 0
+
     for (const spec of specs) {
-      const stats = await benchmarkCommand(spec, {
+      const label = specs.length > 1 ? `${rawResults.length + 1}/${specs.length} ${spec.name}` : spec.name
+
+      progress.update(warmup > 0 ? { step: `warmup ${label}`, done: 0, total: warmup } : { step: `run ${label}`, done: 0, total: runs })
+
+      const { stats, memory } = await benchmarkCommand({ ...spec, overheadMs }, {
         runs,
         warmup,
         minTimeMs,
         ...(values.prepare === undefined ? {} : { prepare: values.prepare }),
         signals,
+        onProgress: (step) => {
+          if (step.phase === 'warmup') {
+            progress.update({ step: `warmup ${label}`, done: step.done, total: step.total })
+
+            return
+          }
+
+          if (step.total === undefined && minTimeMs > 0)
+            progress.update({ step: `run ${label}`, done: Math.round(step.elapsedMs), total: minTimeMs, unit: 'ms' })
+          else
+            progress.update({ step: `run ${label}`, done: step.done, total: step.total })
+        },
       })
 
       rawResults.push({
@@ -80,10 +108,15 @@ export async function runCmd(args: string[]): Promise<number> {
         command: spec.name,
         warmup,
         stats,
+        shell: { mode: shell ? 'shell' : 'none', overheadMs },
+        memory,
+        memoryFloorBytes: calibration.floorBytes,
       })
     }
   }
   finally {
+    progress.stop()
+    closeLauncher()
     signals.release()
   }
 
@@ -120,7 +153,7 @@ export async function runCmd(args: string[]): Promise<number> {
   if (values.json === true)
     printJson(report)
   else
-    renderRunReport(report)
+    renderRunReport(report, { histogram: values.histogram === true })
 
   return 0
 }

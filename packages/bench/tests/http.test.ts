@@ -158,6 +158,31 @@ describe('bench http', () => {
     expect(under.result).toBe(0)
   })
 
+  test('measures latency over successful responses only', async () => {
+    flakyCounter = 0
+
+    const { out } = await capture(async () => httpCmd(['-c', '1', '-n', '8', '--json', `${baseUrl}/flaky`]))
+    const report = JSON.parse(out) as HttpReport
+
+    expect(report.total).toBe(8)
+    expect(report.failed).toBe(2)
+    expect(report.latency.runs).toBe(6)
+  })
+
+  test('has no latency to report when nothing succeeded', async () => {
+    const { out } = await capture(async () => httpCmd(['-c', '1', '-n', '3', '--json', `${baseUrl}/fail`]))
+
+    expect((JSON.parse(out) as HttpReport).latency.runs).toBe(0)
+  })
+
+  test('shows a short run in milliseconds, not as 0.0s', async () => {
+    const { out } = await capture(async () => httpCmd(['-c', '2', '-n', '6', `${baseUrl}/ok`]))
+    const duration = out.split('\n').find(line => line.includes('Duration'))!
+
+    expect(duration).toMatch(/\d (µs|ms)$/)
+    expect(duration).not.toContain('0.0s')
+  })
+
   test('exits 1 when all requests fail (500 or unreachable)', async () => {
     const all500 = await capture(async () => httpCmd(['-c', '2', '-n', '4', '--json', `${baseUrl}/fail`]))
 

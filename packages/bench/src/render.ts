@@ -1,15 +1,15 @@
 import type { CompareReport, DiffReport, HttpReport, RunReport } from './schema'
-import type { HistogramBucket } from './stats'
+import type { HistogramBucket, SummaryStats, Unit } from './stats'
 import process from 'node:process'
-import { bar, formatChange, formatDuration, formatFileSize, keyValue, marked, printHeader, role, section, sparkline, table, textWidth } from '@kaynooo/cli-kit'
-import { formatMs, formatPValue, formatSignedPercent, histogram } from './stats'
+import { bar, formatChange, formatFileSize, header, keyValue, marked, outputMode, printHeader, role, section, sparkline, table, textWidth } from '@kaynooo/cli-kit'
+import { bytesUnit, downsample, formatIn, formatMs, formatPTerm, formatPValue, formatSignedPercent, formatTime, histogram, histogramLabels, meanRatio, timeUnit } from './stats'
 
 function renderHistogram(buckets: HistogramBucket[]): string {
   if (buckets.length === 0)
     return ''
 
   const maxCount = Math.max(1, ...buckets.map(b => b.count))
-  const labels = buckets.map(b => `${formatMs(b.from)} - ${formatMs(b.to)}`)
+  const labels = histogramLabels(buckets)
   const labelWidth = Math.max(0, ...labels.map(textWidth))
   const countWidth = Math.max(0, ...buckets.map(b => String(b.count).length))
   const muted = role('label', process.stdout)
@@ -29,7 +29,7 @@ function significanceNote(welch: { pValue: number, significant: boolean } | unde
 
   const status = welch.significant ? 'significant' : 'not significant'
 
-  return ` (p=${formatPValue(welch.pValue)}, ${status})`
+  return ` (${formatPTerm(welch.pValue)}, ${status})`
 }
 
 function formatVerdict(verdict: DiffReport['entries'][number]['verdict']): string {
@@ -39,83 +39,144 @@ function formatVerdict(verdict: DiffReport['entries'][number]['verdict']): strin
   return verdict === 'improved' ? role('ok', process.stdout)('improved') : role('label', process.stdout)('unchanged')
 }
 
-export function renderRunReport(report: RunReport): void {
-  if (report.benchmarks.length === 1) {
-    const [only] = report.benchmarks
+export interface RunRenderOptions {
+  // Adds the samples sparkline and the distribution of run times under each block.
+  histogram?: boolean
+}
 
-    if (only === undefined)
-      return
+const FLOOR_MARGIN = 1.05
+const AGENT_HEADER = ['command', 'metric', 'runs', 'mean', 'stddev', 'min', 'max', 'median', 'p95']
 
-    const { stats } = only
+// `time` and `memory` rows read like hyperfine's: `mean ± σ  min … max`, all figures of a row in one unit; an agent gets the bare figures apart by tabs.
+function metricRows(item: RunReport['benchmarks'][number], agent: boolean): string[][] {
+  const muted = role('label', process.stdout)
+  const row = (label: string, stats: SummaryStats, unit: Unit): string[] => {
+    const [mean, stddev, min, max, median, p95] = [stats.mean, stats.stddev, stats.min, stats.max, stats.median, stats.p95].map(value => formatIn(value, unit))
 
-    printHeader('bench', only.name)
-    console.log(keyValue([
-      ['Command', only.command],
-      ['Runs', `${stats.runs}${only.warmup > 0 ? ` (${only.warmup} warmup)` : ''}`],
-      ['Mean', `${formatMs(stats.mean)} ± ${formatMs(stats.stddev)}`],
-      ['Median', formatMs(stats.median)],
-      ['Min / Max', `${formatMs(stats.min)} / ${formatMs(stats.max)}`],
-      ['P95 / P99', `${formatMs(stats.p95)} / ${formatMs(stats.p99)}`],
-      ['Samples', sparkline(stats.samples)],
+    return agent
+      ? [item.name, label, String(stats.runs), mean!, stddev!, min!, max!, median!, p95!]
+      : [label, mean!, muted('±'), stddev!, min!, muted('…'), max!, median!, p95!]
+  }
+  const rows = [row('time', item.stats, timeUnit(item.stats.mean))]
+  const { memory, memoryFloorBytes: floor } = item
+
+  if (memory === undefined || memory.runs === 0)
+    return rows
+
+  // bench's own memory keeps growing a little after the floor was taken, hence the margin.
+  if (floor !== undefined && memory.max <= floor * FLOOR_MARGIN) {
+    const bound = `≤ ${formatIn(floor, bytesUnit(floor))}`
+
+    rows.push(agent ? [item.name, 'memory', String(memory.runs), bound, '-', '-', '-', '-', '-'] : ['memory', bound, '', '', '', '', '', '', ''])
+  }
+  else {
+    rows.push(row('memory', memory, bytesUnit(memory.mean)))
+  }
+
+  return rows
+}
+
+function printMetrics(items: RunReport['benchmarks'], agent: boolean): void {
+  const rows = items.flatMap(item => metricRows(item, agent))
+  const header = agent ? AGENT_HEADER : ['', 'mean', '±', 'σ', 'min', '…', 'max', 'median', 'p95']
+
+  console.log(table([header, ...rows], { header: true, align: agent ? ['left', 'left', 'right', 'right', 'right', 'right', 'right', 'right', 'right'] : ['left', 'right', 'left', 'right', 'right', 'left', 'right', 'right', 'right'] }))
+}
+
+function printSamples(item: RunReport['benchmarks'][number], title: string): void {
+  const stats = item.stats
+
+  if (stats.samples.length < 2)
+    return
+
+  console.log('')
+
+  if (outputMode(process.stdout) !== 'agent') {
+    const width = Math.max(10, (process.stdout.columns ?? 80) - 4)
+
+    console.log(section(`Samples${title}`, stats.runs))
+    console.log(`  ${sparkline(downsample(stats.samples, width))}`)
+    console.log('')
+  }
+
+  console.log(section(`Distribution${title}`, stats.runs))
+  console.log(renderHistogram(histogram(stats.samples, 6)))
+}
+
+function printSummary(items: RunReport['benchmarks'], agent: boolean): void {
+  const [fastest, ...others] = items
+
+  if (fastest === undefined || others.length === 0)
+    return
+
+  console.log('')
+
+  // A fastest command whose mean fell to zero after the shell's spawn time was taken off has no ratio to speak of.
+  const measurable = fastest.stats.mean > 0
+
+  if (agent) {
+    console.log(table([
+      ['summary', 'faster', 'slower', 'ratio', 'stddev', 'p'],
+      ...others.map((item) => {
+        const ratio = meanRatio(fastest.stats, item.stats)
+
+        return ['summary', fastest.name, item.name, measurable ? ratio.value.toFixed(2) : '-', measurable ? ratio.stddev.toFixed(2) : '-', item.welch === undefined ? '-' : formatPValue(item.welch.pValue)]
+      }),
     ]))
-
-    if (stats.samples.length > 1) {
-      const buckets = histogram(stats.samples, 6)
-
-      console.log('')
-      console.log(section('Distribution', stats.runs))
-      console.log(renderHistogram(buckets))
-    }
 
     return
   }
 
-  printHeader('bench', `${report.benchmarks.length} commands`)
+  console.log(section('Summary', undefined))
 
-  const rows: string[][] = [
-    ['#', 'Command', 'Median', 'Mean ± σ', 'Min', 'P95', 'Max', 'Relative', 'p-value'],
-    ...report.benchmarks.map((item, index) => {
-      const ratio = index === 0 ? 'fastest' : `${(item.ratio ?? 1).toFixed(2)}x slower`
-      const pText = index === 0 || item.welch === undefined
-        ? '-'
-        : `${formatPValue(item.welch.pValue)}${item.welch.significant ? ' *' : ''}`
+  for (const item of others) {
+    const ratio = meanRatio(fastest.stats, item.stats)
+    const how = measurable ? `${ratio.value.toFixed(2)} ± ${ratio.stddev.toFixed(2)} times faster than` : 'faster than'
 
-      return [
-        String(index + 1),
-        item.name,
-        formatMs(item.stats.median),
-        `${formatMs(item.stats.mean)} ± ${formatMs(item.stats.stddev)}`,
-        formatMs(item.stats.min),
-        formatMs(item.stats.p95),
-        formatMs(item.stats.max),
-        index === 0 ? role('ok', process.stdout)(ratio) : ratio,
-        pText,
-      ]
-    }),
-  ]
-
-  console.log(table(rows, {
-    header: true,
-    align: ['right', 'left', 'right', 'right', 'right', 'right', 'right', 'right', 'right'],
-  }))
-
-  console.log('')
-  console.log(section('Samples', undefined))
-
-  const sparkRows = report.benchmarks.map(item => [item.name, sparkline(item.stats.samples)])
-
-  console.log(table(sparkRows))
-
-  const fastest = report.benchmarks[0]
-  const runnerUp = report.benchmarks[1]
-
-  if (fastest !== undefined && runnerUp !== undefined) {
-    const ratio = runnerUp.ratio ?? 1
-    const sig = significanceNote(runnerUp.welch)
-
-    console.log('')
-    console.log(marked('ok', `${fastest.name} ran ${ratio.toFixed(2)}x faster than ${runnerUp.name}${sig}`, process.stdout))
+    console.log(`  ${role('ok', process.stdout)(fastest.name)} ran ${how} ${item.name}${significanceNote(item.welch)}`)
   }
+}
+
+export function renderRunReport(report: RunReport, { histogram: withHistogram = false }: RunRenderOptions = {}): void {
+  const agent = outputMode(process.stdout) === 'agent'
+  const items = report.benchmarks
+  const [only] = items
+
+  if (only === undefined)
+    return
+
+  if (items.length === 1) {
+    const context = `${only.name} · ${only.stats.runs} runs`
+
+    if (!agent)
+      console.log(header('bench', context, process.stdout) || context)
+
+    printMetrics(items, agent)
+
+    if (withHistogram)
+      printSamples(only, '')
+  }
+  else {
+    printHeader('bench', `${items.length} commands`)
+
+    if (agent) {
+      printMetrics(items, true)
+    }
+    else {
+      for (const item of items) {
+        console.log('')
+        console.log(section(`${item.name} · ${item.stats.runs} runs`, undefined))
+        printMetrics([item], false)
+      }
+    }
+
+    if (withHistogram) {
+      for (const item of items)
+        printSamples(item, ` · ${item.name}`)
+    }
+  }
+
+  printSummary(items, agent)
 }
 
 export function renderCompareReport(report: CompareReport): void {
@@ -130,7 +191,7 @@ export function renderCompareReport(report: CompareReport): void {
     ['Base', baseLabel],
     ['Head', headLabel],
     ['Runs', `${report.base.stats.runs} per side`],
-    ['Welch t-test', `p=${formatPValue(report.welch.pValue)} (t=${report.welch.t.toFixed(2)}, df=${report.welch.df.toFixed(1)}, ${sigText})`],
+    ['Welch t-test', `${formatPTerm(report.welch.pValue)} (t=${report.welch.t.toFixed(2)}, df=${report.welch.df.toFixed(1)}, ${sigText})`],
   ]))
 
   console.log('')
@@ -157,16 +218,16 @@ export function renderCompareReport(report: CompareReport): void {
   if (report.regressed) {
     const thresholdNote = report.thresholdPct === undefined ? '' : `, exceeds ${report.thresholdPct}% threshold`
 
-    console.log(marked('problem', `regression: ${signed} ${direction} (p=${formatPValue(report.welch.pValue)}, significant${thresholdNote})`, process.stdout))
+    console.log(marked('problem', `regression: ${signed} ${direction} (${formatPTerm(report.welch.pValue)}, significant${thresholdNote})`, process.stdout))
   }
   else if (report.welch.significant && pct < 0) {
-    console.log(marked('ok', `${signed} faster (p=${formatPValue(report.welch.pValue)}, significant)`, process.stdout))
+    console.log(marked('ok', `${signed} faster (${formatPTerm(report.welch.pValue)}, significant)`, process.stdout))
   }
   else if (report.welch.significant && pct > 0) {
-    console.log(marked('warn', `${signed} slower (p=${formatPValue(report.welch.pValue)}, significant)`, process.stdout))
+    console.log(marked('warn', `${signed} slower (${formatPTerm(report.welch.pValue)}, significant)`, process.stdout))
   }
   else {
-    console.log(marked('note', `no significant change (${signed}, p=${formatPValue(report.welch.pValue)})`, process.stdout))
+    console.log(marked('note', `no significant change (${signed}, ${formatPTerm(report.welch.pValue)})`, process.stdout))
   }
 }
 
@@ -181,7 +242,7 @@ export function renderHttpReport(report: HttpReport): void {
   console.log(keyValue([
     ['Target', `${report.method} ${report.url}`],
     ['Requests', `${report.total} (${report.concurrency} concurrent)`],
-    ['Duration', formatDuration(report.durationMs)],
+    ['Duration', formatTime(report.durationMs)],
     ['Throughput', `${report.requestsPerSec.toFixed(1)} req/s`],
     ['Status codes', statusSummary === '' ? 'none' : statusSummary],
     ['Errors', `${report.failed} failed (${report.errorRate.toFixed(1)}%), ${report.networkErrors} network`],

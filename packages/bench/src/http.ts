@@ -55,7 +55,6 @@ export async function runHttpBench(options: HttpBenchOptions): Promise<HttpRepor
         const buffer = await response.arrayBuffer()
         const elapsedMs = Number(Bun.nanoseconds() - reqStart) / 1e6
 
-        latencies.push(elapsedMs)
         bytesRead += buffer.byteLength
         total++
 
@@ -63,15 +62,15 @@ export async function runHttpBench(options: HttpBenchOptions): Promise<HttpRepor
 
         statusCodes[key] = (statusCodes[key] ?? 0) + 1
 
-        if (response.status >= 400)
+        if (response.status >= 400) {
           failed++
-        else
+        }
+        else {
+          latencies.push(elapsedMs)
           succeeded++
+        }
       }
       catch (error) {
-        const elapsedMs = Number(Bun.nanoseconds() - reqStart) / 1e6
-
-        latencies.push(elapsedMs)
         total++
         failed++
         networkErrors++

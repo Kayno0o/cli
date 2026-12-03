@@ -7,6 +7,12 @@ export interface RunBenchmarkResult {
   stats: SummaryStats
   ratio?: number
   welch?: WelchResult
+  // How the command was started and the shell spawn time taken off each sample.
+  shell?: { mode: 'shell' | 'none', overheadMs: number }
+  // Peak resident memory of each run, in bytes.
+  memory?: SummaryStats
+  // The peak memory a trivial child already reads as, because a child counts its parent's resident memory from before the exec; a `memory` at or under it only says "no more than this".
+  memoryFloorBytes?: number
 }
 
 export interface RunReport {
@@ -55,6 +61,7 @@ export interface HttpReport {
   bytesRead: number
   statusCodes: Record<string, number>
   errors: Record<string, number>
+  // Successful responses only: a timeout or a 4xx/5xx is counted in `failed`, not timed.
   latency: SummaryStats
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { deltaPercent, formatMs, formatPValue, formatSignedPercent, histogram, percentile, regularizedIncompleteBeta, summarize, welchTTest } from '../src/stats'
+import { bytesUnit, deltaPercent, downsample, formatIn, formatMs, formatPTerm, formatPValue, formatSignedPercent, histogram, histogramLabels, meanRatio, percentile, regularizedIncompleteBeta, summarize, timeUnit, welchTTest } from '../src/stats'
 
 describe('percentile', () => {
   test('handles empty and single-element arrays', () => {
@@ -155,5 +155,69 @@ describe('histogram and formatters', () => {
     expect(formatSignedPercent(12.34)).toBe('+12.3%')
     expect(formatSignedPercent(-5.67)).toBe('-5.7%')
     expect(formatSignedPercent(-0.01)).toBe('0.0%')
+  })
+
+  test('bins more than a million samples without spreading them into arguments', () => {
+    const samples = Array.from({ length: 1_200_000 }, (_, index) => index % 100)
+    const buckets = histogram(samples, 4)
+
+    expect(buckets.reduce((sum, bucket) => sum + bucket.count, 0)).toBe(1_200_000)
+    expect(buckets[0]!.from).toBe(0)
+    expect(buckets.at(-1)!.to).toBe(99)
+  })
+
+  test('labels buckets with enough precision that no two read alike', () => {
+    const labels = histogramLabels(histogram([300.81, 300.82, 300.84, 300.88, 300.9], 4))
+
+    expect(new Set(labels).size).toBe(labels.length)
+    expect(labels.every(label => label.includes(' - '))).toBe(true)
+  })
+
+  test('labels a single-value bucket with that value alone', () => {
+    expect(histogramLabels(histogram([7, 7, 7], 5))).toEqual(['7.00ms'])
+  })
+})
+
+describe('time and memory formatting', () => {
+  test('formats times in one unit picked from the mean, one decimal, a space before the unit', () => {
+    const unit = timeUnit(3.9)
+
+    expect(formatIn(3.9, unit)).toBe('3.9 ms')
+    expect(formatIn(0.46, unit)).toBe('0.5 ms')
+    expect(formatIn(1250, timeUnit(1250))).toBe('1.3 s')
+    expect(formatIn(0.42, timeUnit(0.42))).toBe('420.0 µs')
+  })
+
+  test('formats memory in one binary unit picked from the mean', () => {
+    const unit = bytesUnit(39_108_608)
+
+    expect(formatIn(39_108_608, unit)).toBe('37.3 MiB')
+    expect(formatIn(204_800, unit)).toBe('0.2 MiB')
+    expect(formatIn(512, bytesUnit(512))).toBe('512.0 B')
+  })
+
+  test('writes a p-value as a comparison that reads as one', () => {
+    expect(formatPTerm(0.0001)).toBe('p<0.001')
+    expect(formatPTerm(0.0421)).toBe('p=0.042')
+  })
+})
+
+describe('downsample', () => {
+  test('keeps a series that already fits and averages equal chunks of a longer one', () => {
+    expect(downsample([1, 2, 3], 5)).toEqual([1, 2, 3])
+    expect(downsample([1, 3, 5, 7, 9, 11], 3)).toEqual([2, 6, 10])
+  })
+
+  test('answers at most the width asked for', () => {
+    expect(downsample(Array.from({ length: 1097 }, (_, index) => index), 60)).toHaveLength(60)
+  })
+})
+
+describe('ratio of means', () => {
+  test('divides the means and propagates both deviations', () => {
+    const ratio = meanRatio({ mean: 10, stddev: 1 }, { mean: 20, stddev: 2 })
+
+    expect(ratio.value).toBe(2)
+    expect(ratio.stddev).toBeCloseTo(2 * Math.sqrt(0.01 + 0.01), 10)
   })
 })

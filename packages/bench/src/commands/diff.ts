@@ -131,38 +131,29 @@ export async function diffCmd(args: string[]): Promise<number> {
   const unmatchedBaseline: string[] = []
   const unmatchedCurrent: string[] = []
 
-  if (baseList.length === 1 && currList.length === 1) {
-    const b = baseList[0]!
-    const c = currList[0]!
-    const name = b.name === c.name ? b.name : `${b.name} vs ${c.name}`
+  const currByName = new Map(currList.map(item => [item.name, item]))
+  const matchedCurr = new Set<string>()
 
-    pairs.push({ name, base: b, curr: c })
+  for (const b of baseList) {
+    const c = currByName.get(b.name)
+
+    if (c === undefined) {
+      unmatchedBaseline.push(b.name)
+
+      continue
+    }
+
+    matchedCurr.add(c.name)
+    pairs.push({ name: b.name, base: b, curr: c })
   }
-  else {
-    const currByName = new Map(currList.map(item => [item.name, item]))
-    const matchedCurr = new Set<string>()
 
-    for (const b of baseList) {
-      const c = currByName.get(b.name)
-
-      if (c === undefined) {
-        unmatchedBaseline.push(b.name)
-
-        continue
-      }
-
-      matchedCurr.add(c.name)
-      pairs.push({ name: b.name, base: b, curr: c })
-    }
-
-    for (const c of currList) {
-      if (!matchedCurr.has(c.name))
-        unmatchedCurrent.push(c.name)
-    }
+  for (const c of currList) {
+    if (!matchedCurr.has(c.name))
+      unmatchedCurrent.push(c.name)
   }
 
   if (pairs.length === 0)
-    fail('no matching benchmark names between baseline and current files')
+    fail(`no matching benchmark names between baseline (${unmatchedBaseline.join(', ')}) and current (${unmatchedCurrent.join(', ')})`)
 
   const entries: DiffEntry[] = pairs.map(({ name, base, curr }) => {
     const medianPct = deltaPercent(base.stats.median, curr.stats.median)

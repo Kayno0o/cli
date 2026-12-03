@@ -2,8 +2,9 @@ import type { ExitRow } from '@kaynooo/cli-kit'
 import type { CompareReport } from '../schema'
 import process from 'node:process'
 import { badUsage, duration, jsonOption, parse, printJson, wholeNumber } from '@kaynooo/cli-kit'
+import { closeLauncher } from '../launcher'
 import { renderCompareReport } from '../render'
-import { buildCommandSpec, executeTimedRun } from '../runner'
+import { buildCommandSpec, calibrateShell, executeTimedRun } from '../runner'
 import { deltaPercent, summarize, welchTTest } from '../stats'
 import { gitCheckout, resolveGitRef, withWorktrees } from '../worktree'
 import { parsePercent, saveJsonReport } from './shared'
@@ -24,7 +25,8 @@ const COMPARE_OPTIONS = {
   'warmup': { type: 'string', short: 'w', description: 'number of warmup runs per side (default 2)' },
   'min-time': { type: 'string', description: 'minimum total wall time per side (e.g. 2s, 500ms)' },
   'prepare': { type: 'string', description: 'setup command run before each iteration via sh -c' },
-  'shell': { type: 'boolean', description: 'run the command through sh -c' },
+  'shell': { type: 'boolean', description: 'run the command through sh -c, its spawn time subtracted (the default)' },
+  'no-shell': { type: 'boolean', short: 'N', description: 'run the command directly, split like a shell would, with no shell to subtract' },
   'no-link': { type: 'boolean', description: 'do not link gitignored env files and dependency folders into the temporary worktree' },
   'fail-on-regression': { type: 'string', description: 'exit 1 when statistically significant median slowdown exceeds this percentage (e.g. 10)' },
   'save': { type: 'string', description: 'write JSON comparison results to a file' },
@@ -57,7 +59,12 @@ export async function compareCmd(args: string[]): Promise<number> {
   const baseRef = values.base ?? 'HEAD'
   const headRef = values.head
   const link = values['no-link'] !== true
-  const spec = buildCommandSpec(trailing, values.shell === true)
+
+  if (values.shell === true && values['no-shell'] === true)
+    badUsage('pass either --shell or --no-shell, not both')
+
+  const shell = values['no-shell'] !== true
+  const baseSpec = buildCommandSpec(trailing, shell)
   const cwd = process.cwd()
   const { root, prefix } = await gitCheckout(cwd)
   const baseSha = await resolveGitRef(root, baseRef)
@@ -69,6 +76,7 @@ export async function compareCmd(args: string[]): Promise<number> {
   ]
 
   const { baseSamples, headSamples } = await withWorktrees(worktreeSpecs, async (runDirs, signals) => {
+    const spec = { ...baseSpec, overheadMs: shell ? (await calibrateShell(undefined, signals)).overheadMs : 0 }
     const baseDir = runDirs[0]!
     const headDir = headSha === undefined ? cwd : runDirs[1]!
 
@@ -112,7 +120,7 @@ export async function compareCmd(args: string[]): Promise<number> {
     }
 
     return { baseSamples: baseTimes, headSamples: headTimes }
-  })
+  }).finally(closeLauncher)
 
   const baseStats = summarize(baseSamples)
   const headStats = summarize(headSamples)
@@ -125,7 +133,7 @@ export async function compareCmd(args: string[]): Promise<number> {
   const report: CompareReport = {
     kind: 'compare',
     timestamp: new Date().toISOString(),
-    command: spec.name,
+    command: baseSpec.name,
     base: {
       ref: baseRef,
       sha: baseSha,

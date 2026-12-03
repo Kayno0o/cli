@@ -239,8 +239,15 @@ export function histogram(samples: readonly number[], bucketCount = 8): Histogra
   if (samples.length === 0)
     return []
 
-  const min = Math.min(...samples)
-  const max = Math.max(...samples)
+  let min = samples[0]!
+  let max = min
+
+  for (const sample of samples) {
+    if (sample < min)
+      min = sample
+    else if (sample > max)
+      max = sample
+  }
 
   if (min === max || bucketCount <= 1)
     return [{ from: min, to: max, count: samples.length }]
@@ -271,7 +278,8 @@ export function deltaPercent(base: number, current: number): number {
   return ((current - base) / base) * 100
 }
 
-export function formatMs(ms: number): string {
+// `extra` adds decimals to the usual precision, for labels that would otherwise read alike.
+export function formatMs(ms: number, extra = 0): string {
   if (!Number.isFinite(ms))
     return '-'
 
@@ -279,16 +287,94 @@ export function formatMs(ms: number): string {
     return '0ms'
 
   if (ms < 1)
-    return `${(ms * 1000).toFixed(0)}µs`
+    return `${(ms * 1000).toFixed(extra)}µs`
 
   if (ms < 10)
-    return `${ms.toFixed(2)}ms`
+    return `${ms.toFixed(2 + extra)}ms`
 
-  return ms < 1000 ? `${ms.toFixed(1)}ms` : `${(ms / 1000).toFixed(2)}s`
+  return ms < 1000 ? `${ms.toFixed(1 + extra)}ms` : `${(ms / 1000).toFixed(2 + extra)}s`
+}
+
+export interface Unit {
+  name: string
+  scale: number
+}
+
+const TIME_UNITS: Unit[] = [{ name: 's', scale: 1000 }, { name: 'ms', scale: 1 }, { name: 'µs', scale: 0.001 }]
+const BYTE_UNITS: Unit[] = [{ name: 'GiB', scale: 1024 ** 3 }, { name: 'MiB', scale: 1024 ** 2 }, { name: 'KiB', scale: 1024 }, { name: 'B', scale: 1 }]
+
+function unitFor(units: Unit[], value: number): Unit {
+  return units.find(unit => Math.abs(value) >= unit.scale) ?? units.at(-1)!
+}
+
+// The unit a block of times (in milliseconds) reads in, picked from its mean so every figure of the block shares it.
+export function timeUnit(ms: number): Unit {
+  return ms === 0 ? TIME_UNITS[1]! : unitFor(TIME_UNITS, ms)
+}
+
+export function bytesUnit(bytes: number): Unit {
+  return unitFor(BYTE_UNITS, bytes)
+}
+
+// `3.9 ms`: one decimal and a space before the unit.
+export function formatIn(value: number, unit: Unit): string {
+  return Number.isFinite(value) ? `${(value / unit.scale).toFixed(1)} ${unit.name}` : '-'
+}
+
+export function formatTime(ms: number): string {
+  return formatIn(ms, timeUnit(ms))
 }
 
 export function formatPValue(p: number): string {
   return p < 0.001 ? '<0.001' : p.toFixed(3)
+}
+
+// `p<0.001` or `p=0.042`: the comparison sign follows the value instead of being glued to a `<`.
+export function formatPTerm(p: number): string {
+  return p < 0.001 ? 'p<0.001' : `p=${p.toFixed(3)}`
+}
+
+// `from - to` per bucket with the fewest decimals that make every label, and both ends of each, differ.
+export function histogramLabels(buckets: readonly HistogramBucket[]): string[] {
+  const only = buckets[0]
+
+  if (only !== undefined && buckets.length === 1 && only.from === only.to)
+    return [formatMs(only.from)]
+
+  for (let extra = 0; ; extra++) {
+    const pairs = buckets.map(bucket => [formatMs(bucket.from, extra), formatMs(bucket.to, extra)] as const)
+    const labels = pairs.map(([from, to]) => `${from} - ${to}`)
+
+    if (extra >= 6 || (new Set(labels).size === labels.length && pairs.every(([from, to]) => from !== to)))
+      return labels
+  }
+}
+
+// At most `width` values, each the mean of an equal share of the series, for a sparkline that has to fit a line.
+export function downsample(values: readonly number[], width: number): number[] {
+  if (values.length <= width)
+    return [...values]
+
+  return Array.from({ length: width }, (_, index) => {
+    const start = Math.floor(index * values.length / width)
+    const end = Math.floor((index + 1) * values.length / width)
+    let sum = 0
+
+    for (let i = start; i < end; i++)
+      sum += values[i]!
+
+    return sum / (end - start)
+  })
+}
+
+// How many times `slower` takes of `fastest`, with the deviation both means carry into the ratio.
+export function meanRatio(fastest: { mean: number, stddev: number }, slower: { mean: number, stddev: number }): { value: number, stddev: number } {
+  if (fastest.mean === 0 || slower.mean === 0)
+    return { value: 1, stddev: 0 }
+
+  const value = slower.mean / fastest.mean
+
+  return { value, stddev: value * Math.hypot(fastest.stddev / fastest.mean, slower.stddev / slower.mean) }
 }
 
 export function formatSignedPercent(pct: number): string {

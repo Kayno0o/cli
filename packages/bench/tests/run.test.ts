@@ -36,13 +36,38 @@ describe('bench run', () => {
     expect(report.benchmarks[0]!.stats.max).toBeGreaterThanOrEqual(report.benchmarks[0]!.stats.min)
   })
 
-  test('renders human-readable output with sparkline and distribution', async () => {
-    const { result, out } = await capture(async () => runCmd(['-n', '3', '-w', '0', '--', 'true']))
+  test('records peak memory and the execution mode of every benchmark, next to the existing fields', async () => {
+    const { out } = await capture(async () => runCmd(['-n', '3', '-w', '0', '--json', '--cmd', 'true', '--cmd', 'true;']))
+    const report = JSON.parse(out) as RunReport
 
-    expect(result).toBe(0)
-    expect(out).toContain('Command')
-    expect(out).toContain('Median')
-    expect(out).toContain('Distribution')
+    for (const benchmark of report.benchmarks) {
+      expect(benchmark.shell?.mode).toBe('shell')
+      expect(benchmark.shell?.overheadMs).toBeGreaterThanOrEqual(0)
+      expect(benchmark.memory?.runs).toBe(3)
+      expect(benchmark.memory?.min).toBeGreaterThan(0)
+    }
+
+    expect(report.benchmarks[0]!.shell?.overheadMs).toBe(report.benchmarks[1]!.shell?.overheadMs)
+  })
+
+  test('--no-shell runs commands directly with no overhead to subtract', async () => {
+    const { out } = await capture(async () => runCmd(['-n', '2', '-w', '0', '--no-shell', '--json', '--cmd', 'echo "a b"']))
+    const [only] = (JSON.parse(out) as RunReport).benchmarks
+
+    expect(only!.shell).toEqual({ mode: 'none', overheadMs: 0 })
+  })
+
+  test('--shell keeps the quoting of an argv: a word with a space stays one word', async () => {
+    const dir = tempDir('bench-quote-')
+
+    await capture(async () => runCmd(['-n', '1', '-w', '0', '--shell', '--json', '--', 'touch', join(dir, 'a b')]))
+
+    expect(existsSync(join(dir, 'a b'))).toBe(true)
+    expect(existsSync(join(dir, 'a'))).toBe(false)
+  })
+
+  test('rejects --shell together with --no-shell', async () => {
+    await expectExitCode(async () => runCmd(['--shell', '--no-shell', '--', 'true']), 2)
   })
 
   test('compares multiple --cmd commands side-by-side and ranks fastest first', async () => {
@@ -52,9 +77,9 @@ describe('bench run', () => {
       '-w',
       '0',
       '--cmd',
-      'sleep 0.03',
+      'sleep 0.04',
       '--cmd',
-      'true',
+      'sleep 0.01',
       '--json',
     ]))
 
@@ -63,9 +88,9 @@ describe('bench run', () => {
     const report = JSON.parse(out) as RunReport
 
     expect(report.benchmarks).toHaveLength(2)
-    expect(report.benchmarks[0]!.name).toBe('true')
+    expect(report.benchmarks[0]!.name).toBe('sleep 0.01')
     expect(report.benchmarks[0]!.ratio).toBe(1)
-    expect(report.benchmarks[1]!.name).toBe('sleep 0.03')
+    expect(report.benchmarks[1]!.name).toBe('sleep 0.04')
     expect(report.benchmarks[1]!.ratio).toBeGreaterThan(2)
     expect(report.benchmarks[1]!.welch).toBeDefined()
     expect(report.benchmarks[1]!.welch!.significant).toBe(true)
@@ -84,8 +109,6 @@ describe('bench run', () => {
     ]))
 
     expect(result).toBe(0)
-    expect(out).toContain('fastest')
-    expect(out).toContain('slower')
     expect(out).toContain('faster than')
   })
 

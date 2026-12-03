@@ -113,6 +113,17 @@ describe('bench diff', () => {
     expect(report.entries[0]!.verdict).toBe('regressed')
   })
 
+  test('refuses to pair two single benchmarks with different names', async () => {
+    const dir = tempDir('bench-diff-names-')
+    const base = join(dir, 'base.json')
+    const curr = join(dir, 'curr.json')
+
+    writeRunFile(base, [{ name: 'parse', samples: [10, 11, 9] }])
+    writeRunFile(curr, [{ name: 'render', samples: [10, 11, 9] }])
+
+    await expectExitCode(async () => diffCmd(['--json', base, curr]), 2)
+  })
+
   test('exits 2 on missing or invalid JSON files', async () => {
     const dir = tempDir('bench-diff-err-')
     const bad = join(dir, 'bad.json')

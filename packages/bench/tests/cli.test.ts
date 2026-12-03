@@ -1,5 +1,6 @@
 import type { Description } from '@kaynooo/cli-kit'
 import type { RunReport } from '../src/schema'
+import { onTerminal } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
 
 const CLI = new URL('../src/cli.ts', import.meta.url).pathname
@@ -68,6 +69,69 @@ describe('bench CLI contract', () => {
     const res = exec(['--', 'true'])
 
     expect(res.code).toBe(0)
-    expect(res.out).toContain('Median')
+    expect(res.out).toContain('median')
+  })
+})
+
+describe('bench run output', () => {
+  const quick = ['-n', '3', '-w', '0']
+
+  test('prints a compact time and memory block, with no sparkline and no distribution', () => {
+    const res = exec([...quick, '--', 'sleep 0.02'], { KIT_MODE: 'pipe' })
+    const lines = res.out.trimEnd().split('\n')
+
+    expect(res.code).toBe(0)
+    expect(lines).toHaveLength(4)
+    expect(lines[0]).toBe('sleep 0.02 · 3 runs')
+    expect(lines[1]).toContain('mean')
+    expect(lines[1]).toContain('σ')
+    expect(lines[2]).toMatch(/^time\s+\d+\.\d ms\s+±\s+\d+\.\d ms\s+\d+\.\d ms\s+…\s+\d+\.\d ms/)
+    expect(lines[3]).toMatch(/^memory\s+≤ \d+\.\d MiB$/)
+    expect(res.out).not.toContain('Samples')
+    expect(res.out).not.toContain('Distribution')
+  })
+
+  test('prints plain tab-separated rows for an agent, with no separator glyphs', () => {
+    const res = exec([...quick, '--', 'true'], { KIT_MODE: 'agent' })
+    const rows = res.out.trimEnd().split('\n').map(line => line.split('\t'))
+
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toEqual(['command', 'metric', 'runs', 'mean', 'stddev', 'min', 'max', 'median', 'p95'])
+    expect(rows[1]!.slice(0, 3)).toEqual(['true', 'time', '3'])
+    expect(rows[2]!.slice(0, 3)).toEqual(['true', 'memory', '3'])
+    expect(new Set(rows.map(row => row.length)).size).toBe(1)
+    expect(res.out).not.toContain('±')
+  })
+
+  test('shows the distribution and a sparkline that fits the width only behind --histogram', () => {
+    const res = exec(['-n', '150', '-w', '0', '--histogram', '--', 'true'], { KIT_MODE: 'pipe' })
+    const widest = Math.max(...res.out.split('\n').map(line => Bun.stringWidth(line)))
+
+    expect(res.out).toContain('Samples')
+    expect(res.out).toContain('Distribution')
+    expect(widest).toBeLessThanOrEqual(80)
+  })
+
+  test('ends several commands with a fastest-first summary', () => {
+    const res = exec([...quick, '--cmd', 'sleep 0.04', '--cmd', 'sleep 0.01'], { KIT_MODE: 'pipe' })
+
+    expect(res.out).toMatch(/Summary\n {2}sleep 0\.01 ran \d+\.\d\d ± \d+\.\d\d times faster than sleep 0\.04 \(p[<=]\d\.\d+, significant\)/)
+    expect(res.out).not.toContain('p=<')
+  })
+
+  test('prints nothing on stderr off a terminal', () => {
+    expect(exec([...quick, '--', 'true'], { KIT_MODE: 'pipe' }).err).toBe('')
+  })
+
+  test('shows the run count while a command is timed on a terminal', async () => {
+    const env: Record<string, string | undefined> = { ...process.env, KIT_MODE: 'terminal', KAYNOOO_CLI_NO_USAGE: '1' }
+
+    delete env.NO_COLOR
+
+    await onTerminal([process.execPath, CLI, '-n', '60', '-w', '0', '--', 'sleep 0.05'], async (run) => {
+      await run.until('/60')
+      expect(await run.screen()).toContain('/60')
+      expect(await run.exited).toBe(0)
+    }, { env })
   })
 })
