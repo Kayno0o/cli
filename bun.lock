@@ -282,6 +282,7 @@
         "req": "./dist/cli.js",
       },
       "devDependencies": {
+        "@kaynooo/cli-env": "workspace:*",
         "@kaynooo/cli-kit": "workspace:*",
       },
     },

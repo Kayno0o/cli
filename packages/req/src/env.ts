@@ -1,87 +1,13 @@
 import process from 'node:process'
+import { entries, parseDotenv } from '@kaynooo/cli-env/dotenv'
 import { badUsage, fail, isSecretName, MASK, maskText, maskValue } from '@kaynooo/cli-kit'
 
-const ASSIGNMENT = /^\s*(?:export\s+)?([A-Z_][\w.-]*)\s*=(.*)$/i
-const INLINE_COMMENT = /\s+#.*$/
-const CARRIAGE_RETURN = /\r$/
-const ESCAPES: Record<string, string> = { 'n': '\n', 'r': '\r', 't': '\t', '"': '"', '\\': '\\', '$': '$' }
 const HEADER_NAME = /^[\w!#$%&'*+.^`|~-]+$/
 const ENV_VAR_NAME = /^[A-Z_][\w.-]*$/i
 
-function closingQuote(text: string, quote: string): number {
-  for (let index = 0; index < text.length; index++) {
-    if (quote === '"' && text[index] === '\\')
-      index++
-    else if (text[index] === quote)
-      return index
-  }
-
-  return -1
-}
-
-function unescapeDouble(text: string): string {
-  let out = ''
-
-  for (let index = 0; index < text.length; index++) {
-    const next = text[index + 1]
-
-    if (text[index] === '\\' && next !== undefined && next in ESCAPES) {
-      out += ESCAPES[next]
-      index++
-    }
-    else {
-      out += text[index]
-    }
-  }
-
-  return out
-}
-
 // Parses a .env file into key/value pairs without mutating process.env.
 export function parseEnvText(text: string): Record<string, string> {
-  const values: Record<string, string> = {}
-  const lines = text.split('\n')
-
-  for (let index = 0; index < lines.length; index++) {
-    const line = (lines[index] ?? '').replace(CARRIAGE_RETURN, '')
-    const match = ASSIGNMENT.exec(line)
-
-    if (match === null)
-      continue
-
-    const [, key = '', rest = ''] = match
-    const start = rest.trimStart()
-    const quote = start[0]
-
-    if (quote !== '"' && quote !== '\'' && quote !== '`') {
-      values[key] = start.replace(INLINE_COMMENT, '').trim().replaceAll('\\$', '$')
-
-      continue
-    }
-
-    let body = start.slice(1)
-    let end = closingQuote(body, quote)
-    const first = index
-
-    while (end === -1 && index + 1 < lines.length) {
-      index++
-      body += `\n${(lines[index] ?? '').replace(CARRIAGE_RETURN, '')}`
-      end = closingQuote(body, quote)
-    }
-
-    if (end === -1) {
-      index = first
-      values[key] = start.replace(INLINE_COMMENT, '').trim().replaceAll('\\$', '$')
-
-      continue
-    }
-
-    const inner = body.slice(0, end)
-
-    values[key] = quote === '"' ? unescapeDouble(inner) : inner.replaceAll('\\$', '$')
-  }
-
-  return values
+  return Object.fromEntries(entries(parseDotenv(text)))
 }
 
 export async function loadEnvFiles(paths: readonly string[]): Promise<Record<string, string>> {
