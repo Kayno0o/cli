@@ -1,0 +1,38 @@
+{
+  "name": "@kaynooo/cli-bench",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "bench: command and HTTP benchmarking with git-ref regression comparison and baseline diffing.",
+  "author": "Kaynooo <contact@kaynooo.fr>",
+  "license": "MIT",
+  "homepage": "https://github.com/Kayno0o/cli/tree/main/packages/bench#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kayno0o/cli.git",
+    "directory": "packages/bench"
+  },
+  "bugs": "https://github.com/Kayno0o/cli/issues",
+  "keywords": [
+    "cli",
+    "benchmark",
+    "http",
+    "hyperfine",
+    "performance"
+  ],
+  "bin": {
+    "bench": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "bun": ">=1.4.3"
+  },
+  "scripts": {
+    "build": "$npm_execpath ../../scripts/build.ts src/cli.ts",
+    "bench": "$npm_execpath src/cli.ts"
+  },
+  "devDependencies": {
+    "@kaynooo/cli-kit": "workspace:*"
+  }
+}
