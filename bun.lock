@@ -42,7 +42,7 @@
     },
     "packages/code": {
       "name": "@kaynooo/cli-code",
-      "version": "0.23.0",
+      "version": "0.23.1",
       "bin": {
         "src": "./dist/cli.js",
       },
