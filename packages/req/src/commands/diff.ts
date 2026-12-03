@@ -1,9 +1,9 @@
 import type { Change, ExitRow } from '@kaynooo/cli-kit'
 import process from 'node:process'
 import { badUsage, changeLines, formatSize, jsonOption, marked, parse, printJson, role, section } from '@kaynooo/cli-kit'
-import { buildUrl, maskUrl, redactJson, redactText, resolveHeaders } from '../env'
+import { buildUrl, maskUrl, redactText, resolveHeaders } from '../env'
 import { executeRequest, loadDataInput } from '../http'
-import { diffJson, diffText } from '../inspect'
+import { diffJson, diffJsonMasked, diffText } from '../inspect'
 import { parseMethod, parseTimeout, SHARED_AUTH_OPTIONS } from './shared'
 
 const DIFF_USAGE = `req diff [options] <urlA> <urlB>: fetch two URLs and report status and semantic JSON (or text) differences
@@ -26,6 +26,8 @@ const DIFF_OPTIONS = {
   raw: { type: 'boolean', description: 'disable secret masking before diffing bodies' },
   json: jsonOption('{equal, status, kind, changes, a, b}'),
 } as const
+
+const MASKED_DIFFERS = '(masked, differs)'
 
 function compactValue(value: unknown): string {
   const text = JSON.stringify(value)
@@ -84,9 +86,7 @@ export async function diffCmd(args: string[]): Promise<number> {
   const maskedUrlB = maskUrl(resB.url, secrets)
 
   if (resA.isJson && resB.isJson) {
-    const left = raw ? resA.parsedJson : redactJson(resA.parsedJson, secrets)
-    const right = raw ? resB.parsedJson : redactJson(resB.parsedJson, secrets)
-    const changes = diffJson(left, right)
+    const changes = raw ? diffJson(resA.parsedJson, resB.parsedJson) : diffJsonMasked(resA.parsedJson, resB.parsedJson, secrets)
     const equal = statusEqual && changes.length === 0
 
     if (values.json === true) {
@@ -119,7 +119,9 @@ export async function diffCmd(args: string[]): Promise<number> {
       rows.push({ kind: 'change', label: 'status', detail: `${resA.status} → ${resB.status}` })
 
     for (const entry of changes) {
-      if (entry.kind === 'add')
+      if (entry.masked === true)
+        rows.push({ kind: 'change', label: entry.path, detail: MASKED_DIFFERS })
+      else if (entry.kind === 'add')
         rows.push({ kind: 'add', label: entry.path, detail: compactValue(entry.after) })
       else if (entry.kind === 'remove')
         rows.push({ kind: 'remove', label: entry.path, detail: compactValue(entry.before) })
@@ -140,7 +142,9 @@ export async function diffCmd(args: string[]): Promise<number> {
   const textB = raw ? resB.rawBody : redactText(resB.rawBody, secrets)
   const lines = diffText(textA, textB)
   const bodyChanges = lines.filter(entry => entry.kind !== 'same')
-  const equal = statusEqual && bodyChanges.length === 0
+  // Masking can make two different bodies read alike: compared raw, they still differ.
+  const maskedDiffers = !raw && diffText(resA.rawBody, resB.rawBody).filter(entry => entry.kind !== 'same').length > bodyChanges.length
+  const equal = statusEqual && bodyChanges.length === 0 && !maskedDiffers
 
   if (values.json === true) {
     printJson({
@@ -148,6 +152,7 @@ export async function diffCmd(args: string[]): Promise<number> {
       status: { a: resA.status, b: resB.status, equal: statusEqual },
       kind: 'text',
       changes: bodyChanges,
+      ...(maskedDiffers ? { masked: true } : {}),
       a: { url: maskedUrlA, status: resA.status, ms: resA.ms, bytes: resA.bytes },
       b: { url: maskedUrlB, status: resB.status, ms: resB.ms, bytes: resB.bytes },
     })
@@ -167,10 +172,13 @@ export async function diffCmd(args: string[]): Promise<number> {
   }
 
   console.log('')
-  console.log(section('Differences', bodyChanges.length + (statusEqual ? 0 : 1), process.stdout))
+  console.log(section('Differences', bodyChanges.length + (statusEqual ? 0 : 1) + (maskedDiffers ? 1 : 0), process.stdout))
 
   if (!statusEqual)
     console.log(changeLines([{ kind: 'change', label: 'status', detail: `${resA.status} → ${resB.status}` }], process.stdout)[0])
+
+  if (maskedDiffers)
+    console.log(changeLines([{ kind: 'change', label: 'body', detail: MASKED_DIFFERS }], process.stdout)[0])
 
   const ok = role('ok', process.stdout)
   const problem = role('problem', process.stdout)

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { maskUrl, parseEnvText, redactHeader, redactJson, redactText } from '../src/env'
+import { maskUrl, parseEnvText, redactHeader, redactJson, redactText, redactUrls } from '../src/env'
 import { diffJson, diffText, filterHeaders, formatShape, pickPath, shapeOf, validateExpect } from '../src/inspect'
 
 describe('parseEnvText', () => {
@@ -43,7 +43,30 @@ describe('secret redaction', () => {
       items: ['ok', '***'],
     })
 
-    expect(maskUrl('https://user:pass123@api.example.com/v1?api_key=xyz&page=2')).toBe('https://user:***@api.example.com/v1?api_key=***&page=2')
+    expect(maskUrl('https://user:pass123@api.example.com/v1?api_key=xyz&page=2')).toBe('https://***:***@api.example.com/v1?api_key=***&page=2')
+  })
+
+  test('maskUrl masks a lone username and keeps repeated parameters', () => {
+    expect(maskUrl('http://ghp_1234567890abcdef123456@host.test/')).toBe('http://***@host.test/')
+    expect(maskUrl('http://host.test/?a=1&a=2&token=x&token=y')).toBe('http://host.test/?a=1&a=2&token=***&token=***')
+    expect(maskUrl('http://host.test/?a=short-tok&b=ok', ['short-tok'])).toBe('http://host.test/?a=***&b=ok')
+  })
+
+  test('redactUrls masks the URLs inside a message', () => {
+    expect(redactUrls('connect ws://u:pw1234@host.test/x?token=abcdefgh&n=1 failed')).toBe('connect ws://***:***@host.test/x?token=***&n=1 failed')
+    expect(redactUrls('no url here')).toBe('no url here')
+  })
+
+  test('redactJson masks arrays and objects under a secret-named key at any depth', () => {
+    expect(redactJson({
+      passwords: ['hunter2', 7, null, ''],
+      secrets: { inner: { value: 'deep', count: 3, flag: true } },
+      list: [{ api_key: ['one', { two: 'x' }], plain: 'ok' }],
+    })).toEqual({
+      passwords: ['***', '***', null, ''],
+      secrets: { inner: { value: '***', count: '***', flag: '***' } },
+      list: [{ api_key: ['***', { two: '***' }], plain: 'ok' }],
+    })
   })
 
   test('filterHeaders keeps notable headers by default and all headers with all=true', () => {

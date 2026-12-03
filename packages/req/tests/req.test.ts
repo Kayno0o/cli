@@ -22,14 +22,52 @@ async function req(args: string[], env: Record<string, string | undefined> = {})
   return { code, out, err }
 }
 
-const server = Bun.serve<{ auth: string | null }>({
+// A second origin (another port) that echoes which headers reach it after a redirect.
+const other = Bun.serve({
+  port: 0,
+  hostname: '127.0.0.1',
+  fetch(request) {
+    const url = new URL(request.url)
+
+    if (url.pathname === '/sse-headers') {
+      const frame = `data: key:${request.headers.get('x-api-key') ?? 'none'} custom:${request.headers.get('x-custom') ?? 'none'}\n\n`
+
+      return new Response(frame, { headers: { 'content-type': 'text/event-stream' } })
+    }
+
+    return Response.json({
+      apiKey: request.headers.get('x-api-key'),
+      custom: request.headers.get('x-custom'),
+      authorization: request.headers.get('authorization'),
+    })
+  },
+})
+
+const otherBase = `http://127.0.0.1:${other.port}`
+
+// A raw socket server: one SSE event in a chunked response, then the connection is cut without the closing chunk.
+const broken = Bun.listen({
+  hostname: '127.0.0.1',
+  port: 0,
+  socket: {
+    data(socket) {
+      socket.write('HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\nd\r\ndata: first\n\n\r\n')
+      setTimeout(() => socket.terminate(), 40)
+    },
+  },
+})
+
+const server = Bun.serve<{ auth: string | null, closeAfterOne: boolean }>({
   port: 0,
   hostname: '127.0.0.1',
   async fetch(request, srv) {
     const url = new URL(request.url)
 
     if (url.pathname === '/ws')
-      return srv.upgrade(request, { data: { auth: request.headers.get('authorization') } }) ? undefined : new Response('upgrade failed', { status: 400 })
+      return srv.upgrade(request, { data: { auth: request.headers.get('authorization'), closeAfterOne: false } }) ? undefined : new Response('upgrade failed', { status: 400 })
+
+    if (url.pathname === '/ws-close')
+      return srv.upgrade(request, { data: { auth: null, closeAfterOne: true } }) ? undefined : new Response('upgrade failed', { status: 400 })
 
     if (url.pathname === '/echo') {
       const bodyText = request.method === 'GET' || request.method === 'HEAD' ? '' : await request.text()
@@ -76,6 +114,49 @@ const server = Bun.serve<{ auth: string | null }>({
 
     if (url.pathname === '/redirect')
       return new Response(null, { status: 302, headers: { location: '/redirected' } })
+
+    if (url.pathname === '/cross-origin')
+      return new Response(null, { status: 302, headers: { location: `${otherBase}/landing` } })
+
+    if (url.pathname === '/sse-cross-origin')
+      return new Response(null, { status: 302, headers: { location: `${otherBase}/sse-headers` } })
+
+    if (url.pathname === '/same-origin')
+      return new Response(null, { status: 302, headers: { location: '/echo' } })
+
+    // The body is read first so the client's POST is never cut off by an early answer.
+    if (url.pathname === '/see-other') {
+      await request.text()
+
+      return new Response(null, { status: 303, headers: { location: '/echo' } })
+    }
+
+    if (url.pathname === '/temporary') {
+      await request.text()
+
+      return new Response(null, { status: 307, headers: { location: '/echo' } })
+    }
+
+    if (url.pathname === '/loop')
+      return new Response(null, { status: 302, headers: { location: '/loop' } })
+
+    if (url.pathname === '/secret-arrays')
+      return Response.json({ passwords: ['hunter2hunter2'], secrets: { nested: { deep: 'leaky-value' } }, note: 'fine' })
+
+    if (url.pathname === '/token-a')
+      return Response.json({ token: 'first-token-value', name: 'same' })
+
+    if (url.pathname === '/token-b')
+      return Response.json({ token: 'other-token-value', name: 'same' })
+
+    if (url.pathname === '/text-token-a')
+      return new Response('key ghp_aaaaaaaaaaaaaaaaaaaa1\nsame\n', { headers: { 'content-type': 'text/plain' } })
+
+    if (url.pathname === '/text-token-b')
+      return new Response('key ghp_bbbbbbbbbbbbbbbbbbbb2\nsame\n', { headers: { 'content-type': 'text/plain' } })
+
+    if (url.pathname === '/status/500')
+      return new Response('boom', { status: 500 })
 
     if (url.pathname === '/redirected')
       return Response.json({ landed: true })
@@ -131,6 +212,23 @@ const server = Bun.serve<{ auth: string | null }>({
       return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
     }
 
+    if (url.pathname === '/sse-crlf') {
+      const stream = new ReadableStream({
+        async start(controller) {
+          const encoder = new TextEncoder()
+
+          for (const chunk of ['data: a\r', '\ndata: b\r\n\r', '\ndata: c\r\n\r\n']) {
+            controller.enqueue(encoder.encode(chunk))
+            await Bun.sleep(40)
+          }
+
+          controller.close()
+        },
+      })
+
+      return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+    }
+
     if (url.pathname === '/sse-hang') {
       const stream = new ReadableStream({
         start(controller) {
@@ -147,6 +245,11 @@ const server = Bun.serve<{ auth: string | null }>({
     open(ws) {
       if (ws.data.auth !== null)
         ws.send(`auth:${ws.data.auth}`)
+
+      if (ws.data.closeAfterOne) {
+        ws.send('only-one')
+        ws.close()
+      }
     },
     message(ws, message) {
       const text = String(message)
@@ -164,6 +267,8 @@ const wsBase = `ws://127.0.0.1:${server.port}`
 
 afterAll(async () => {
   await server.stop(true)
+  await other.stop(true)
+  broken.stop(true)
 })
 
 describe('req HTTP requests', () => {
@@ -479,5 +584,206 @@ describe('CLI invariants and exit codes', () => {
     const badExpect = await req([`${base}/echo`, '--expect', 'bogus'])
 
     expect(badExpect.code).toBe(2)
+  })
+})
+
+describe('req never echoes a secret in an error', () => {
+  const echoes: [string, string[], string][] = [
+    ['a --bearer-env value pasted as a name', ['--bearer-env', 'mypassword is hunter2hunter2', `${base}/echo`], 'hunter2hunter2'],
+    ['a URL query value in a URL that does not parse', ['api.example.com/x?token=hunter2hunter2'], 'hunter2hunter2'],
+    ['a URL query value behind an unsupported scheme', ['ftp://user:hunter2hunter2@example.com/x?token=hunter2hunter2'], 'hunter2hunter2'],
+    ['a -H value without a colon', ['-H', 'Authorization Bearer hunter2hunter2', `${base}/echo`], 'hunter2hunter2'],
+    ['a --basic-env pair holding a password', ['--basic-env', 'admin:p@sshunter2', `${base}/echo`], 'p@sshunter2'],
+    ['a --header-env value pasted as a variable', ['--header-env', 'X-Api-Key:ghp_hunter2hunter2', `${base}/echo`], 'hunter2hunter2'],
+    ['a --header-env pair without a variable', ['--header-env', 'X-Api-Key=hunter2hunter2', `${base}/echo`], 'hunter2hunter2'],
+    ['a -q value without an equals sign', ['-q', 'hunter2hunter2', `${base}/echo`], 'hunter2hunter2'],
+    ['an unreachable URL with a token query', ['http://127.0.0.1:1/x?token=hunter2hunter2'], 'hunter2hunter2'],
+  ]
+
+  for (const [name, args, secret] of echoes) {
+    test(name, async () => {
+      const res = await req(args)
+
+      expect(res.code).not.toBe(0)
+      expect(res.err).not.toContain(secret)
+      expect(res.out).not.toContain(secret)
+    })
+  }
+
+  test('names the flag that was misused', async () => {
+    const res = await req(['--bearer-env', 'mypassword is hunter2hunter2', `${base}/echo`])
+
+    expect(res.code).toBe(2)
+    expect(res.err).toContain('--bearer-env')
+  })
+
+  test('sse and ws mask the URL they fail on', async () => {
+    const sse = await req(['sse', 'http://127.0.0.1:1/x?token=hunter2hunter2'])
+    const ws = await req(['ws', 'ws://127.0.0.1:1/x?token=hunter2hunter2'])
+
+    expect(sse.code).toBe(1)
+    expect(sse.err).not.toContain('hunter2hunter2')
+    expect(ws.code).toBe(1)
+    expect(ws.err).not.toContain('hunter2hunter2')
+  })
+})
+
+describe('req redirects', () => {
+  const secretEnv = { SECRET_KEY: 'redirect-secret-key', BEARER_TOKEN: 'redirect-bearer-token' }
+  const sent = ['--header-env', 'X-Api-Key:SECRET_KEY', '--bearer-env', 'BEARER_TOKEN', '-H', 'X-Custom: user-supplied']
+
+  test('drops secret and user headers when the origin changes', async () => {
+    const res = await req([`${base}/cross-origin`, ...sent, '--json'], secretEnv)
+    const body = (JSON.parse(res.out) as { body: { apiKey: string | null, custom: string | null, authorization: string | null } }).body
+
+    expect(res.code).toBe(0)
+    expect(body).toEqual({ apiKey: null, custom: null, authorization: null })
+  })
+
+  test('keeps headers on a same-origin redirect', async () => {
+    const res = await req([`${base}/same-origin`, ...sent, '--json'], secretEnv)
+    const body = (JSON.parse(res.out) as { body: { apiKey: string, custom: string, authorization: string } }).body
+
+    expect(body).toMatchObject({ apiKey: '***', custom: 'user-supplied', authorization: '***' })
+  })
+
+  test('a 303 turns the request into a bodiless GET while a 307 keeps method and body', async () => {
+    const seeOther = await req(['post', `${base}/see-other`, '-d', '{"a":1}', '--json'])
+    const temporary = await req(['post', `${base}/temporary`, '-d', '{"a":1}', '--json'])
+
+    expect(JSON.parse(seeOther.out)).toMatchObject({ body: { method: 'GET', body: null } })
+    expect(JSON.parse(temporary.out)).toMatchObject({ body: { method: 'POST', body: { a: 1 } } })
+  })
+
+  test('stops a redirect loop', async () => {
+    const res = await req([`${base}/loop`])
+
+    expect(res.code).toBe(1)
+    expect(res.err).toContain('too many redirects')
+  })
+
+  test('sse drops the secret header on a cross-origin redirect', async () => {
+    const res = await req(['sse', `${base}/sse-cross-origin`, ...sent, '--count', '1', '--json'], secretEnv)
+
+    expect((JSON.parse(res.out) as { events: { data: string }[] }).events[0]?.data).toBe('key:none custom:none')
+  })
+})
+
+describe('req response masking', () => {
+  test('--shape masks arrays and objects under secret-named keys', async () => {
+    const res = await req([`${base}/secret-arrays`, '--shape'])
+
+    expect(res.code).toBe(0)
+    expect(res.out).not.toContain('hunter2hunter2')
+    expect(res.out).not.toContain('leaky-value')
+    expect(res.out).toContain('"fine"')
+  })
+
+  test('--json masks arrays and objects under secret-named keys', async () => {
+    const res = await req([`${base}/secret-arrays`, '--json'])
+
+    expect(res.out).not.toContain('hunter2hunter2')
+    expect(res.out).not.toContain('leaky-value')
+  })
+})
+
+describe('req diff of secrets', () => {
+  test('reports a changed secret field as changed without printing either value', async () => {
+    const json = await req(['diff', `${base}/token-a`, `${base}/token-b`, '--json'])
+    const parsed = JSON.parse(json.out) as { equal: boolean, changes: { path: string, kind: string, masked?: boolean }[] }
+
+    expect(json.code).toBe(1)
+    expect(parsed.equal).toBe(false)
+    expect(parsed.changes).toMatchObject([{ path: '$.token', kind: 'change', masked: true }])
+    expect(json.out).not.toContain('first-token-value')
+    expect(json.out).not.toContain('other-token-value')
+
+    const text = await req(['diff', `${base}/token-a`, `${base}/token-b`])
+
+    expect(text.code).toBe(1)
+    expect(text.out).toContain('$.token')
+    expect(text.out).toContain('(masked, differs)')
+    expect(text.out).not.toContain('first-token-value')
+    expect(text.out).not.toContain('other-token-value')
+  })
+
+  test('reports a secret that differs inside a text body as masked', async () => {
+    const res = await req(['diff', `${base}/text-token-a`, `${base}/text-token-b`])
+
+    expect(res.code).toBe(1)
+    expect(res.out).toContain('(masked, differs)')
+    expect(res.out).not.toContain('aaaaaaaaaaaaaaaaaaaa')
+    expect(res.out).not.toContain('bbbbbbbbbbbbbbbbbbbb')
+  })
+
+  test('still matches when the secret is the same on both sides', async () => {
+    const res = await req(['diff', `${base}/token-a`, `${base}/token-a`])
+
+    expect(res.code).toBe(0)
+  })
+})
+
+describe('req exit codes on failure', () => {
+  test('HTTP 4xx and 5xx exit 1 without --expect, the response still printed', async () => {
+    const notFound = await req([`${base}/status/404`])
+    const broken = await req([`${base}/status/500`, '--json'])
+
+    expect(notFound.code).toBe(1)
+    expect(notFound.out).toContain('404')
+    expect(notFound.err).toContain('HTTP 404')
+    expect(broken.code).toBe(1)
+    expect((JSON.parse(broken.out) as { status: number }).status).toBe(500)
+  })
+
+  test('--expect decides the exit code of an error status', async () => {
+    const res = await req([`${base}/status/404`, '--expect', '404'])
+
+    expect(res.code).toBe(0)
+  })
+
+  test('a WebSocket closed before --count exits 1 with the messages it got', async () => {
+    const res = await req(['ws', `${wsBase}/ws-close`, '--count', '3', '--json'])
+
+    const text = await req(['ws', `${wsBase}/ws-close`, '--count', '3'])
+
+    expect(res.code).toBe(1)
+    expect(JSON.parse(res.out)).toMatchObject({ messages: ['only-one'], reason: 'closed' })
+    expect(text.code).toBe(1)
+    expect(text.err).toContain('closed before --count 3 was reached')
+  })
+
+  test('an SSE stream ending before --count exits 1 with the events it got', async () => {
+    const res = await req(['sse', `${base}/sse`, '--count', '10', '--json'])
+
+    const text = await req(['sse', `${base}/sse`, '--count', '10'])
+
+    expect(res.code).toBe(1)
+    expect(JSON.parse(res.out)).toMatchObject({ count: 4, reason: 'eof' })
+    expect(text.code).toBe(1)
+    expect(text.err).toContain('stream ended before --count 10 was reached')
+  })
+})
+
+describe('req sse parsing', () => {
+  test('a \\r\\n split across chunks neither adds an event nor splits one', async () => {
+    const res = await req(['sse', `${base}/sse-crlf`, '--count', '2', '--json'])
+    const parsed = JSON.parse(res.out) as { events: { data: string }[], reason: string }
+
+    expect(parsed.events.map(event => event.data)).toEqual(['a\nb', 'c'])
+    expect(parsed.reason).toBe('count')
+  })
+
+  test('a non-2xx status is reported as the status, not as a broken stream', async () => {
+    const res = await req(['sse', `${base}/status/404`])
+
+    expect(res.code).toBe(1)
+    expect(res.err).toContain('SSE endpoint returned HTTP 404')
+  })
+
+  test('a stream that breaks mid-way still prints the events read before it', async () => {
+    const res = await req(['sse', `http://127.0.0.1:${broken.port}/`, '--count', '5', '--json'])
+
+    expect(res.code).toBe(1)
+    expect(JSON.parse(res.out)).toMatchObject({ events: [{ data: 'first' }], reason: 'error' })
   })
 })

@@ -114,14 +114,15 @@ export interface ResolvedHeaders {
   secrets: string[]
 }
 
-function lookupEnv(name: string, fromFiles: Record<string, string>, env: Record<string, string | undefined>): string {
+// A variable name accepts `.` and `-`, so a pasted token passes as one: errors name the flag that took it, never the value.
+function lookupEnv(name: string, flag: string, fromFiles: Record<string, string>, env: Record<string, string | undefined>): string {
   if (!ENV_VAR_NAME.test(name))
-    badUsage(`invalid environment variable name: ${name}`)
+    badUsage(`${flag} takes the name of an environment variable`)
 
   const value = fromFiles[name] ?? env[name]
 
   if (value === undefined || value === '')
-    fail(`environment variable ${name} is not set`, 1)
+    fail(`the environment variable ${flag} names is not set`, 1)
 
   return value
 }
@@ -138,7 +139,7 @@ export async function resolveHeaders(inputs: AuthInputs): Promise<ResolvedHeader
     const name = entry.slice(0, at).trim()
 
     if (at < 1 || !HEADER_NAME.test(name))
-      badUsage(`-H takes "Name: value", not ${entry}`)
+      badUsage('-H takes "Name: value"')
 
     return [name, entry.slice(at + 1).trimStart()] as const
   })
@@ -149,13 +150,13 @@ export async function resolveHeaders(inputs: AuthInputs): Promise<ResolvedHeader
     const varName = entry.slice(at + 1).trim()
 
     if (at < 1 || !HEADER_NAME.test(name) || !ENV_VAR_NAME.test(varName))
-      badUsage(`--header-env takes "Name:VAR", not ${entry}`)
+      badUsage('--header-env takes "Name:VAR"')
 
     return [name, varName] as const
   })
 
   if (inputs.bearerEnv !== undefined && !ENV_VAR_NAME.test(inputs.bearerEnv.trim()))
-    badUsage(`--bearer-env takes a variable name, not ${inputs.bearerEnv}`)
+    badUsage('--bearer-env takes the name of an environment variable')
 
   let basicPair: [string, string] | undefined
 
@@ -165,7 +166,7 @@ export async function resolveHeaders(inputs: AuthInputs): Promise<ResolvedHeader
     const passVar = inputs.basicEnv.slice(at + 1).trim()
 
     if (at < 1 || !ENV_VAR_NAME.test(userVar) || !ENV_VAR_NAME.test(passVar))
-      badUsage(`--basic-env takes "USER_VAR:PASS_VAR", not ${inputs.basicEnv}`)
+      badUsage('--basic-env takes "USER_VAR:PASS_VAR"')
 
     basicPair = [userVar, passVar]
   }
@@ -183,7 +184,7 @@ export async function resolveHeaders(inputs: AuthInputs): Promise<ResolvedHeader
   }
 
   for (const [name, varName] of envHeaders) {
-    const value = lookupEnv(varName, fromFiles, env)
+    const value = lookupEnv(varName, '--header-env', fromFiles, env)
 
     headers[name] = value
 
@@ -192,7 +193,7 @@ export async function resolveHeaders(inputs: AuthInputs): Promise<ResolvedHeader
   }
 
   if (inputs.bearerEnv !== undefined) {
-    const token = lookupEnv(inputs.bearerEnv.trim(), fromFiles, env)
+    const token = lookupEnv(inputs.bearerEnv.trim(), '--bearer-env', fromFiles, env)
 
     headers.Authorization = `Bearer ${token}`
     secrets.push(token)
@@ -200,8 +201,8 @@ export async function resolveHeaders(inputs: AuthInputs): Promise<ResolvedHeader
 
   if (basicPair !== undefined) {
     const [userVar, passVar] = basicPair
-    const user = lookupEnv(userVar, fromFiles, env)
-    const pass = lookupEnv(passVar, fromFiles, env)
+    const user = lookupEnv(userVar, '--basic-env', fromFiles, env)
+    const pass = lookupEnv(passVar, '--basic-env', fromFiles, env)
     const encoded = Buffer.from(`${user}:${pass}`).toString('base64')
 
     headers.Authorization = `Basic ${encoded}`
@@ -231,36 +232,24 @@ export function redactHeader(name: string, value: string, secrets: readonly stri
   return isSecretName(name) ? MASK : redactText(maskValue(name, value), secrets)
 }
 
-// Recursively masks secret fields and secret-shaped strings inside parsed JSON values.
-export function redactJson(value: unknown, secrets: readonly string[] = []): unknown {
+// Recursively masks secret fields and secret-shaped strings inside parsed JSON values; `secret` marks everything below a secret-named key.
+export function redactJson(value: unknown, secrets: readonly string[] = [], secret = false): unknown {
   if (typeof value === 'string')
-    return redactText(value, secrets)
+    return secret && value !== '' ? MASK : redactText(value, secrets)
 
   if (Array.isArray(value))
-    return value.map(item => redactJson(item, secrets))
+    return value.map(item => redactJson(item, secrets, secret))
 
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {}
 
-    for (const [key, item] of Object.entries(value)) {
-      if (typeof item === 'string') {
-        if (item === '')
-          out[key] = ''
-        else
-          out[key] = isSecretName(key) ? MASK : redactText(item, secrets)
-      }
-      else if (isSecretName(key) && item !== null && typeof item !== 'object') {
-        out[key] = MASK
-      }
-      else {
-        out[key] = redactJson(item, secrets)
-      }
-    }
+    for (const [key, item] of Object.entries(value))
+      out[key] = redactJson(item, secrets, secret || isSecretName(key))
 
     return out
   }
 
-  return value
+  return secret && value !== null ? MASK : value
 }
 
 export function buildUrl(input: string, queries: readonly string[] = [], protocols: readonly string[] = ['http:', 'https:']): URL {
@@ -270,17 +259,17 @@ export function buildUrl(input: string, queries: readonly string[] = [], protoco
     url = new URL(input)
   }
   catch {
-    badUsage(`not a valid URL: ${input}`)
+    badUsage('not a valid URL')
   }
 
   if (!protocols.includes(url.protocol) || url.hostname === '')
-    badUsage(`URL must use ${protocols.map(protocol => `${protocol}//`).join(' or ')}, not ${input}`)
+    badUsage(`URL must use ${protocols.map(protocol => `${protocol}//`).join(' or ')} and name a host`)
 
   for (const entry of queries) {
     const at = entry.indexOf('=')
 
     if (at < 1)
-      badUsage(`-q takes "key=value", not ${entry}`)
+      badUsage('-q takes "key=value"')
 
     url.searchParams.append(entry.slice(0, at), entry.slice(at + 1))
   }
@@ -291,15 +280,39 @@ export function buildUrl(input: string, queries: readonly string[] = [], protoco
 export function maskUrl(url: URL | string, secrets: readonly string[] = []): string {
   const copy = new URL(typeof url === 'string' ? url : url.href)
 
+  if (copy.username !== '')
+    copy.username = MASK
+
   if (copy.password !== '')
     copy.password = MASK
 
-  for (const [key, value] of copy.searchParams.entries()) {
-    if (isSecretName(key))
-      copy.searchParams.set(key, MASK)
-    else if (value !== '')
-      copy.searchParams.set(key, redactText(value, secrets))
+  if (copy.search !== '') {
+    const params = new URLSearchParams()
+
+    for (const [key, value] of copy.searchParams)
+      params.append(key, isSecretName(key) ? MASK : redactText(value, secrets))
+
+    copy.search = params.toString()
   }
 
   return copy.href
+}
+
+const URL_IN_TEXT = /[a-z][a-z\d+.-]*:\/\/[^\s'"<>)]+/gi
+
+// Masks every URL inside a message, so an error quoting one never prints its credentials or query values.
+export function redactUrls(text: string, secrets: readonly string[] = []): string {
+  return text.replaceAll(URL_IN_TEXT, (match) => {
+    try {
+      return maskUrl(match, secrets)
+    }
+    catch {
+      return match
+    }
+  })
+}
+
+// An error message from fetch or a socket, with its URLs and secrets masked.
+export function redactError(error: unknown, secrets: readonly string[] = []): string {
+  return redactText(redactUrls(error instanceof Error ? error.message : String(error), secrets), secrets)
 }

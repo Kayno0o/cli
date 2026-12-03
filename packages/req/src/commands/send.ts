@@ -9,7 +9,7 @@ import { HTTP_METHODS, parseMethod, parseTimeout, SHARED_AUTH_OPTIONS } from './
 
 const SEND_EXITS: ExitRow[] = [
   [0, 'request succeeded (and matched --expect when set)'],
-  [1, 'request failed, --expect did not match, or --pick/--shape could not be applied'],
+  [1, 'request failed, the status was 4xx/5xx without --expect, --expect did not match, or --pick/--shape could not be applied'],
   [2, 'a usage error'],
   [124, 'request timed out'],
 ]
@@ -145,12 +145,11 @@ async function runSend({ method, urlInput, values }: SendRunInput): Promise<numb
     if (!response.isJson)
       fail('response is not JSON; cannot apply --shape', 1)
 
-    const target = hasPicked ? picked : response.parsedJson
-
-    shape = shapeOf(target, { raw, secrets })
+    shape = shapeOf(hasPicked ? picked : safeJson, { raw, secrets })
   }
 
   const expectMismatch = expectCheck !== undefined && !expectCheck(response.status)
+  const errorStatus = expectCheck === undefined && response.status >= 400
 
   if (values.json === true) {
     let jsonBody: unknown = response.isJson ? safeJson : safeRawText
@@ -177,7 +176,12 @@ async function runSend({ method, urlInput, values }: SendRunInput): Promise<numb
       ...(shape !== undefined ? { shape } : {}),
     })
 
-    return expectMismatch ? 1 : 0
+    if (expectMismatch)
+      writeErr(marked('problem', `expected status ${values.expect}, got ${response.status}`, process.stderr))
+    else if (errorStatus)
+      writeErr(marked('problem', `HTTP ${response.status} ${response.statusText}`.trim(), process.stderr))
+
+    return expectMismatch || errorStatus ? 1 : 0
   }
 
   const accent = role('accent', process.stdout)
@@ -217,6 +221,12 @@ async function runSend({ method, urlInput, values }: SendRunInput): Promise<numb
 
   if (expectMismatch) {
     writeErr(marked('problem', `expected status ${values.expect}, got ${response.status}`, process.stderr))
+
+    return 1
+  }
+
+  if (errorStatus) {
+    writeErr(marked('problem', `HTTP ${response.status} ${response.statusText}`.trim(), process.stderr))
 
     return 1
   }

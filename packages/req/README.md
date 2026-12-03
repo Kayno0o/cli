@@ -33,13 +33,15 @@ bun add -g @kaynooo/cli-req
 
 Credentials passed through `--bearer-env`, `--basic-env`, `--header-env`, or sensitive `-H` headers are never printed. Sensitive response headers (`set-cookie`, `authorization`, `x-api-key`, etc.), sensitive JSON keys (`token`, `password`, `secret`, `api_key`, etc.), URL credentials, JWTs, PEM private keys, and injected secret values are masked as `***` by default. Pass `--raw` to disable body masking when you explicitly need the unmasked response payload.
 
+Everything under a secret-named key is masked at any depth, URL usernames and query values included, and an error names the flag that took a bad value, never the value. Redirects are followed by hand (ten hops at most): on a hop to another origin every header you supplied is dropped, not only `Authorization` and `Cookie`. `req diff` compares the raw bodies and prints them masked, so two different tokens show as `(masked, differs)`.
+
 ## Streaming bounds
 
-`req sse` and `req ws` are bounded by design: every run terminates once `--count` events/messages arrive, `--until <regex>` matches, the peer closes the stream, or `--timeout` elapses (exiting `124` on timeout).
+`req sse` and `req ws` are bounded by design: every run terminates once `--count` events/messages arrive, `--until <regex>` matches, or `--timeout` elapses (exiting `124` on timeout). A peer that closes the stream, or a stream that breaks, before `--count` or `--until` is reached exits `1`, after printing the events read so far.
 
 ## Exit codes
 
-- `0`: request succeeded (and matched `--expect`), `diff` matched, or `sse`/`ws` completed within bounds
-- `1`: network error, non-2xx SSE status, `--expect` mismatch, `--pick`/`--shape` failure, `diff` mismatch, or stream closed before `--until` matched
+- `0`: request answered 1xx-3xx (and matched `--expect` when set), `diff` matched, or `sse`/`ws` reached `--count` or `--until`
+- `1`: network error, HTTP 4xx/5xx without `--expect` (the response is still printed; `--expect 404` makes a 404 the expected answer), non-2xx SSE status, `--expect` mismatch, `--pick`/`--shape` failure, `diff` mismatch, or an `sse`/`ws` stream that ended or broke before `--count` or `--until` was reached
 - `2`: usage error (bad URL, header, env file, regex, status pattern, or unknown flag)
 - `124`: request or stream timed out

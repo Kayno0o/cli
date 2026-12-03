@@ -1,5 +1,5 @@
 import { badUsage, isSecretName, MASK, truncate } from '@kaynooo/cli-kit'
-import { redactHeader, redactText } from './env'
+import { redactHeader, redactJson, redactText } from './env'
 
 const NOTABLE_HEADERS = new Set([
   'content-type',
@@ -388,6 +388,7 @@ export interface JsonDiffEntry {
   kind: 'add' | 'remove' | 'change'
   before?: unknown
   after?: unknown
+  masked?: true
 }
 
 function joinJsonPath(base: string, key: string): string {
@@ -442,6 +443,13 @@ export function diffJson(left: unknown, right: unknown, path = '$', out: JsonDif
   out.push({ path, kind: 'change', before: left, after: right })
 
   return out
+}
+
+// Diffs the raw bodies, so two different secrets differ, and reports each change as the masked bodies show it; a change that masking hides comes back flagged `masked`, with no values.
+export function diffJsonMasked(left: unknown, right: unknown, secrets: readonly string[] = []): JsonDiffEntry[] {
+  const shown = new Map(diffJson(redactJson(left, secrets), redactJson(right, secrets)).map(entry => [`${entry.kind}:${entry.path}`, entry]))
+
+  return diffJson(left, right).map(entry => shown.get(`${entry.kind}:${entry.path}`) ?? { path: entry.path, kind: 'change', masked: true })
 }
 
 export interface TextDiffLine {

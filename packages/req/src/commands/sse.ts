@@ -1,21 +1,23 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
+import type { FetchInit } from '../http'
 import process from 'node:process'
-import { fail, jsonOption, marked, parse, printJson, role, wholeNumber, writeErr } from '@kaynooo/cli-kit'
-import { buildUrl, maskUrl, redactText, resolveHeaders } from '../env'
-import { hasHeader } from '../http'
+import { Exit, fail, jsonOption, marked, parse, printJson, role, wholeNumber, writeErr } from '@kaynooo/cli-kit'
+import { buildUrl, maskUrl, redactError, redactText, resolveHeaders } from '../env'
+import { fetchFollowing, hasHeader } from '../http'
 import { parseRegex, parseTimeout, SHARED_AUTH_OPTIONS } from './shared'
 
 const DEFAULT_SSE_COUNT = 5
 const DEFAULT_SSE_TIMEOUT_MS = 10_000
 const DIGITS = /^\d+$/
+const LINE_BREAK = /\r\n|\r|\n/
 
 const SSE_USAGE = `req sse [options] <url>: read bounded Server-Sent Events from an endpoint
 
 Always terminates once --count events arrive, --until matches, the stream closes, or --timeout elapses.`
 
 const SSE_EXITS: ExitRow[] = [
-  [0, 'collected events, matched --until, or stream ended cleanly'],
-  [1, 'connection failed, non-2xx status, or stream ended before --until matched'],
+  [0, 'collected --count events or matched --until'],
+  [1, 'connection failed, non-2xx status, or the stream ended or broke before --count events or --until arrived'],
   [2, 'a usage error'],
   [124, 'timed out before reaching --count or --until'],
 ]
@@ -128,7 +130,7 @@ export async function sseCmd(args: string[]): Promise<number> {
   const events: SseEvent[] = []
   let status = 0
   let finalUrl = url.href
-  const state: { reason: 'count' | 'until' | 'eof' | 'timeout' } = { reason: 'eof' }
+  const state: { reason: 'count' | 'until' | 'eof' | 'timeout' | 'error', error?: string } = { reason: 'eof' }
 
   const record = (frame: SseEvent): boolean => {
     const safe: SseEvent = {
@@ -154,16 +156,16 @@ export async function sseCmd(args: string[]): Promise<number> {
   }
 
   try {
-    const init: RequestInit & { tls?: { rejectUnauthorized: boolean } } = {
+    const init: FetchInit = {
       method: 'GET',
       headers,
       signal: controller.signal,
       ...(values.insecure === true ? { tls: { rejectUnauthorized: false } } : {}),
     }
-    const response = await fetch(url.href, init)
+    const { response, url: landedUrl } = await fetchFollowing(url.href, init, true)
 
     status = response.status
-    finalUrl = response.url || url.href
+    finalUrl = landedUrl
 
     if (!response.ok) {
       controller.abort()
@@ -190,10 +192,11 @@ export async function sseCmd(args: string[]): Promise<number> {
         buffer += decoder.decode(chunk.value, { stream: true })
       }
 
-      const normalized = buffer.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
-      const lines = normalized.split('\n')
+      // A `\r` ending the chunk may be the first half of a `\r\n`, so it waits for the next chunk.
+      const heldReturn = !doneReading && buffer.endsWith('\r') ? '\r' : ''
+      const lines = buffer.slice(0, buffer.length - heldReturn.length).split(LINE_BREAK)
 
-      buffer = doneReading ? '' : (lines.pop() ?? '')
+      buffer = doneReading ? '' : `${lines.pop() ?? ''}${heldReturn}`
 
       for (const line of lines) {
         if (line === '') {
@@ -226,13 +229,21 @@ export async function sseCmd(args: string[]): Promise<number> {
     }
   }
   catch (error) {
+    if (error instanceof Exit)
+      throw error
+
     if (timedOut) {
       state.reason = 'timeout'
     }
     else if (state.reason === 'eof') {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = redactError(error, secrets)
 
-      fail(`SSE request failed: ${redactText(message, secrets)}`, 1)
+      // Once the response has started, the events already read are kept and printed.
+      if (status === 0)
+        fail(`SSE request failed: ${message}`, 1)
+
+      state.reason = 'error'
+      state.error = message
     }
   }
   finally {
@@ -242,11 +253,12 @@ export async function sseCmd(args: string[]): Promise<number> {
   const ms = Math.round(performance.now() - started)
   const maskedUrl = maskUrl(finalUrl, secrets)
   const unmetUntil = until !== undefined && state.reason !== 'until'
+  const endedEarly = state.reason === 'eof' || state.reason === 'error'
   let exitCode = 0
 
   if (state.reason === 'timeout')
     exitCode = 124
-  else if (unmetUntil)
+  else if (unmetUntil || endedEarly)
     exitCode = 1
 
   if (values.json === true) {
@@ -256,6 +268,7 @@ export async function sseCmd(args: string[]): Promise<number> {
       events,
       count: events.length,
       reason: state.reason,
+      ...(state.error === undefined ? {} : { error: state.error }),
       ms,
     })
 
@@ -276,8 +289,12 @@ export async function sseCmd(args: string[]): Promise<number> {
 
   if (state.reason === 'timeout')
     writeErr(marked('warn', `timed out after ${timeoutMs}ms (${events.length} events received)`, process.stderr))
+  else if (state.reason === 'error')
+    writeErr(marked('problem', `stream broke: ${state.error} (${events.length} events received)`, process.stderr))
+  else if (endedEarly)
+    writeErr(marked('problem', `stream ended before ${until === undefined ? `--count ${count} was reached` : '--until matched'} (${events.length} events received)`, process.stderr))
   else if (unmetUntil)
-    writeErr(marked('problem', `stream ended before --until matched (${events.length} events received)`, process.stderr))
+    writeErr(marked('problem', `--count reached before --until matched (${events.length} events received)`, process.stderr))
 
   return exitCode
 }

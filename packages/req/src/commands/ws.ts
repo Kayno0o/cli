@@ -1,7 +1,7 @@
 import type { ExitRow } from '@kaynooo/cli-kit'
 import process from 'node:process'
 import { fail, jsonOption, marked, parse, printJson, role, wholeNumber, writeErr } from '@kaynooo/cli-kit'
-import { buildUrl, maskUrl, redactText, resolveHeaders } from '../env'
+import { buildUrl, maskUrl, redactError, redactText, resolveHeaders } from '../env'
 import { parseRegex, parseTimeout, SHARED_AUTH_OPTIONS } from './shared'
 
 const DEFAULT_WS_COUNT = 1
@@ -12,8 +12,8 @@ const WS_USAGE = `req ws [options] <url>: send and receive bounded WebSocket mes
 Always terminates once --count messages arrive, --until matches, the socket closes, or --timeout elapses.`
 
 const WS_EXITS: ExitRow[] = [
-  [0, 'received expected messages, matched --until, or closed cleanly'],
-  [1, 'connection failed or closed before --until matched'],
+  [0, 'received --count messages, matched --until, or sent every --send message with --count 0'],
+  [1, 'connection failed, or the socket closed before --count messages or --until arrived'],
   [2, 'a usage error'],
   [124, 'timed out before reaching --count or --until'],
 ]
@@ -131,7 +131,7 @@ export async function wsCmd(args: string[]): Promise<number> {
     socket.addEventListener('error', (event) => {
       const detail = 'message' in event && typeof event.message === 'string' && event.message !== '' ? event.message : 'WebSocket connection failed'
 
-      finish({ reason: 'closed', error: redactText(detail, secrets) })
+      finish({ reason: 'closed', error: redactError(detail, secrets) })
     })
 
     socket.addEventListener('close', () => {
@@ -145,11 +145,12 @@ export async function wsCmd(args: string[]): Promise<number> {
   const ms = Math.round(performance.now() - started)
   const maskedUrl = maskUrl(url, secrets)
   const unmetUntil = until !== undefined && result.reason !== 'until'
+  const closedEarly = result.reason === 'closed'
   let exitCode = 0
 
   if (result.reason === 'timeout')
     exitCode = 124
-  else if (unmetUntil)
+  else if (unmetUntil || closedEarly)
     exitCode = 1
 
   if (values.json === true) {
@@ -176,8 +177,10 @@ export async function wsCmd(args: string[]): Promise<number> {
 
   if (result.reason === 'timeout')
     writeErr(marked('warn', `timed out after ${timeoutMs}ms (${messages.length} messages received)`, process.stderr))
+  else if (closedEarly)
+    writeErr(marked('problem', `socket closed before ${until === undefined ? `--count ${count} was reached` : '--until matched'} (${messages.length} messages received)`, process.stderr))
   else if (unmetUntil)
-    writeErr(marked('problem', `socket closed before --until matched (${messages.length} messages received)`, process.stderr))
+    writeErr(marked('problem', `--count reached before --until matched (${messages.length} messages received)`, process.stderr))
 
   return exitCode
 }
