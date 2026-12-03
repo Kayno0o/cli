@@ -21,7 +21,7 @@
     },
     "packages/bench": {
       "name": "@kaynooo/cli-bench",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "bin": {
         "bench": "./dist/cli.js",
       },
