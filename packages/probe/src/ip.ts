@@ -1,4 +1,4 @@
-export const IP_SERVICE = 'https://ipecho.net/plain'
+export const IP_SERVICE = 'https://icanhazip.com'
 
 // The address the service sees this host as. curl is what picks the IP family, which fetch cannot.
 export async function publicIp(family: 4 | 6 | undefined, service: string = IP_SERVICE): Promise<string> {
