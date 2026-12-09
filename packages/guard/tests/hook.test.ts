@@ -170,6 +170,41 @@ describe('session-start', () => {
     expect(await hook('session-start', {}, machine({}, { has: () => false }))).toBeNull()
   })
 
+  test('omits guard, pick and view and stays compact under 1300 bytes even with verbose cached briefs', async () => {
+    const dir = temp('guard-compact-')
+    const prevXdg = process.env.XDG_CACHE_HOME
+
+    process.env.XDG_CACHE_HOME = join(dir, 'cache')
+
+    try {
+      mkdirSync(join(dir, 'cache', 'kaynooo-cli'), { recursive: true })
+      writeFileSync(join(dir, 'cache', 'kaynooo-cli', 'bins-cache.json'), JSON.stringify({
+        '/global/@kaynooo/cli-docker/dist/cli.js': {
+          bin: 'dc',
+          mtimeMs: 1,
+          size: 1,
+          description: { synopsis: 'dc <command>', summary: 'a very long verbose docker compose summary that should not inflate the compact session prompt', replaces: 'docker compose' },
+        },
+      }))
+
+      const reply = await hook('session-start', { session_id: 'abc-123' }, machine({}, { home: dir, has: () => true }))
+      const text = reply?.hookSpecificOutput.additionalContext ?? ''
+
+      expect(text).not.toContain('`guard`')
+      expect(text).not.toContain('`pick`')
+      expect(text).not.toContain('`view`')
+      expect(text).not.toContain('…')
+      expect(text).toContain('`dc` (Docker Compose health/logs/env)')
+      expect(text.length).toBeLessThan(1300)
+    }
+    finally {
+      if (prevXdg === undefined)
+        delete process.env.XDG_CACHE_HOME
+      else
+        process.env.XDG_CACHE_HOME = prevXdg
+    }
+  })
+
   test('cachedBriefs reads bins-cache.json and derives bin names from metadata rather than entry filenames', () => {
     const dir = temp('guard-cache-')
     const prevXdg = process.env.XDG_CACHE_HOME
