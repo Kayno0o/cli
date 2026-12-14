@@ -12,7 +12,7 @@ import { loadConfigs, loadSettings, registryFor } from '../config'
 import { addCommand, findConsumers, isLocal, RANGE_PREFIX, similarDependencies, wantedVersion } from '../consumers'
 import { loadExcluded, saveExcluded } from '../excluded'
 import { LOCKFILES } from '../pin'
-import { fetchPackument, isValidName } from '../registry'
+import { fetchPackument, isValidName, RegistryRefused } from '../registry'
 import { nearestFolder } from '../root'
 import { EXACT_VERSION } from '../semver'
 import { checkPackage } from './check'
@@ -81,7 +81,7 @@ async function lookup(name: string, registry: Registry, fetcher: Fetcher | undef
     return { packument: await fetchPackument(name, registry, fetcher) }
   }
   catch (error) {
-    if (error instanceof Exit && error.code === 2)
+    if (error instanceof Exit && error.code === 2 && !(error instanceof RegistryRefused))
       return { error: error.message }
 
     throw error

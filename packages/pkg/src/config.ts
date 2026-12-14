@@ -21,6 +21,7 @@ const AUTH_TOKEN = /^(\/\/.+?):_authToken$/
 const PROTOCOL = /^\w+:/
 const TRAILING_SLASHES = /\/+$/
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+const DEFAULT_PORT = /^(\/\/[^/]+?):(?:443|80)(?=\/|$)/
 const QUOTES = /^(["'])(.*)\1$/
 
 function expand(value: string, env: Record<string, string | undefined>): string | undefined {
@@ -107,12 +108,18 @@ export function parseBunfig(text: string, env: Record<string, string | undefined
   return config
 }
 
-// The token of the longest key that prefixes the registry address on a path boundary (`//host` never matches `//host.evil/`), as npm does.
-function tokenFor(config: RegistryConfig, url: string): string | undefined {
-  const address = `${url.replace(PROTOCOL, '').replace(TRAILING_SLASHES, '')}/`
-  const best = Object.keys(config.tokens).filter(key => address.startsWith(`${key.replace(TRAILING_SLASHES, '')}/`)).sort((a, b) => b.length - a.length)[0]
+// A key's address as bun matches it: no trailing slash, and no default port (the registry address has none either once parsed).
+function keyAddress(key: string): string {
+  return key.replace(TRAILING_SLASHES, '').replace(DEFAULT_PORT, '$1')
+}
 
-  return best === undefined ? undefined : config.tokens[best]
+// The token of the longest key that prefixes the registry address on a path boundary (`//host` never matches `//host.evil/`), as npm and bun do.
+function tokenFor(config: RegistryConfig, url: string): { token: string, key: string } | undefined {
+  const { host, pathname } = new URL(url)
+  const address = `//${host}${pathname.replace(TRAILING_SLASHES, '')}/`
+  const best = Object.keys(config.tokens).filter(key => address.startsWith(`${keyAddress(key)}/`)).sort((a, b) => keyAddress(b).length - keyAddress(a).length)[0]
+
+  return best === undefined || config.tokens[best] === undefined ? undefined : { token: config.tokens[best], key: `${best}:_authToken` }
 }
 
 // A token goes over https, or over http to the machine itself, never in clear to another host.
@@ -131,9 +138,14 @@ export function registryFor(name: string, configs: RegistryConfig[]): Registry {
   if (url === undefined)
     return { url: PUBLIC_REGISTRY }
 
-  const token = (scope === undefined ? undefined : scoped?.scopeTokens[scope]) ?? configs.map(other => tokenFor(other, url)).find(found => found !== undefined)
+  const scopeToken = scope === undefined ? undefined : scoped?.scopeTokens[scope]
+  const found = scopeToken === undefined ? configs.map(other => tokenFor(other, url)).find(each => each !== undefined) : undefined
+  const token = scopeToken ?? found?.token
 
-  return { url, token: mayCarryToken(url) ? token : undefined }
+  if (!mayCarryToken(url))
+    return { url, token: undefined }
+
+  return { url, token, ...found === undefined ? {} : { tokenKey: found.key } }
 }
 
 // Parses a config file, ending the command on exit 2 ("could not check") when its text is broken.
@@ -163,9 +175,12 @@ export async function loadConfigs(cwd = process.cwd(), env: Record<string, strin
     directories.push(home)
 
   const configs: RegistryConfig[] = []
+  const read = new Set<string>()
 
   async function load(path: string, parse: (text: string) => RegistryConfig): Promise<void> {
-    const text = await readIfThere(path)
+    const text = read.has(path) ? undefined : await readIfThere(path)
+
+    read.add(path)
 
     if (text !== undefined)
       configs.push(readable(path, () => parse(text)))

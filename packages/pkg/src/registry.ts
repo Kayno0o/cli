@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { fail } from '@kaynooo/cli-kit'
+import { Exit, fail } from '@kaynooo/cli-kit'
 
 export const PUBLIC_REGISTRY = 'https://registry.npmjs.org'
 const DOWNLOADS_API = 'https://api.npmjs.org/downloads/point/last-week'
@@ -16,6 +16,8 @@ const PACKAGE_NAME = /^(?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*$/
 export interface Registry {
   url: string
   token?: string | undefined
+  // The .npmrc key the token was read from, when it came from one.
+  tokenKey?: string | undefined
 }
 
 export interface Version {
@@ -48,6 +50,23 @@ export function isPublic(registry: Registry): boolean {
 // What a lookup that could not be made ends on: exit 2, which is "could not check" and never the 1 of "this package is blocked".
 export function unreachable(message: string): never {
   return fail(`could not check: ${message}`, 2)
+}
+
+// A registry that refused the credentials sent: waiting longer cannot change the answer, so a poll does not retry it.
+export class RegistryRefused extends Exit {
+  constructor(message: string) {
+    super(message, 2)
+  }
+}
+
+function refusal(registry: Registry, status: number, name: string): string {
+  const { host, pathname } = new URL(registry.url)
+  const key = `//${host}${pathname.endsWith('/') ? pathname : `${pathname}/`}:_authToken`
+  const sent = registry.token === undefined
+    ? `no token was sent, none found under the .npmrc key ${key}`
+    : `it refused the token read from ${registry.tokenKey === undefined ? 'bunfig.toml' : `the .npmrc key ${registry.tokenKey}`}`
+
+  return `${host} answered ${status} for ${name}, ${sent}`
 }
 
 // The request options every registry call carries, a deadline included.
@@ -129,6 +148,9 @@ export async function fetchPackument(name: string, registry: Registry, fetcher: 
 
   if (response.status === 404)
     return undefined
+
+  if (response.status === 401 || response.status === 403)
+    throw new RegistryRefused(`could not check: ${refusal(registry, response.status, name)}`)
 
   if (!response.ok)
     unreachable(`${new URL(registry.url).host} answered ${response.status} for ${name}`)

@@ -6,6 +6,7 @@ import { Exit, stripAnsi } from '@kaynooo/cli-kit'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { bump, bumpConsumers, checkAndCommit, choosePlan, lockfileOf, servedVersion, vet } from '../src/commands/bump'
+import { parseNpmrc } from '../src/config'
 import { addCommand, findConsumers, isLocal } from '../src/consumers'
 import { loadExcluded } from '../src/excluded'
 
@@ -212,6 +213,49 @@ describe('servedVersion failures', () => {
     expect(result).toContain(`1: `)
     expect(result).toContain(`has no ${NAME}`)
     expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  describe('a GitLab group registry', () => {
+    const GROUP = '@kaynooo:registry=https://gitlab.test/api/v4/groups/1/-/packages/npm/'
+    // Serves the package only to the token a real GitLab would accept, as a fake registry on that path.
+    const gitlab = (calls: { count: number }): NonNullable<BumpSettings['fetcher']> => async (url, init) => {
+      calls.count++
+
+      const authorization = (init?.headers as Record<string, string> | undefined)?.authorization
+
+      if (!url.startsWith('https://gitlab.test/api/v4/groups/1/-/packages/npm/') || authorization !== 'Bearer glpat')
+        return new Response('{}', { status: 401 })
+
+      return Response.json({ 'name': NAME, 'dist-tags': { latest: '0.8.0' }, 'versions': { '0.8.0': { version: '0.8.0' } } })
+    }
+
+    test('reads the token of a key that spells the default https port', async () => {
+      const calls = { count: 0 }
+      const configs = [parseNpmrc(`${GROUP}\n//gitlab.test:443/api/v4/groups/1/-/packages/npm/:_authToken=glpat`, {})]
+
+      expect(await servedVersion(NAME, '0.8.0', settings({ configs, fetcher: gitlab(calls) }))).toBe('0.8.0')
+    })
+
+    test('a 401 with no token ends at once naming the registry and the .npmrc key tried', async () => {
+      const calls = { count: 0 }
+      const result = await failure('0.8.0', gitlab(calls), { configs: [parseNpmrc(GROUP, {})], timeout: 60_000 })
+
+      expect(result).toBe(`2: could not check: gitlab.test answered 401 for ${NAME}, no token was sent, none found under the .npmrc key //gitlab.test/api/v4/groups/1/-/packages/npm/:_authToken`)
+      expect(calls.count).toBe(1)
+    })
+
+    test('a 403 on a refused token ends at once naming the key it was read from', async () => {
+      const calls = { count: 0 }
+      const configs = [parseNpmrc(`${GROUP}\n//gitlab.test/api/v4/:_authToken=stale`, {})]
+      const result = await failure('0.8.0', async () => {
+        calls.count++
+
+        return new Response('{}', { status: 403 })
+      }, { configs, timeout: 60_000 })
+
+      expect(result).toBe(`2: could not check: gitlab.test answered 403 for ${NAME}, it refused the token read from the .npmrc key //gitlab.test/api/v4/:_authToken`)
+      expect(calls.count).toBe(1)
+    })
   })
 
   test('a transient registry error is retried until the version shows', async () => {

@@ -154,7 +154,7 @@ describe('registry configuration', () => {
     const config = parseNpmrc(`; comment\n@kaynooo:registry=https://git.kaynooo.fr/api/packages/kaynooo/npm/\n//git.kaynooo.fr/api/packages/kaynooo/npm/:_authToken=${BRACED_TOKEN}\n`, { TOKEN: 'abc' })
     const registry = registryFor('@kaynooo/cli-forgejo', [config])
 
-    expect(registry).toEqual({ url: 'https://git.kaynooo.fr/api/packages/kaynooo/npm/', token: 'abc' })
+    expect(registry).toEqual({ url: 'https://git.kaynooo.fr/api/packages/kaynooo/npm/', token: 'abc', tokenKey: '//git.kaynooo.fr/api/packages/kaynooo/npm/:_authToken' })
     expect(registryFor('left-pad', [config])).toEqual({ url: 'https://registry.npmjs.org' })
   })
 
