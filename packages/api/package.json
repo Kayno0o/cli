@@ -1,7 +1,7 @@
 {
   "name": "@kaynooo/cli-api",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "api: the exported TypeScript API of two versions of a package compared, each change classified breaking or not by the compiler, with the release level it calls for.",
   "author": "Kaynooo <contact@kaynooo.fr>",
   "license": "MIT",
