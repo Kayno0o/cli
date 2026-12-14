@@ -1,5 +1,5 @@
 import type { HeldSignals, Ran } from '@kaynooo/cli-kit'
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
+import { chmodSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import process from 'node:process'
@@ -61,6 +61,28 @@ function removeTree(path: string): void {
   }
 }
 
+// A real folder of symlinked packages where only the dot entries (`.cache`, `.vite`) are private copies a command can write to.
+function isolateModules(root: string, dir: string, entry: string): void {
+  const source = join(root, entry)
+  const target = join(dir, entry)
+
+  if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
+    unlinkSync(target)
+    mkdirSync(target)
+
+    for (const name of readdirSync(source))
+      symlinkSync(join(source, name), join(target, name))
+  }
+
+  for (const name of readdirSync(target)) {
+    if (!name.startsWith('.') || !lstatSync(join(target, name)).isSymbolicLink())
+      continue
+
+    unlinkSync(join(target, name))
+    cpSync(join(source, name), join(target, name), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE })
+  }
+}
+
 export interface TempWorktree {
   dir: string
   runDir: string
@@ -91,7 +113,14 @@ export async function createWorktree(root: string, prefix: string, sha: string, 
   }
 
   try {
-    links = link ? linkWorktreeEntries(root, dir, await linkedWorktreeEntries(root)) : []
+    if (link) {
+      const entries = await linkedWorktreeEntries(root)
+
+      links = linkWorktreeEntries(root, dir, entries)
+
+      for (const entry of entries.filter(entry => basename(entry) === 'node_modules'))
+        isolateModules(root, dir, entry)
+    }
 
     const runDir = join(dir, prefix)
 

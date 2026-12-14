@@ -23,7 +23,7 @@ bun add -g @kaynooo/cli-bench
 
 ## Git-ref comparison (`bench compare`)
 
-`bench compare` checks out `--base` (default `HEAD`) — and `--head` when given — into temporary detached git worktrees under the system temp directory. Gitignored `.env*` files and dependency folders (`node_modules`, `vendor`, `.venv`) are symlinked from the main checkout so commands run without reinstalling dependencies (pass `--no-link` to isolate completely). Temporary worktrees are always removed on exit or signal interruption.
+`bench compare` checks out `--base` (default `HEAD`) — and `--head` when given — into temporary detached git worktrees under the system temp directory. Gitignored `.env*` files and dependency folders (`node_modules`, `vendor`, `.venv`) are symlinked from the main checkout so commands run without reinstalling dependencies (pass `--no-link` to isolate completely). Packages in `node_modules` stay symlinks to the checkout's, so a command that writes inside a package folder still writes there. The dot folders directly under `node_modules` (`.cache`, `.vite`) are private copies, cloned copy-on-write where the filesystem allows, so a build cache or `--prepare "rm -rf node_modules/.cache"` on a temporary worktree never reaches the checkout, and every temporary worktree starts from the checkout's cache as it was. Without `--head` the head side is the checkout itself and uses its real cache. Temporary worktrees are always removed on exit or signal interruption.
 
 Warmup and timed runs are interleaved between base and head (alternating order on each pair) to reduce CPU throttling and background drift bias. Significance is tested with a two-tailed Welch's unequal-variances t-test ($\alpha = 0.05$).
 

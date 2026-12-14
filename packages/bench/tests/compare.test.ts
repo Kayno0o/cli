@@ -1,5 +1,5 @@
 import type { CompareReport } from '../src/schema'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
@@ -145,5 +145,45 @@ describe('bench compare', () => {
     const badRef = runBench(repo, ['compare', '--base', 'no-such-ref-xyz', '-n', '2', '-w', '0', '--', 'true'])
 
     expect(badRef.code).toBe(2)
+  })
+})
+
+describe('bench compare node_modules isolation', () => {
+  function initRepoWithCache(): { repo: string, cache: string } {
+    const repo = initRepo()
+    const cache = join(repo, 'node_modules', '.cache')
+
+    writeFileSync(join(repo, '.gitignore'), 'node_modules\n')
+    git(repo, ['add', '.gitignore'])
+    git(repo, ['commit', '-m', 'ignore node_modules'])
+    mkdirSync(join(repo, 'node_modules', 'dep'), { recursive: true })
+    mkdirSync(cache, { recursive: true })
+    writeFileSync(join(cache, 'state'), 'warm')
+
+    return { repo, cache }
+  }
+
+  test('leaves the checkout cache untouched when the command writes under node_modules/.cache', () => {
+    const { repo, cache } = initRepoWithCache()
+    const { code } = runBench(repo, ['compare', '--head', 'HEAD', '-n', '2', '-w', '0', '--', 'sh', '-c', 'echo x >> node_modules/.cache/log; echo y > node_modules/.cache/state'])
+
+    expect(code).toBe(0)
+    expect(readdirSync(cache)).toEqual(['state'])
+    expect(readFileSync(join(cache, 'state'), 'utf8')).toBe('warm')
+  })
+
+  test('keeps the checkout cache when --prepare removes node_modules/.cache', () => {
+    const { repo, cache } = initRepoWithCache()
+    const { code } = runBench(repo, ['compare', '--head', 'HEAD', '-n', '2', '-w', '0', '--prepare', 'rm -rf node_modules/.cache', '--', 'true'])
+
+    expect(code).toBe(0)
+    expect(readFileSync(join(cache, 'state'), 'utf8')).toBe('warm')
+  })
+
+  test('starts the base side from a copy of the checkout cache and still links packages', () => {
+    const { repo } = initRepoWithCache()
+    const { code } = runBench(repo, ['compare', '-n', '2', '-w', '0', '--', 'sh', '-c', 'test "$(cat node_modules/.cache/state)" = warm && test -d node_modules/dep'])
+
+    expect(code).toBe(0)
   })
 })
