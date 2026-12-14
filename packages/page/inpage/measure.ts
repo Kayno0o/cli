@@ -607,6 +607,17 @@ function textExtent(element: Element, range: Range): { left: number, right: numb
   return extent.left === Infinity ? undefined : extent
 }
 
+const LAYOUT_OR_PAINT = /layout|paint/
+const CONTAINING_WILL_CHANGE = /transform|perspective|filter|translate|rotate|scale|contain/
+
+// Whether a box is the containing block of its absolute descendants without being positioned: a transform, a filter, a perspective, layout or paint containment or a container query box.
+function holdsAbsolute(style: CSSStyleDeclaration): boolean {
+  return [style.transform, style.translate, style.rotate, style.scale, style.perspective, style.filter, style.backdropFilter].some(value => value !== 'none' && value !== '')
+    || LAYOUT_OR_PAINT.test(style.contain)
+    || (style.containerType !== 'normal' && style.containerType !== '')
+    || CONTAINING_WILL_CHANGE.test(style.willChange)
+}
+
 // Where an element ends in the document, cut by the boxes clipping it; undefined for a fixed one, which does not scroll.
 // `escapes` is the scroller an absolutely positioned element sits in without its containing block being inside it, so the scroller neither clips it nor holds it.
 function reach(element: Element): { top: number, bottom: number, escapes?: Element } | undefined {
@@ -625,7 +636,7 @@ function reach(element: Element): { top: number, bottom: number, escapes?: Eleme
     if (style.position === 'fixed')
       return undefined
 
-    if (pending && style.position === 'static' && style.transform === 'none') {
+    if (pending && style.position === 'static' && !holdsAbsolute(style)) {
       if (style.overflowY !== 'visible')
         escapes ??= at
 
@@ -641,6 +652,21 @@ function reach(element: Element): { top: number, bottom: number, escapes?: Eleme
   return escapes === undefined ? { top, bottom } : { top, bottom, escapes }
 }
 
+// A ::before or ::after with content and a background, a border or a size paints inside its host's box; one in a shadow tree is out of reach.
+function paintsPseudo(element: Element): boolean {
+  return ['::before', '::after'].some((pseudo) => {
+    const style = getComputedStyle(element, pseudo)
+
+    if (style.content === 'none' || style.content === 'normal' || style.display === 'none')
+      return false
+
+    return style.backgroundImage !== 'none'
+      || alpha(style.backgroundColor) > 0
+      || ['top', 'right', 'bottom', 'left'].some(side => Number.parseFloat(style.getPropertyValue(`border-${side}-width`)) > 0 && style.getPropertyValue(`border-${side}-style`) !== 'none')
+      || (Number.parseFloat(style.width) > 0 && Number.parseFloat(style.height) > 0)
+  })
+}
+
 // Blank scroll: the document scrolls further than its last painted content (text, media, a control, a border or a background) reaches, what stretches it being named.
 function blankScroll(range: Range): DomFinding[] {
   const root = document.scrollingElement ?? document.documentElement
@@ -653,12 +679,12 @@ function blankScroll(range: Range): DomFinding[] {
 
   const { scrollX, scrollY } = window
   const pageBackdrop = defaultBackdrop()
-  const elements = [...document.body.querySelectorAll('*')].filter(element => !ignored(element))
+  const elements = [document.body, ...document.body.querySelectorAll('*')].filter(element => !ignored(element))
   const stretchers: { element: Element, bottom: number, escapes?: Element }[] = []
   let painted = 0
 
   // A sticky footer sits at its place in the flow only once the page is scrolled to its end.
-  window.scrollTo(0, height)
+  window.scrollTo({ top: height, behavior: 'instant' })
 
   for (const element of elements) {
     const reached = reach(element)
@@ -674,7 +700,7 @@ function blankScroll(range: Range): DomFinding[] {
     if (!visible(element) || (rect.width <= 1 && rect.height <= 1) || reached.bottom <= reached.top)
       continue
 
-    if (element.matches(MEDIA) || edgesOf(element, pageBackdrop).length > 0)
+    if (element.matches(MEDIA) || edgesOf(element, pageBackdrop).length > 0 || paintsPseudo(element))
       painted = Math.max(painted, reached.bottom)
 
     const text = textExtent(element, range)
@@ -683,7 +709,7 @@ function blankScroll(range: Range): DomFinding[] {
       painted = Math.max(painted, Math.min(text.bottom + window.scrollY, reached.bottom))
   }
 
-  window.scrollTo(scrollX, scrollY)
+  window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' })
 
   const blank = height - Math.max(painted, view)
 
@@ -691,7 +717,7 @@ function blankScroll(range: Range): DomFinding[] {
     return []
 
   const named = stretchers
-    .filter(({ element }) => !stretchers.some(other => other.element === element.parentElement))
+    .filter(({ element }) => !stretchers.some(other => other.element !== element && element.contains(other.element)))
     .toSorted((a, b) => Number(b.escapes !== undefined) - Number(a.escapes !== undefined) || b.bottom - a.bottom)
     .slice(0, 3)
     .map(({ element, escapes }) => escapes === undefined ? describe(element) : `${describe(element)} (absolute, its containing block outside its scroller ${describe(escapes)})`)
@@ -811,7 +837,7 @@ function overlappingText(range: Range): DomFinding[] {
       continue
 
     // The stack under a point is only known in the viewport, so the overlap is brought into it and measured again.
-    window.scrollTo(0, Math.max(0, window.scrollY + first.top - window.innerHeight / 2))
+    window.scrollTo({ top: Math.max(0, window.scrollY + first.top - window.innerHeight / 2), behavior: 'instant' })
 
     const fresh = pair.map(run => ({ ...run, rects: runsOf(run.element, range).find(other => other.node === run.node)?.rects ?? [] })) as [Run, Run]
     const at = intersection(fresh)
@@ -841,7 +867,7 @@ function overlappingText(range: Range): DomFinding[] {
     findings.push({ kind: 'overlap', selector: describe(top), message: `${quote(pair.find(run => run.element === top)!.node.textContent ?? '')} drawn over ${quote(below.node.textContent ?? '')} (${describe(below.element)})` })
   }
 
-  window.scrollTo(scrollX, scrollY)
+  window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' })
 
   return findings
 }

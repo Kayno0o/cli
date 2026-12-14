@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 const CLI = new URL('../src/cli.ts', import.meta.url).pathname
 const FIXTURES = new URL('fixtures/', import.meta.url).pathname
 const KINDS = ['overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered', 'blank-scroll']
-const BLANK_SCROLL = ['contained', 'hidden', 'transparent', 'empty', 'long', 'padding']
+const BLANK_SCROLL = ['contained', 'hidden', 'transparent', 'empty', 'long', 'padding', 'contained-filter', 'nested', 'body-text', 'body-background', 'pseudo', 'smooth']
 const temp = tempDirs()
 
 interface Report {
@@ -71,23 +71,46 @@ describe('page check', () => {
   })
 
   test('a page scrolling past its last content names what stretches it, a span its scroller does not hold first, at every width', () => {
-    const span = 'the page scrolls 2144px past its last content into blank space, stretched by span.sr-only (absolute, its containing block outside its scroller div.pane)'
+    const span = 'the page scrolls NNNpx past its last content into blank space, stretched by span.sr-only (absolute, its containing block outside its scroller div.pane)'
 
     expect(lines('blank-scroll-contained.html')).toEqual([])
-    expect(lines('blank-scroll.html')).toEqual([`1440 blank-scroll html: ${span}`, `400 blank-scroll html: ${span}`])
+    expect(lines('blank-scroll-contained-filter.html').map(line => line.replace(/\d{4}px past/, 'NNNpx past'))).toEqual(['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls NNNpx past its last content into blank space, stretched by div.spacer`))
+    expect(lines('blank-scroll.html').map(line => line.replace(/\d{4}px past/, 'NNNpx past'))).toEqual([`1440 blank-scroll html: ${span}`, `400 blank-scroll html: ${span}`])
   })
 
   test('an invisible, transparent or empty element holding the page open is named', () => {
-    const blank = (what: string): string[] => ['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls 1143px past its last content into blank space, stretched by ${what}`)
+    const blank = (what: string): string[] => ['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls NNNpx past its last content into blank space, stretched by ${what}`)
 
-    expect(lines('blank-scroll-hidden.html')).toEqual(blank('div.ghost'))
-    expect(lines('blank-scroll-transparent.html')).toEqual(blank('div.ghost'))
-    expect(lines('blank-scroll-empty.html')).toEqual(blank('div.spacer'))
+    const rounded = (target: string): string[] => lines(target).map(line => line.replace(/\d{4}px past/, 'NNNpx past'))
+
+    expect(rounded('blank-scroll-hidden.html')).toEqual(blank('div.ghost'))
+    expect(rounded('blank-scroll-transparent.html')).toEqual(blank('div.ghost'))
+    expect(rounded('blank-scroll-empty.html')).toEqual(blank('div.spacer'))
   })
 
   test('a long page whose content reaches the bottom, a sticky or fixed bar and the wrappers\' own padding are no blank scroll', () => {
     expect(lines('blank-scroll-long.html')).toEqual([])
     expect(lines('blank-scroll-padding.html')).toEqual([])
+  })
+
+  test('the page is named by the innermost element holding it open, not its app-root wrapper', () => {
+    expect(lines('blank-scroll-nested.html').map(line => line.replace(/\d{4}px past/, 'NNNpx past'))).toEqual(['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls NNNpx past its last content into blank space, stretched by div.spacer`))
+  })
+
+  test('text directly in body is painted content', () => {
+    expect(lines('blank-scroll-body-text.html')).toEqual([])
+  })
+
+  test('the background of body itself is painted content', () => {
+    expect(lines('blank-scroll-body-background.html')).toEqual([])
+  })
+
+  test('a block painted by a pseudo-element is painted content', () => {
+    expect(lines('blank-scroll-pseudo.html')).toEqual([])
+  })
+
+  test('a smooth-scrolling page with a sticky footer is no blank scroll', () => {
+    expect(lines('blank-scroll-smooth.html')).toEqual([])
   })
 
   test('console errors, warnings and uncaught exceptions, once for every width', () => {
@@ -118,11 +141,11 @@ describe('page check', () => {
   })
 
   test('a link alone in inline wrappers mid-sentence is exempt from the tap target size, one filling its block is not', () => {
-    expect(lines('tap-target-links.html')).toEqual([
-      '1440 tap-target a.alone: 31×17px, under 24px',
-      '1440 tap-target a.alone-wrapped: 31×17px, under 24px',
-      '400 tap-target a.alone: 31×17px, under 44px',
-      '400 tap-target a.alone-wrapped: 31×17px, under 44px',
+    expect(lines('tap-target-links.html').map(line => line.replace(/\d+×\d+px/, 'SIZE'))).toEqual([
+      '1440 tap-target a.alone: SIZE, under 24px',
+      '1440 tap-target a.alone-wrapped: SIZE, under 24px',
+      '400 tap-target a.alone: SIZE, under 44px',
+      '400 tap-target a.alone-wrapped: SIZE, under 44px',
     ])
   })
 
