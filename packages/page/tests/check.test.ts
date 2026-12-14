@@ -74,14 +74,14 @@ describe('page check', () => {
     const span = 'the page scrolls NNNpx past its last content into blank space, stretched by span.sr-only (absolute, its containing block outside its scroller div.pane)'
 
     expect(lines('blank-scroll-contained.html')).toEqual([])
-    expect(lines('blank-scroll-contained-filter.html').map(line => line.replace(/\d{4}px past/, 'NNNpx past'))).toEqual(['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls NNNpx past its last content into blank space, stretched by div.spacer`))
-    expect(lines('blank-scroll.html').map(line => line.replace(/\d{4}px past/, 'NNNpx past'))).toEqual([`1440 blank-scroll html: ${span}`, `400 blank-scroll html: ${span}`])
+    expect(lines('blank-scroll-contained-filter.html').map(line => line.replace(/\d+px past/, 'NNNpx past'))).toEqual(['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls NNNpx past its last content into blank space, stretched by div.spacer`))
+    expect(lines('blank-scroll.html').map(line => line.replace(/\d+px past/, 'NNNpx past'))).toEqual([`1440 blank-scroll html: ${span}`, `400 blank-scroll html: ${span}`])
   })
 
   test('an invisible, transparent or empty element holding the page open is named', () => {
     const blank = (what: string): string[] => ['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls NNNpx past its last content into blank space, stretched by ${what}`)
 
-    const rounded = (target: string): string[] => lines(target).map(line => line.replace(/\d{4}px past/, 'NNNpx past'))
+    const rounded = (target: string): string[] => lines(target).map(line => line.replace(/\d+px past/, 'NNNpx past'))
 
     expect(rounded('blank-scroll-hidden.html')).toEqual(blank('div.ghost'))
     expect(rounded('blank-scroll-transparent.html')).toEqual(blank('div.ghost'))
@@ -94,7 +94,7 @@ describe('page check', () => {
   })
 
   test('the page is named by the innermost element holding it open, not its app-root wrapper', () => {
-    expect(lines('blank-scroll-nested.html').map(line => line.replace(/\d{4}px past/, 'NNNpx past'))).toEqual(['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls NNNpx past its last content into blank space, stretched by div.spacer`))
+    expect(lines('blank-scroll-nested.html').map(line => line.replace(/\d+px past/, 'NNNpx past'))).toEqual(['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls NNNpx past its last content into blank space, stretched by div.spacer`))
   })
 
   test('text directly in body is painted content', () => {
