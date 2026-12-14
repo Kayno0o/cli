@@ -85,7 +85,7 @@ describe('release of several packages', () => {
       const bin = temp('ft-fake-api-')
       const log = join(bin, 'log')
 
-      await Bun.write(join(bin, 'api'), `#!/bin/sh\necho "$PWD $@" >> ${log}\ncat <<'EOF'\n${json}\nEOF\n[ ${code} = 2 ] && echo 'no tsconfig' >&2\nexit ${code}\n`)
+      await Bun.write(join(bin, 'api'), `#!/bin/sh\necho "$PWD $@" >> ${log}\ncat <<'EOF'\n${json}\nEOF\n[ ${code} = 2 ] && echo '{"error":"no tsconfig","code":2,"command":"api diff"}' >&2\nexit ${code}\n`)
       await $`chmod +x ${join(bin, 'api')}`.quiet()
 
       const path = process.env.PATH

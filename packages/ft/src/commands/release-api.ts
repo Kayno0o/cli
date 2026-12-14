@@ -1,6 +1,6 @@
 import { relative } from 'node:path'
 import process from 'node:process'
-import { runCommand } from '@kaynooo/cli-kit'
+import { failureOf, runCommand } from '@kaynooo/cli-kit'
 import { git } from '../git'
 import { lastTag } from './release-many'
 import { nextVersion } from './release-version'
@@ -46,7 +46,7 @@ export async function apiReport(dir: string, prefix: string, current: string | u
     const ran = await runCommand([bin, 'diff', relative(root, dir) || '.', '--from', since, '--json'], { cwd: root })
 
     if (ran.code !== 0 && ran.code !== 1)
-      throw new Error(ran.text.trim().split('\n', 1).join('') || `exit ${ran.code}`)
+      throw new Error(failureOf(ran))
 
     diff = JSON.parse(ran.stdout) as ApiDiff
   }

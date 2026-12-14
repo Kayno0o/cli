@@ -656,7 +656,7 @@ describe('pkg bump API changes', () => {
   })
 
   test('warns when the bin cannot check and still bumps', async () => {
-    fakeApi(temp('fake-api-'), { '0.7.3': { code: 2, stderr: 'no types found' }, '0.8.0': { code: 0, stdout: diff('0.8.0', []) } })
+    fakeApi(temp('fake-api-'), { '0.7.3': { code: 2, stderr: '{"error":"no types found","code":2,"command":"api diff"}\n' }, '0.8.0': { code: 0, stdout: diff('0.8.0', []) } })
 
     const ran: string[][] = []
     const res = await capture(async () => bump([NAME, '0.9.0', '--root', root, '--yes'], { fetcher, configs: [], pkgSettings: {}, run: async (argv, cwd) => {

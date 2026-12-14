@@ -1,5 +1,5 @@
 import process from 'node:process'
-import { runCommand, warn } from '@kaynooo/cli-kit'
+import { failureOf, runCommand, warn } from '@kaynooo/cli-kit'
 
 export interface ApiChange {
   entry: string
@@ -55,8 +55,7 @@ export function apiChecker(isJson: boolean): ApiChecker {
         catch {}
       }
 
-      const last = ran.text.trim().split('\n').at(-1) ?? ''
-      const error = last === '' ? `api exited ${ran.code}` : last
+      const error = failureOf(ran)
 
       if (!isJson)
         warn(`${name} ${from} -> ${to}`, `API changes not checked: ${error}`)
