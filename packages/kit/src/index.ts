@@ -1,4 +1,5 @@
 export * from './advisory'
+export * from './api-report'
 export * from './args'
 export * from './argv'
 export * from './atomic'
