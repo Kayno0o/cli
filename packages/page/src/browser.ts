@@ -313,8 +313,9 @@ export async function open(browser: Browser, url: string, viewport: ViewportSpec
   })
 
   if (HTTP_URL.test(url)) {
+    // A bare origin gives the cookie the path `/`, where the full URL would scope it to the target's own path.
     if (session.cookies.length > 0)
-      await context.addCookies(session.cookies.map(cookie => ({ ...cookie, url })))
+      await context.addCookies(session.cookies.map(cookie => ({ ...cookie, url: new URL(url).origin })))
 
     // A token must not reach the third-party scripts, fonts and images the page loads.
     if (Object.keys(session.headers).length > 0) {
