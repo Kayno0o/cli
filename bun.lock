@@ -139,7 +139,7 @@
     },
     "packages/ft": {
       "name": "@kaynooo/cli-forge",
-      "version": "0.36.1",
+      "version": "0.37.0",
       "bin": {
         "ft": "./dist/ft.js",
       },
