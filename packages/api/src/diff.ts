@@ -121,14 +121,18 @@ export async function diffCommand(args: string[]): Promise<number> {
       after = await npmVersion(target, values.to ?? 'latest', cwd, temp)
     }
 
-    if (before.side.entries.size === 0)
-      fail(`${target} has no types at ${before.label}`, 2)
+    const name = folder === undefined ? target : await packageName(folder)
 
-    const only = values.used === true ? await usageOf(folder === undefined ? target : await packageName(folder), cwd) : undefined
+    for (const side of [before, after]) {
+      if (side.declared && side.side.entries.size === 0)
+        fail(`${name} has no types at ${side.label}`, 2)
+    }
+
+    const only = values.used === true ? await usageOf(name, cwd) : undefined
     const changes = await compareSides(before.side, after.side, only)
     const breaking = changes.filter(change => change.breaking).length
     const report: ApiReport = {
-      name: folder === undefined ? target : await packageName(folder),
+      name,
       from: before.label,
       to: after.label,
       level: suggestLevel(changes, before.version),

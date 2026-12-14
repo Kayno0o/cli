@@ -86,6 +86,24 @@ describe('api diff <folder>', () => {
     expect(JSON.parse(api(['diff', '.', '--from', 'HEAD', '--json'], repo).out)).toMatchObject({ breaking: 1, changes: [{ name: 'read', reasons: ['returns what code reading its result does not expect'] }] })
   })
 
+  test('a bin-only package has no API to change, a declared entry without types cannot be compared', () => {
+    const repo = temp('api-repo-')
+
+    git(repo, ['init', '-q'])
+    mkdirSync(join(repo, 'src'))
+    writeFileSync(join(repo, 'src', 'cli.ts'), 'console.log(1)\n')
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'tool', version: '1.0.0', bin: { tool: './src/cli.ts' } }))
+    git(repo, ['add', '.'])
+    git(repo, ['commit', '-qm', 'first'])
+
+    expect(api(['diff', '.', '--from', 'HEAD'], repo)).toMatchObject({ code: 0, out: 'tool HEAD -> working tree: suggests patch, no API change\n' })
+
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'tool', version: '1.0.0', main: './dist/index.js' }))
+    git(repo, ['commit', '-qam', 'main'])
+
+    expect(api(['diff', '.', '--from', 'HEAD'], repo)).toMatchObject({ code: 2, err: expect.stringContaining('tool has no types at HEAD') })
+  })
+
   test('a folder with no tag asks for --from', () => {
     const repo = temp('api-repo-')
 

@@ -10,6 +10,8 @@ export interface Version {
   side: Side
   version: string | undefined
   label: string
+  // The package.json names an entry (`exports`, `types`, `typings` or `main`); a bin-only package does not, and has no API.
+  declared: boolean
 }
 
 interface Manifest {
@@ -25,6 +27,10 @@ const SOURCE = /\.[cm]?tsx?$/
 const DECLARATION = /\.d\.[cm]?ts$/
 const SCRIPT = /\.([cm]?)jsx?$/
 const CONDITIONS = ['types', 'bun', 'import', 'default', 'node', 'require']
+
+function declares(pkg: Manifest): boolean {
+  return pkg.exports !== undefined || pkg.types !== undefined || pkg.typings !== undefined || pkg.main !== undefined
+}
 
 function manifest(root: string): Manifest {
   const path = join(root, 'package.json')
@@ -135,7 +141,7 @@ function linkIfThere(target: string, path: string): void {
 // A package folder at a git ref, or as it stands when `ref` is undefined. An older ref is unpacked into `temp` with the checkout's node_modules linked beside it, so its imports resolve.
 export async function folderVersion(dir: string, ref: string | undefined, temp: string): Promise<Version> {
   if (ref === undefined)
-    return { side: { entries: entriesOf(dir) }, version: manifest(dir).version, label: 'working tree' }
+    return { side: { entries: entriesOf(dir) }, version: manifest(dir).version, label: 'working tree', declared: declares(manifest(dir)) }
 
   const top = await git(['rev-parse', '--show-toplevel'], dir)
   const prefix = relative(top, realpathSync(dir)) || '.'
@@ -160,7 +166,7 @@ export async function folderVersion(dir: string, ref: string | undefined, temp: 
   if (prefix !== '.')
     linkIfThere(join(dir, 'node_modules'), join(root, 'node_modules'))
 
-  return { side: { entries: entriesOf(root) }, version: manifest(root).version, label: ref }
+  return { side: { entries: entriesOf(root) }, version: manifest(root).version, label: ref, declared: declares(manifest(root)) }
 }
 
 // The folder of a package installed for `cwd`, found the way a resolver walks up node_modules.
@@ -191,7 +197,7 @@ export async function npmVersion(name: string, version: string, cwd: string, tem
   const installed = installedRoot(name, cwd)
 
   if (installed !== undefined && manifest(installed).version === version)
-    return { side: { entries: entriesOf(installed) }, version, label: version }
+    return { side: { entries: entriesOf(installed) }, version, label: version, declared: declares(manifest(installed)) }
 
   const dir = mkdtempSync(join(temp, 'npm-'))
 
@@ -212,7 +218,7 @@ export async function npmVersion(name: string, version: string, cwd: string, tem
   const root = realpathSync(join(dir, 'node_modules', name))
   const resolved = manifest(root).version
 
-  return { side: { entries: entriesOf(root) }, version: resolved, label: resolved ?? version }
+  return { side: { entries: entriesOf(root) }, version: resolved, label: resolved ?? version, declared: declares(manifest(root)) }
 }
 
 export function makeTemp(): string {
