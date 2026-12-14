@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, test } from 'bun:test'
-import { copyText, distance, escapeControls, exitCodeOf, holdSignals, openUrl, runCommand, stripAnsi, stripControls } from '../src'
+import { copyText, distance, escapeControls, exitCodeOf, failureOf, holdSignals, openUrl, runCommand, stripAnsi, stripControls } from '../src'
 import { onTerminal, tempDirs } from '../src/test'
 
 const temp = tempDirs()
@@ -135,6 +135,14 @@ describe('copyText', () => {
     expect(await copyText('x', () => '/bin/false')).toBe(false)
     expect(await copyText('y', command => ({ 'wl-copy': '/bin/false', 'xclip': '/no/such/tool' })[command] ?? null)).toBe(false)
     expect(await copyText('x', () => '/no/such/tool')).toBe(false)
+  })
+})
+
+describe('failureOf', () => {
+  test('reads the message of a kit bin failing in --json mode, the last stderr line of any other, the code when it said nothing', async () => {
+    expect(failureOf(await runCommand(['sh', '-c', 'echo progress >&2; echo \'{"error":"no types at v1","code":2,"command":"api diff"}\' >&2; exit 2']))).toBe('no types at v1')
+    expect(failureOf(await runCommand(['sh', '-c', 'echo out; echo first >&2; echo last >&2; exit 2']))).toBe('last')
+    expect(failureOf(await runCommand(['sh', '-c', 'echo out; exit 4']))).toBe('exit 4')
   })
 })
 

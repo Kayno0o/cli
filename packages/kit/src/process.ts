@@ -173,6 +173,24 @@ async function pipeInto(argv: string[], text: string): Promise<boolean> {
   }
 }
 
+// What a failed command said: the `error` of a kit bin run with `--json`, else its last stderr line, else its exit code.
+export function failureOf(ran: Ran): string {
+  const stderr = Buffer.concat(ran.chunks.filter(chunk => chunk.stream === 'stderr').map(chunk => chunk.data)).toString()
+  const last = stderr.trim().split('\n').at(-1)?.trim() ?? ''
+
+  if (last === '')
+    return `exit ${ran.code}`
+
+  try {
+    const parsed = JSON.parse(last) as { error?: unknown }
+
+    return typeof parsed.error === 'string' ? parsed.error : last
+  }
+  catch {
+    return last
+  }
+}
+
 // Runs a command with stdout and stderr captured; throws when it cannot be started. With `timeoutMs`, `signal`, `onStart` or `onChunk` the child leads its own process group, and the whole group is ended (SIGTERM, then SIGKILL after a short grace) on the timeout, an abort or a throwing `onChunk`; the pipes are drained to their end either way.
 export async function runCommand(argv: string[], { cwd, env, stdin = 'ignore', input, timeoutMs, signal, maxBytes = Infinity, onChunk, onStart }: RunSettings = {}): Promise<Ran> {
   const chunks: Chunk[] = []
