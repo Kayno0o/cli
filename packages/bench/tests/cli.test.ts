@@ -119,9 +119,9 @@ describe('bench run output', () => {
   })
 
   test('ends several commands with a fastest-first summary', () => {
-    const res = exec([...quick, '--cmd', 'sleep 0.04', '--cmd', 'sleep 0.01'], { KIT_MODE: 'pipe' })
+    const res = exec(['-n', '5', '-w', '0', '--cmd', 'sleep 0.1', '--cmd', 'sleep 0.01'], { KIT_MODE: 'pipe' })
 
-    expect(res.out).toMatch(/Summary\n {2}sleep 0\.01 ran \d+\.\d\d ± \d+\.\d\d times faster than sleep 0\.04 \(p[<=]\d\.\d+, significant\)/)
+    expect(res.out).toMatch(/Summary\n {2}sleep 0\.01 ran \d+\.\d\d ± \d+\.\d\d times faster than sleep 0\.1 \(p[<=]\d\.\d+, significant\)/)
     expect(res.out).not.toContain('p=<')
   })
 
