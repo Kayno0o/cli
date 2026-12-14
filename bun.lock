@@ -110,7 +110,7 @@
     },
     "packages/env": {
       "name": "@kaynooo/cli-env",
-      "version": "0.18.2",
+      "version": "0.18.3",
       "bin": {
         "ev": "./dist/ev.js",
       },
