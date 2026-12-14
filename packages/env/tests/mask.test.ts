@@ -117,7 +117,10 @@ describe('URL tokens', () => {
     expect(maskValue('CALENDAR_URL', `https://calendar.google.com/calendar/ical/me%40example.com/private-${hex}/basic.ics`)).toBe('https://calendar.google.com/calendar/ical/me%40example.com/private-a1b***(32)/basic.ics')
     expect(maskLine('webcal://p25-caldav.icloud.com/published/2/abcdefghijklmnop')).toBe('webcal://p25-caldav.icloud.com/published/2/abc***(16)')
     expect(maskLine('https://cloud.example.com/remote.php/dav/public-calendars/abcdefghijklmno?export')).toBe('https://cloud.example.com/remote.php/dav/public-calendars/abc***(15)?export')
-    expect(maskLine('https://calendar.proton.me/api/calendar/v1/url/abc/calendar.ics?CacheKey=abcdefghij&PassphraseKey=klmnopqrst')).toBe('https://calendar.proton.me/api/calendar/v1/url/abc/calendar.ics?CacheKey=ab***(10)&PassphraseKey=kl***(10)')
+    expect(maskLine('https://cloud.example.com/index.php/apps/calendar/p/abcdefghijklmno')).toBe('https://cloud.example.com/index.php/apps/calendar/p/abc***(15)')
+
+    for (const param of ['CacheKey', 'PassphraseKey'])
+      expect(maskLine(`https://calendar.proton.me/api/calendar/v1/url/abc/calendar.ics?${param}=abcdefghij`)).toBe(`https://calendar.proton.me/api/calendar/v1/url/abc/calendar.ics?${param}=ab***(10)`)
   })
 
   test('leaves a public calendar address alone', () => {
