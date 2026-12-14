@@ -9,6 +9,20 @@
         "@types/bun": "^1.4.4",
       },
     },
+    "packages/api": {
+      "name": "@kaynooo/cli-api",
+      "version": "0.1.0",
+      "bin": {
+        "api": "./dist/cli.js",
+      },
+      "dependencies": {
+        "typescript": "6.0.3",
+      },
+      "devDependencies": {
+        "@kaynooo/cli-arc": "workspace:*",
+        "@kaynooo/cli-kit": "workspace:*",
+      },
+    },
     "packages/arc": {
       "name": "@kaynooo/cli-arc",
       "version": "0.11.1",
@@ -400,6 +414,8 @@
     "@kayjs/kay": ["@kayjs/kay@2.0.0-beta.3", "", { "dependencies": { "oxc-parser": "^0.155.0" }, "bin": { "kay": "src/cli/index.ts" } }, "sha512-pbbpOYlbFfnvkIVh22juwG4WsolWVoXuVc1djLkr0sUft1vbxHAm6JAxUeUv+lf6fOsG7PRh07bN+Bmw13KW4g=="],
 
     "@kaynooo/audit-engine": ["@kaynooo/audit-engine@0.1.1", "https://git.kaynooo.fr/api/packages/kaynooo/npm/%40kaynooo%2Faudit-engine/-/0.1.1/audit-engine-0.1.1.tgz", { "dependencies": { "axe-core": "4.14.0", "playwright-core": "1.64.1" } }, "sha512-HUw3zYHx+M4wg/WpWzR5xzvACQoGge6my+T8qwnMKwibsexEhzCybRIsEuQzY+w10pZKgsBloaV5SqnNkq6BfQ=="],
+
+    "@kaynooo/cli-api": ["@kaynooo/cli-api@workspace:packages/api"],
 
     "@kaynooo/cli-arc": ["@kaynooo/cli-arc@workspace:packages/arc"],
 

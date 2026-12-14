@@ -77,6 +77,7 @@ Every config file, the [theme](docs/config.md#theme) every bin draws with and ev
 | Package | Bin | What it does |
 | --- | --- | --- |
 | [`@kaynooo/cli-code`](packages/code) | `src` | source read by spans, definitions, references, outlines, line-span `blame`, LOC `stats`/`loc`, dependency graphs & dead code (JS/TS, PHP, Python), coupling, TODOs and churn hotspots |
+| [`@kaynooo/cli-api`](packages/api) | `api` | the exported TypeScript API of two versions of a package (git refs or published versions) compared, each change classified breaking or not by the compiler, with the release level it calls for |
 | [`@kaynooo/cli-edit`](packages/edit) | `sub` | text replaced in files, written only when every replacement matches as often as expected |
 | [`@kaynooo/cli-jx`](packages/jx) | `jx` | query (`get`), inspect (`shape`), semantically `diff`, surgically patch (`set`/`del`) and aggregate (`group`/`stats`) JSON, YAML, TOML, JSONL and CSV |
 | [`@kaynooo/cli-view`](packages/view) | `view` | markdown files, source files, plain text files or git diffs shown in the colours of the other CLIs, wrapped and paged when long |

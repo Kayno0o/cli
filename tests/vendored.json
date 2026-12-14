@@ -9,6 +9,6 @@
   },
   "packages/guard/src/bins.ts": {
     "copy": "cli/hooks/bins.ts",
-    "sha256": "5e2f792f6e8a42c20280b5bf1803dc1fc07f5a2920011439d40b145a94f16400"
+    "sha256": "6666e42d48f7408bb3dc0044cc51ffc8eda98b0e2f9e5636c1fd88e747aedec1"
   }
 }
