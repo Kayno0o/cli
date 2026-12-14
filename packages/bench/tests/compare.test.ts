@@ -50,14 +50,14 @@ describe('bench compare', () => {
     const repo = initRepo()
 
     // Slow down the working tree version significantly compared to HEAD.
-    writeFileSync(join(repo, 'work.sh'), '#!/bin/sh\nsleep 0.035\n')
+    writeFileSync(join(repo, 'work.sh'), '#!/bin/sh\nsleep 0.15\n')
 
     const { code, out } = runBench(repo, [
       'compare',
       '--base',
       'HEAD',
       '-n',
-      '4',
+      '6',
       '-w',
       '0',
       '--fail-on-regression',
@@ -75,8 +75,8 @@ describe('bench compare', () => {
     expect(report.kind).toBe('compare')
     expect(report.base.ref).toBe('HEAD')
     expect(report.head.ref).toBe('working tree')
-    expect(report.base.stats.runs).toBe(4)
-    expect(report.head.stats.runs).toBe(4)
+    expect(report.base.stats.runs).toBe(6)
+    expect(report.head.stats.runs).toBe(6)
     expect(report.delta.medianPct).toBeGreaterThan(50)
     expect(report.welch.significant).toBe(true)
     expect(report.regressed).toBe(true)
@@ -90,7 +90,7 @@ describe('bench compare', () => {
   test('compares two explicit git refs (--base and --head) and reports speedup', () => {
     const repo = initRepo()
 
-    writeFileSync(join(repo, 'work.sh'), '#!/bin/sh\nsleep 0.035\n')
+    writeFileSync(join(repo, 'work.sh'), '#!/bin/sh\nsleep 0.15\n')
     git(repo, ['add', 'work.sh'])
     git(repo, ['commit', '-m', 'slow version'])
 
@@ -107,7 +107,7 @@ describe('bench compare', () => {
       '--head',
       'HEAD',
       '-n',
-      '4',
+      '6',
       '-w',
       '0',
       '--fail-on-regression',
