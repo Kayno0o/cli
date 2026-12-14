@@ -1,6 +1,9 @@
 import type ts from 'typescript'
+import type { Probe, ProbeJob } from './probe'
 import type { Usage } from './used'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { ALL_PROBES_MS, ONE_EXPORT_MS, runProbes, runProbesApart } from './probe'
 
 export type ChangeKind = 'removed' | 'added' | 'changed'
 
@@ -14,6 +17,8 @@ export interface Change {
   before?: string
   after?: string
   reasons: string[]
+  // A check the compiler could not run: the change may break code, unknown which way.
+  unchecked?: true
 }
 
 // One version of a package: its entry points, `.` or a subpath, each mapped to the file holding its types.
@@ -24,6 +29,9 @@ export interface Side {
 type Role = 'in' | 'out'
 
 const PROBE_NAME = '__api_probe__.ts'
+// Two capped runs at once stay within a machine's memory.
+const PARALLEL_RUNS = 2
+const EXPORT_EQUALS = 'export ='
 const SHOWN = 240
 const TS_EXTENSION = /\.d\.([cm]?)ts$|\.([cm]?)tsx?$/
 
@@ -48,20 +56,21 @@ function shorten(text: string): string {
   return text.length > SHOWN ? `${text.slice(0, SHOWN - 1)}…` : text
 }
 
-// A probe is one function per check: its parameter is the source side, its return type the target, so an error on its `return` line means the source does not fit the target.
-interface Probe {
-  id: string
-  typeParams: string
-  source: string
-  target: string
-}
-
 interface Pending {
   change: Change
+  index: number
   // `addition`: the probe failing marks a feature (the new side accepts more), not a break; `fallback`: its reason only shows when no other reason explains the break.
-  probes: { probe: Probe, reason: string, addition?: boolean, fallback?: boolean, unchecked?: string }[]
+  probes: { probe: Probe, reason: string, addition?: boolean, fallback?: boolean }[]
   // Probes both ways: all passing means the two sides are the same type, only written differently.
   same: Probe[]
+  // Additions found without a probe, shown when nothing breaks.
+  added: string[]
+  // Both sides declare it with the same text: a check that could not be written is not worth a warning.
+  identical: boolean
+}
+
+function probesOf(item: Pending): Probe[] {
+  return [...item.probes.map(check => check.probe), ...item.same]
 }
 
 // The changes from `before` to `after`; with `only`, the entries and names a project uses, the rest left out.
@@ -93,6 +102,7 @@ export async function compareSides(before: Side, after: Side, only?: Usage): Pro
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     allowImportingTsExtensions: true,
+    jsx: ts.JsxEmit.Preserve,
     types: [],
   }
   const files = shared.flatMap(entry => [before.entries.get(entry)!, after.entries.get(entry)!])
@@ -109,21 +119,25 @@ export async function compareSides(before: Side, after: Side, only?: Usage): Pro
     const newModule = newFile === undefined ? undefined : checker.getSymbolAtLocation(newFile)
 
     if (oldModule === undefined || newModule === undefined) {
-      changes.push({ entry, name: '*', kind: 'changed', breaking: false, addition: false, reasons: ['types could not be read: the entry has no module exports'] })
+      changes.push({ entry, name: '*', kind: 'changed', breaking: false, addition: false, unchecked: true, reasons: ['types could not be read: the entry has no module exports'] })
 
       continue
     }
 
     const O = `O${index}`
     const N = `N${index}`
-
-    probes.push(`import type * as ${O} from ${JSON.stringify(specifier(before.entries.get(entry)!))}`, `import type * as ${N} from ${JSON.stringify(specifier(after.entries.get(entry)!))}`)
-
     const oldExports = exportsOf(ts, checker, oldModule)
     const newExports = exportsOf(ts, checker, newModule)
+    // A module assigning a function, class or value with `export =` can only be imported whole, as a default.
+    const importOf = (alias: string, exported: Map<string, ts.Symbol>, file: string): string => `import type ${exported.has(EXPORT_EQUALS) ? alias : `* as ${alias}`} from ${JSON.stringify(specifier(file))}`
+
+    probes.push(importOf(O, oldExports, before.entries.get(entry)!), importOf(N, newExports, after.entries.get(entry)!))
+
     const roles = rolesOf(ts, checker, oldExports)
+    const isUnchanged = unchangedTest(ts, checker, new Set(oldExports.values()), packageRoot(before.entries.get(entry)!))
     const names = only?.get(entry) ?? 'all'
-    const used = (name: string): boolean => names === 'all' || names.has(name)
+    // A default import of an `export =` module is that export.
+    const used = (name: string): boolean => names === 'all' || names.has(name) || (name === EXPORT_EQUALS && names.has('default'))
 
     for (const [name, symbol] of oldExports) {
       if (!used(name))
@@ -137,10 +151,10 @@ export async function compareSides(before: Side, after: Side, only?: Usage): Pro
         continue
       }
 
-      const found = compareSymbol(ts, checker, { entry, name, O, N, old: symbol, next, roles: roles.get(symbol) ?? new Set(['in', 'out']) })
+      if (isUnchanged(symbol, next))
+        continue
 
-      if (found !== undefined)
-        pending.push(found)
+      pending.push(compareSymbol(ts, checker, { entry, index, name, N, oldRef: refOf(O, name), newRef: refOf(N, name), old: symbol, next, roles: roles.get(symbol) ?? new Set(['in', 'out']), isUnchanged }))
     }
 
     for (const [name, symbol] of newExports) {
@@ -149,42 +163,79 @@ export async function compareSides(before: Side, after: Side, only?: Usage): Pro
     }
   }
 
-  const lines = [...probes]
-  const at = new Map<string, number>()
+  const job: ProbeJob = { options, files, path: join(anchor, PROBE_NAME), header: probes, probes: pending.flatMap(probesOf) }
+  const tooLarge = new Set<Pending>()
+  let outcome = job.probes.length === 0 ? await runProbes(job) : await runProbesApart(job, ALL_PROBES_MS)
 
-  for (const { probes: checks, same } of pending) {
-    for (const probe of [...checks.map(check => check.probe), ...same]) {
-      lines.push(`export function ${probe.id}${probe.typeParams}(source: ${probe.source}): ${probe.target} {`)
-      at.set(probe.id, lines.length + 1)
-      lines.push('  return source', '}')
+  // A run that hit its cap is run again export by export, so only the exports too large to compare go unchecked.
+  if (outcome === undefined) {
+    outcome = { failed: new Map(), unreadable: new Map() }
+
+    for (let start = 0; start < pending.length; start += PARALLEL_RUNS) {
+      const batch = pending.slice(start, start + PARALLEL_RUNS)
+      const results = await Promise.all(batch.map(async item => runProbesApart({ ...job, probes: probesOf(item) }, ONE_EXPORT_MS)))
+
+      for (const [position, result] of results.entries()) {
+        if (result === undefined)
+          tooLarge.add(batch[position]!)
+
+        for (const [id, found] of result?.failed ?? [])
+          outcome.failed.set(id, found)
+
+        for (const [index, message] of result?.unreadable ?? [])
+          outcome.unreadable.set(index, message)
+      }
     }
   }
 
-  const failed = probeFailures(ts, options, files, join(anchor, PROBE_NAME), lines.join('\n'), at)
+  const { failed, unreadable } = outcome
 
-  for (const { change, probes: checks, same } of pending) {
-    const added: string[] = []
+  for (const [index, message] of unreadable)
+    changes.push({ entry: shared[index]!, name: '*', kind: 'changed', breaking: false, addition: false, unchecked: true, reasons: [`types could not be read: ${message}`] })
+
+  for (const item of pending) {
+    const { change, probes: checks, same, added, index, identical } = item
+
+    if (unreadable.has(index))
+      continue
+
+    if (tooLarge.has(item)) {
+      change.unchecked = true
+      change.reasons.push('could not be checked: its types are too large to compare')
+      changes.push(change)
+
+      continue
+    }
+
+    const reasons = new Set(change.reasons)
     let fallback: string | undefined
 
-    for (const { probe, reason, addition, unchecked, fallback: isFallback } of checks) {
+    for (const { probe, reason, addition, fallback: isFallback } of checks) {
       const outcome = failed.get(probe.id)
 
-      if (outcome === 'unchecked') {
-        change.reasons.push(unchecked ?? `${reason} (could not be checked)`)
+      if (outcome?.kind === 'unchecked' && !identical) {
+        change.unchecked = true
+        reasons.add(`could not be checked: ${outcome.message}`)
       }
-      else if (outcome === 'fails' && addition === true) {
+      else if (outcome?.kind === 'narrowed') {
+        change.breaking = true
+        reasons.add('its type parameters accept less than before')
+      }
+      else if (outcome?.kind === 'fails' && addition === true) {
         change.addition = true
         added.push(reason)
       }
-      else if (outcome === 'fails' && isFallback === true) {
+      else if (outcome?.kind === 'fails' && isFallback === true) {
         change.breaking = true
         fallback = reason
       }
-      else if (outcome === 'fails') {
+      else if (outcome?.kind === 'fails') {
         change.breaking = true
-        change.reasons.push(reason)
+        reasons.add(reason)
       }
     }
+
+    change.reasons = [...reasons]
 
     if (change.breaking && change.reasons.length === 0 && fallback !== undefined)
       change.reasons.push(fallback)
@@ -201,36 +252,35 @@ export async function compareSides(before: Side, after: Side, only?: Usage): Pro
   return changes
 }
 
-// Which probes failed: `fails` when the error sits on their `return` line, `unchecked` when it sits on their signature (a constraint or a name the probe could not write).
-function probeFailures(ts: typeof import('typescript'), options: ts.CompilerOptions, files: string[], path: string, text: string, at: Map<string, number>): Map<string, 'fails' | 'unchecked'> {
-  const host = ts.createCompilerHost(options)
-  const getSourceFile = host.getSourceFile.bind(host)
-  const fileExists = host.fileExists.bind(host)
+function exportsOf(ts: typeof import('typescript'), checker: ts.TypeChecker, module: ts.Symbol): Map<string, ts.Symbol> {
+  const resolve = (symbol: ts.Symbol): ts.Symbol => symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
+  const exported = new Map(checker.getExportsOfModule(module).map(symbol => [symbol.name, resolve(symbol)]))
+  const assigned = module.exports?.get(ts.InternalSymbolName.ExportEquals)
+  const target = assigned === undefined ? undefined : resolve(assigned)
 
-  host.getSourceFile = (name, language, ...rest) => name === path ? ts.createSourceFile(name, text, language, true) : getSourceFile(name, language, ...rest)
-  host.fileExists = name => name === path || fileExists(name)
+  // The members of an `export =` namespace come back as exports already; a function, class or value assigned is compared as itself.
+  if (target !== undefined && target.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Class | ts.SymbolFlags.Variable))
+    exported.set(EXPORT_EQUALS, target)
 
-  const program = ts.createProgram([...files, path], options, host)
-  const probe = program.getSourceFile(path)!
-  const byLine = new Map([...at].map(([id, line]) => [line, id]))
-  const failed = new Map<string, 'fails' | 'unchecked'>()
-
-  for (const diagnostic of program.getSemanticDiagnostics(probe)) {
-    const line = probe.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1
-    const onReturn = byLine.get(line)
-    const onSignature = byLine.get(line + 1)
-
-    if (onReturn !== undefined)
-      failed.set(onReturn, 'fails')
-    else if (onSignature !== undefined)
-      failed.set(onSignature, 'unchecked')
-  }
-
-  return failed
+  return exported
 }
 
-function exportsOf(ts: typeof import('typescript'), checker: ts.TypeChecker, module: ts.Symbol): Map<string, ts.Symbol> {
-  return new Map(checker.getExportsOfModule(module).map(symbol => [symbol.name, symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol]))
+// How a probe names an export: `typeof O0.run` and `O0.Options`, a quoted name through the namespace's type, an `export =` as the import itself; a type under a quoted name has no reference.
+interface Ref {
+  value: string
+  type?: string
+}
+
+const IDENTIFIER = /^[A-Z_$][\w$]*$/i
+
+function refOf(alias: string, name: string): Ref {
+  if (name === EXPORT_EQUALS)
+    return { value: `typeof ${alias}`, type: alias }
+
+  if (!IDENTIFIER.test(name))
+    return { value: `(typeof ${alias})[${quoted(name)}]` }
+
+  return { value: `typeof ${alias}.${name}`, type: `${alias}.${name}` }
 }
 
 function describe(ts: typeof import('typescript'), checker: ts.TypeChecker, symbol: ts.Symbol): string {
@@ -285,7 +335,7 @@ function enumMembers(ts: typeof import('typescript'), checker: ts.TypeChecker, s
   })
 }
 
-// The type parameters of a generic type, written once for both sides: `<T1 extends string, T2>` and the arguments `<T1, T2>`.
+// The type parameters of a generic type, written once for both sides under their own names, so a constraint naming another parameter (`K extends keyof T`) still reads: `<T, K extends keyof T>` and the arguments `<T, K>`.
 function typeParameters(ts: typeof import('typescript'), checker: ts.TypeChecker, symbol: ts.Symbol): { params: string, args: string } {
   const declared = checker.getDeclaredTypeOfSymbol(symbol)
   const alias = symbol.declarations?.find(ts.isTypeAliasDeclaration)
@@ -294,9 +344,11 @@ function typeParameters(ts: typeof import('typescript'), checker: ts.TypeChecker
   if (list === undefined || list.length === 0)
     return { params: '', args: '' }
 
-  const names = list.map((_, index) => `T${index + 1}`)
+  const names = list.map((parameter, index) => parameter.symbol?.name ?? `T${index + 1}`)
   const params = list.map((parameter, index) => {
-    const constraint = checker.getBaseConstraintOfType(parameter)
+    // From the declaration: the checker's own constraint resolves `keyof T` away.
+    const declaration = parameter.symbol?.declarations?.find(ts.isTypeParameterDeclaration)
+    const constraint = declaration?.constraint === undefined ? undefined : checker.getTypeFromTypeNode(declaration.constraint)
     const written = constraint === undefined || constraint.flags & ts.TypeFlags.Unknown ? '' : ` extends ${checker.typeToString(constraint, undefined, ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType)}`
 
     return `${names[index]}${written}`
@@ -307,32 +359,42 @@ function typeParameters(ts: typeof import('typescript'), checker: ts.TypeChecker
 
 interface Pair {
   entry: string
+  // The entry's place in the probe file, its imports on lines `2 * index + 1` and `2 * index + 2`.
+  index: number
   name: string
-  O: string
   N: string
+  oldRef: Ref
+  newRef: Ref
   old: ts.Symbol
   next: ts.Symbol
   roles: Set<Role>
+  isUnchanged: Unchanged
 }
 
 let probeCount = 0
 
-function probe(typeParams: string, source: string, target: string): Probe {
+function probe(next: string, typeParams: string, source: string, target: string): Probe {
   probeCount++
 
-  return { id: `p_${probeCount}`, typeParams, source, target }
+  return { id: `p_${probeCount}`, typeParams, source, target, next }
 }
 
 function quoted(name: string): string {
   return JSON.stringify(name)
 }
 
-function compareSymbol(ts: typeof import('typescript'), checker: ts.TypeChecker, pair: Pair): Pending | undefined {
-  const { entry, name, O, N, old, next, roles } = pair
+function isLiteral(ts: typeof import('typescript'), type: ts.Type): boolean {
+  return (type.flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral | ts.TypeFlags.BigIntLiteral | ts.TypeFlags.BooleanLiteral)) !== 0
+}
+
+function compareSymbol(ts: typeof import('typescript'), checker: ts.TypeChecker, pair: Pair): Pending {
+  const { entry, index, name, N, oldRef, newRef, old, next, roles } = pair
   const change: Change = { entry, name, kind: 'changed', breaking: false, addition: false, before: shorten(describe(ts, checker, old)), after: shorten(describe(ts, checker, next)), reasons: [] }
   const checks: Pending['probes'] = []
   const same: Probe[] = []
-  const pending: Pending = { change, probes: checks, same }
+  const text = (symbol: ts.Symbol): string => (symbol.declarations ?? []).map(declaration => declaration.getText()).join('\n')
+  const pending: Pending = { change, index, probes: checks, same, added: [], identical: text(old) === text(next) }
+  const make = (params: string, source: string, target: string): Probe => probe(N, params, source, target)
   const value = ts.SymbolFlags.Value
   const type = ts.SymbolFlags.Type
 
@@ -359,34 +421,58 @@ function compareSymbol(ts: typeof import('typescript'), checker: ts.TypeChecker,
   }
 
   if (old.flags & value && next.flags & value && !(old.flags & ts.SymbolFlags.Interface)) {
-    const oldValue = `typeof ${O}.${name}`
-    const newValue = `typeof ${N}.${name}`
+    const oldType = checker.getTypeOfSymbol(old)
+    const newType = checker.getTypeOfSymbol(next)
 
-    checks.push({ probe: probe('', newValue, oldValue), reason: 'its type changed in a way code using it no longer type-checks', fallback: true })
-    same.push(probe('', newValue, oldValue), probe('', oldValue, newValue))
+    // A constant whose literal value moved (`VERSION = '1.0.1'`) still holds the same kind of value.
+    if (!(old.flags & type) && isLiteral(ts, oldType) && isLiteral(ts, newType) && checker.getBaseTypeOfLiteralType(oldType) === checker.getBaseTypeOfLiteralType(newType)) {
+      if (change.before !== change.after)
+        change.reasons.push('its value changed')
 
-    if (isCallable(checker, checker.getTypeOfSymbol(old)) && isCallable(checker, checker.getTypeOfSymbol(next))) {
-      checks.push({ probe: probe('', `Parameters<${oldValue}>`, `Parameters<${newValue}>`), reason: 'no longer accepts the arguments it took' })
-      checks.push({ probe: probe('', `ReturnType<${newValue}>`, `ReturnType<${oldValue}>`), reason: 'returns what code reading its result does not expect' })
-      checks.push({ probe: probe('', `Parameters<${newValue}>`, `Parameters<${oldValue}>`), reason: 'it accepts more arguments', addition: true })
+      return pending
+    }
+
+    const oldCalls = checker.getSignaturesOfType(oldType, ts.SignatureKind.Call).length
+    const newCalls = checker.getSignaturesOfType(newType, ts.SignatureKind.Call).length
+    const overloaded = oldCalls > 1 || newCalls > 1
+
+    checks.push({ probe: make('', newRef.value, oldRef.value), reason: overloaded ? 'a call it took no longer type-checks' : 'its type changed in a way code using it no longer type-checks', fallback: true })
+    same.push(make('', newRef.value, oldRef.value), make('', oldRef.value, newRef.value))
+
+    // `Parameters` and `ReturnType` read only the last overload, so overloads are compared as whole types.
+    if (oldCalls === 1 && newCalls === 1) {
+      checks.push({ probe: make('', `Parameters<${oldRef.value}>`, `Parameters<${newRef.value}>`), reason: 'no longer accepts the arguments it took' })
+      checks.push({ probe: make('', `ReturnType<${newRef.value}>`, `ReturnType<${oldRef.value}>`), reason: 'returns what code reading its result does not expect' })
+      checks.push({ probe: make('', `Parameters<${newRef.value}>`, `Parameters<${oldRef.value}>`), reason: 'it accepts more arguments', addition: true })
+    }
+    else if (oldCalls > 0 && newCalls > oldCalls) {
+      change.addition = true
+      pending.added.push('overload added')
     }
   }
 
   if (old.flags & type && next.flags & type) {
-    const { params, args } = typeParameters(ts, checker, old)
-    const oldType = `${O}.${name}${args}`
-    const newType = `${N}.${name}${args}`
+    if (oldRef.type === undefined || newRef.type === undefined) {
+      change.unchecked = true
+      change.reasons.push('could not be checked: a type exported under a quoted name')
 
-    same.push(probe(params, newType, oldType), probe(params, oldType, newType))
+      return pending
+    }
+
+    const { params, args } = typeParameters(ts, checker, old)
+    const oldType = `${oldRef.type}${args}`
+    const newType = `${newRef.type}${args}`
+
+    same.push(make(params, newType, oldType), make(params, oldType, newType))
 
     if (roles.has('out'))
-      checks.push({ probe: probe(params, newType, oldType), reason: 'code reading it no longer type-checks' })
+      checks.push({ probe: make(params, newType, oldType), reason: 'code reading it no longer type-checks' })
 
     if (roles.has('in'))
-      checks.push({ probe: probe(params, oldType, newType), reason: 'code building it no longer type-checks' })
+      checks.push({ probe: make(params, oldType, newType), reason: 'code building it no longer type-checks' })
 
     if (roles.has('in') && !roles.has('out'))
-      checks.push({ probe: probe(params, newType, oldType), reason: 'it accepts more than before', addition: true })
+      checks.push({ probe: make(params, newType, oldType), reason: 'it accepts more than before', addition: true })
 
     if (hasMembers(ts, old) && hasMembers(ts, next))
       compareMembers(ts, checker, pair, change, checks, params, args)
@@ -395,13 +481,9 @@ function compareSymbol(ts: typeof import('typescript'), checker: ts.TypeChecker,
   return pending
 }
 
-function isCallable(checker: ts.TypeChecker, type: ts.Type): boolean {
-  return checker.getSignaturesOfType(type, 0).length > 0
-}
-
 // Member by member, for a readable reason: a member removed, a required one added, one whose type moved.
 function compareMembers(ts: typeof import('typescript'), checker: ts.TypeChecker, pair: Pair, change: Change, checks: Pending['probes'], params: string, args: string): void {
-  const { O, N, name, old, next, roles } = pair
+  const { N, oldRef, newRef, old, next, roles } = pair
   const before = new Map(checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(old)).filter(member => isPublic(ts, member)).map(member => [member.name, member]))
   const after = new Map(checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(next)).filter(member => isPublic(ts, member)).map(member => [member.name, member]))
 
@@ -428,14 +510,17 @@ function compareMembers(ts: typeof import('typescript'), checker: ts.TypeChecker
       change.breaking = true
     }
 
-    const oldMember = `${O}.${name}${args}[${quoted(member)}]`
-    const newMember = `${N}.${name}${args}[${quoted(member)}]`
+    if (pair.isUnchanged(symbol, now, true))
+      continue
+
+    const oldMember = `${oldRef.type}${args}[${quoted(member)}]`
+    const newMember = `${newRef.type}${args}[${quoted(member)}]`
 
     if (roles.has('out'))
-      checks.push({ probe: probe(params, newMember, oldMember), reason: `${member}: what it holds no longer fits code reading it` })
+      checks.push({ probe: probe(N, params, newMember, oldMember), reason: `${member}: what it holds no longer fits code reading it` })
 
     if (roles.has('in'))
-      checks.push({ probe: probe(params, oldMember, newMember), reason: `${member}: no longer takes what code passed it` })
+      checks.push({ probe: probe(N, params, oldMember, newMember), reason: `${member}: no longer takes what code passed it` })
   }
 
   for (const [member, symbol] of after) {
@@ -455,28 +540,60 @@ function compareMembers(ts: typeof import('typescript'), checker: ts.TypeChecker
   }
 }
 
-function compareClass(ts: typeof import('typescript'), checker: ts.TypeChecker, pair: Pair, change: Change, checks: Pending['probes']): void {
-  const { O, N, name, old, next } = pair
-  const { params, args } = typeParameters(ts, checker, old)
-  const oldStatic = `typeof ${O}.${name}`
-  const newStatic = `typeof ${N}.${name}`
+// The argument lists of a class's `count` constructor overloads, as a tuple of tuples: inferring from an overloaded type against as many signatures matches them in order.
+function constructorArguments(side: string, count: number): string {
+  const indexes = Array.from({ length: count }, (_, index) => index)
+
+  return `(${side} extends { ${indexes.map(index => `new (...args: infer A${index}): any`).join(', ')} } ? [${indexes.map(index => `A${index}`).join(', ')}] : never)`
+}
+
+function compareConstructor(ts: typeof import('typescript'), checker: ts.TypeChecker, pair: Pair, change: Change, checks: Pending['probes']): void {
+  const { N, oldRef, newRef, old, next } = pair
+  const oldCount = checker.getSignaturesOfType(checker.getTypeOfSymbol(old), ts.SignatureKind.Construct).length
+  const newCount = checker.getSignaturesOfType(checker.getTypeOfSymbol(next), ts.SignatureKind.Construct).length
+  const wasAbstract = isAbstract(ts, old)
   const constructed = (side: string): string => `(${side} extends abstract new (...args: infer P) => any ? P : never)`
 
-  checks.push({ probe: probe('', constructed(oldStatic), constructed(newStatic)), reason: 'its constructor no longer takes the old arguments' })
+  if (!wasAbstract && isAbstract(ts, next)) {
+    change.reasons.push('became abstract: it can no longer be constructed')
+    change.breaking = true
+  }
+  else if (oldCount <= 1 && newCount <= 1) {
+    checks.push({ probe: probe(N, '', constructed(oldRef.value), constructed(newRef.value)), reason: 'its constructor no longer takes the old arguments' })
+  }
+  else if (wasAbstract) {
+    // Inference reads the overloads of a plain `new` only, which an abstract class does not have.
+    change.reasons.push('its constructor overloads could not be checked')
+    change.unchecked = true
+  }
+  else {
+    for (let index = 0; index < oldCount; index++)
+      checks.push({ probe: probe(N, '', `${constructorArguments(oldRef.value, oldCount)}[${index}]`, `${constructorArguments(newRef.value, newCount)}[number]`), reason: 'its constructor no longer takes the old arguments' })
+  }
+}
+
+function compareClass(ts: typeof import('typescript'), checker: ts.TypeChecker, pair: Pair, change: Change, checks: Pending['probes']): void {
+  const { N, oldRef, newRef, old, next } = pair
+  const { params, args } = typeParameters(ts, checker, old)
+
+  compareConstructor(ts, checker, pair, change, checks)
 
   const instance = (type: ts.Type): Map<string, ts.Symbol> => new Map(checker.getPropertiesOfType(type).filter(member => isPublic(ts, member)).map(member => [member.name, member]))
   const before = instance(checker.getDeclaredTypeOfSymbol(old))
   const after = instance(checker.getDeclaredTypeOfSymbol(next))
 
-  for (const [member] of before) {
-    if (!after.has(member)) {
+  for (const [member, symbol] of before) {
+    const now = after.get(member)
+
+    if (now === undefined) {
       change.reasons.push(`${member} removed`)
       change.breaking = true
 
       continue
     }
 
-    checks.push({ probe: probe(params, `${N}.${name}${args}[${quoted(member)}]`, `${O}.${name}${args}[${quoted(member)}]`), reason: `${member} changed in a way code using it no longer type-checks` })
+    if (oldRef.type !== undefined && newRef.type !== undefined && !pair.isUnchanged(symbol, now, true))
+      checks.push({ probe: probe(N, params, `${newRef.type}${args}[${quoted(member)}]`, `${oldRef.type}${args}[${quoted(member)}]`), reason: `${member} changed in a way code using it no longer type-checks` })
   }
 
   for (const [member, symbol] of after) {
@@ -497,15 +614,18 @@ function compareClass(ts: typeof import('typescript'), checker: ts.TypeChecker, 
   const oldStatics = statics(old)
   const newStatics = statics(next)
 
-  for (const [member] of oldStatics) {
-    if (!newStatics.has(member)) {
+  for (const [member, symbol] of oldStatics) {
+    const now = newStatics.get(member)
+
+    if (now === undefined) {
       change.reasons.push(`static ${member} removed`)
       change.breaking = true
 
       continue
     }
 
-    checks.push({ probe: probe('', `(${newStatic})[${quoted(member)}]`, `(${oldStatic})[${quoted(member)}]`), reason: `static ${member} changed in a way code using it no longer type-checks` })
+    if (!pair.isUnchanged(symbol, now, true))
+      checks.push({ probe: probe(N, '', `(${newRef.value})[${quoted(member)}]`, `(${oldRef.value})[${quoted(member)}]`), reason: `static ${member} changed in a way code using it no longer type-checks` })
   }
 
   for (const [member] of newStatics) {
@@ -549,7 +669,31 @@ function rolesOf(ts: typeof import('typescript'), checker: ts.TypeChecker, expor
   const types = new Set([...exported.values()].filter(symbol => symbol.flags & ts.SymbolFlags.Type))
   const roles = new Map<ts.Symbol, Set<Role>>()
   const seen = new Set<string>()
+  // The declarations whose members were walked, by role: each instantiation of a generic is a new type, and walking each one's members again grows without end on a library like zod.
+  const expanded = new Map<ts.Symbol, Set<Role>>()
   const flip = (role: Role): Role => role === 'in' ? 'out' : 'in'
+  const add = (symbol: ts.Symbol, role: Role): void => {
+    const set = roles.get(symbol) ?? new Set<Role>()
+
+    set.add(role)
+    roles.set(symbol, set)
+  }
+
+  // The exported types a declaration names in its written type: an alias to a primitive or a single literal (`type Id = string`) leaves no trace on the type the checker gives back.
+  function mark(node: ts.Node | undefined, role: Role): void {
+    if (node === undefined || ts.isFunctionLike(node))
+      return
+
+    if (ts.isTypeReferenceNode(node)) {
+      const found = checker.getSymbolAtLocation(node.typeName)
+      const symbol = found !== undefined && found.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(found) : found
+
+      if (symbol !== undefined && types.has(symbol))
+        add(symbol, role)
+    }
+
+    ts.forEachChild(node, child => mark(child, role))
+  }
 
   function visit(type: ts.Type, role: Role, depth: number): void {
     const key = `${(type as { id?: number }).id ?? checker.typeToString(type)}:${role}`
@@ -560,12 +704,8 @@ function rolesOf(ts: typeof import('typescript'), checker: ts.TypeChecker, expor
     seen.add(key)
 
     for (const symbol of [type.aliasSymbol, type.getSymbol()]) {
-      if (symbol !== undefined && types.has(symbol)) {
-        const set = roles.get(symbol) ?? new Set<Role>()
-
-        set.add(role)
-        roles.set(symbol, set)
-      }
+      if (symbol !== undefined && types.has(symbol))
+        add(symbol, role)
     }
 
     if (type.isUnionOrIntersection()) {
@@ -580,23 +720,38 @@ function rolesOf(ts: typeof import('typescript'), checker: ts.TypeChecker, expor
       for (const argument of checker.getTypeArguments(type as ts.TypeReference) ?? [])
         visit(argument, role, depth + 1)
 
+      const declared = type.getSymbol()
+      const walked = declared === undefined ? undefined : expanded.get(declared) ?? new Set<Role>()
+
+      if (walked?.has(role) === true)
+        return
+
+      if (declared !== undefined && walked !== undefined)
+        expanded.set(declared, walked.add(role))
+
       for (const signature of [...checker.getSignaturesOfType(type, ts.SignatureKind.Call), ...checker.getSignaturesOfType(type, ts.SignatureKind.Construct)])
         visitSignature(signature, role, depth + 1)
 
-      for (const member of checker.getPropertiesOfType(type))
+      for (const member of checker.getPropertiesOfType(type)) {
+        mark(member.valueDeclaration !== undefined && 'type' in member.valueDeclaration ? member.valueDeclaration.type as ts.Node | undefined : undefined, role)
         visit(checker.getTypeOfSymbol(member), role, depth + 1)
+      }
     }
   }
 
   function visitSignature(signature: ts.Signature, role: Role, depth: number): void {
-    for (const parameter of signature.getParameters())
+    for (const parameter of signature.getParameters()) {
+      mark(parameter.valueDeclaration !== undefined && ts.isParameter(parameter.valueDeclaration) ? parameter.valueDeclaration.type : undefined, flip(role))
       visit(checker.getTypeOfSymbol(parameter), flip(role), depth)
+    }
 
+    mark(signature.getDeclaration()?.type, role)
     visit(signature.getReturnType(), role, depth)
   }
 
   for (const symbol of exported.values()) {
-    if (symbol.flags & ts.SymbolFlags.Value)
+    // An enum's own object holds its members, not a use of it.
+    if (symbol.flags & ts.SymbolFlags.Value && !(symbol.flags & ts.SymbolFlags.Enum))
       visit(checker.getTypeOfSymbol(symbol), 'out', 0)
 
     if (symbol.flags & ts.SymbolFlags.Class)
@@ -609,4 +764,67 @@ function rolesOf(ts: typeof import('typescript'), checker: ts.TypeChecker, expor
   }
 
   return roles
+}
+
+// The package folder holding a types file: the nearest folder up with a package.json.
+function packageRoot(file: string): string {
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, 'package.json')) || dirname(dir) === dir)
+      return dir
+  }
+}
+
+// Declared with the same text on both sides and naming only what is compared on its own (another export, a type of the language or of a dependency, its own parameters): nothing to probe. A library like zod has thousands of these, and probing each between two copies of it runs out of memory.
+// For a member, what the class or interface around it declares (its type parameters) counts as its own.
+type Unchanged = (old: ts.Symbol, next: ts.Symbol, member?: boolean) => boolean
+
+function unchangedTest(ts: typeof import('typescript'), checker: ts.TypeChecker, known: Set<ts.Symbol>, root: string): Unchanged {
+  return (old, next, member) => unchanged(ts, checker, old, next, known, root, member === true)
+}
+
+function unchanged(ts: typeof import('typescript'), checker: ts.TypeChecker, old: ts.Symbol, next: ts.Symbol, known: Set<ts.Symbol>, root: string, member: boolean): boolean {
+  const oldDeclarations = old.declarations ?? []
+  const newDeclarations = next.declarations ?? []
+
+  if (oldDeclarations.length === 0 || oldDeclarations.length !== newDeclarations.length || oldDeclarations.some((declaration, index) => declaration.getText() !== newDeclarations[index]!.getText()))
+    return false
+
+  const comparedApart = (symbol: ts.Symbol, inside: ts.Node): boolean => {
+    const resolved = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
+    const declarations = resolved.declarations ?? []
+
+    return known.has(resolved)
+      || (resolved.flags & ts.SymbolFlags.Module) !== 0
+      || declarations.every(declaration => declaration.getSourceFile() === inside.getSourceFile() && declaration.pos >= inside.pos && declaration.end <= inside.end)
+      || declarations.every(declaration => !declaration.getSourceFile().fileName.startsWith(`${root}/`))
+  }
+
+  return oldDeclarations.every((declaration) => {
+    let contained = true
+
+    const visit = (node: ts.Node): void => {
+      if (!contained)
+        return
+
+      // `Kind.Member` and `ns.Type`: the left side decides, its members compared with it.
+      if (ts.isQualifiedName(node))
+        return visit(node.left)
+
+      if (ts.isPropertyAccessExpression(node))
+        return visit(node.expression)
+
+      if (ts.isIdentifier(node)) {
+        const symbol = checker.getSymbolAtLocation(node)
+
+        if (symbol !== undefined && !comparedApart(symbol, member ? declaration.parent : declaration))
+          contained = false
+      }
+
+      ts.forEachChild(node, visit)
+    }
+
+    ts.forEachChild(declaration, visit)
+
+    return contained
+  })
 }

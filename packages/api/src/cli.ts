@@ -3,10 +3,15 @@
 import process from 'node:process'
 import { runCli } from '@kaynooo/cli-kit'
 import { diffCommand } from './diff'
+import { PROBE_COMMAND, probeCommand } from './probe'
 
 export { diffCommand }
 
-if (import.meta.main) {
+// `api __probe <job>`: the capped process compare.ts runs its probes in, never typed by hand.
+if (import.meta.main && process.argv[2] === PROBE_COMMAND) {
+  await probeCommand(process.argv[3]!)
+}
+else if (import.meta.main) {
   process.exitCode = await runCli({
     name: 'api',
     about: 'compare the exported TypeScript API of two versions of a package, each change classified breaking or not by the compiler',

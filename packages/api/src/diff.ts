@@ -5,17 +5,17 @@ import type { Version } from './sources'
 import { existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
-import { badUsage, fail, jsonOption, parse, printJson, role } from '@kaynooo/cli-kit'
+import { badUsage, fail, holdSignals, jsonOption, parse, printJson, role } from '@kaynooo/cli-kit'
 import { compareSides } from './compare'
 import { suggestLevel } from './level'
-import { folderVersion, installedRoot, lastTag, makeTemp, npmVersion } from './sources'
+import { dropStaging, folderVersion, installedRoot, lastTag, makeTemp, npmVersion } from './sources'
 import { usageOf } from './used'
 
 const DIFF_USAGE = `api diff <package>: the exported TypeScript API of two versions of a package compared
 
-<package> is a package folder, compared at two git refs (--from defaults to its last \`<folder>-v*\` tag, else the last tag; --to to the working tree), or a package name, compared at two published versions (--from defaults to the version installed for the current folder, --to to latest).
+<package> is a path to a package folder (\`.\`, \`./lib\`, \`packages/kit\`), compared at two git refs (--from defaults to its last \`<folder>-v*\` tag, else the last tag; --to to the working tree), or a package name (\`zod\`, \`@scope/lib\`), compared at two published versions (--from defaults to the version installed for the current folder, --to to latest).
 
-Each removed, added or changed export is checked by the TypeScript compiler: a change is breaking when code written against the old version no longer type-checks against the new one. Types the package hands back are checked for code reading them, types code passes in for code building them. The suggested level is major for a break (minor below 1.0), minor for an addition, patch otherwise.`
+Each removed, added or changed export is checked by the TypeScript compiler: a change is breaking when code written against the old version no longer type-checks against the new one. Types the package hands back are checked for code reading them, types code passes in for code building them. A change the compiler could not check is listed as unknown and leaves the level alone. The suggested level is major for a break (minor below 1.0), minor for an addition, patch otherwise.`
 
 const DIFF_EXITS: ExitRow[] = [
   [0, 'no breaking change'],
@@ -29,15 +29,20 @@ export interface ApiReport {
   to: string
   level: Level
   breaking: number
+  // Neither version has types: a bin-only package, nothing to compare.
+  untyped?: true
   changes: Omit<Change, 'addition'>[]
 }
 
-// Breaking changes first, then the other changes, the additions last.
+// Breaking changes first, then the ones that could not be checked, the other changes, the additions last.
 function rank(change: Change): number {
   if (change.breaking)
     return 0
 
-  return change.kind === 'added' ? 2 : 1
+  if (change.unchecked === true)
+    return 1
+
+  return change.kind === 'added' ? 3 : 2
 }
 
 function plural(count: number, word: string): string {
@@ -48,12 +53,18 @@ function render(report: ApiReport, changes: Change[]): string {
   const stream = process.stdout
   const problem = role('problem', stream)
   const ok = role('ok', stream)
+  const warn = role('warn', stream)
   const label = role('label', stream)
-  const added = changes.filter(change => change.kind === 'added').length
-  const other = changes.length - report.breaking - added
-  const counts = [report.breaking > 0 ? plural(report.breaking, 'breaking change') : '', added > 0 ? `${added} added` : '', other > 0 ? `${other} changed` : ''].filter(Boolean)
+  const unchecked = changes.filter(change => rank(change) === 1).length
+  const added = changes.filter(change => rank(change) === 3).length
+  const other = changes.length - report.breaking - unchecked - added
+  const counts = [report.breaking > 0 ? plural(report.breaking, 'breaking change') : '', unchecked > 0 ? `${unchecked} not checked` : '', added > 0 ? `${added} added` : '', other > 0 ? `${other} changed` : ''].filter(Boolean)
+
+  if (report.untyped === true)
+    return `${report.name} ${report.from} -> ${report.to}: no types to compare`
+
   const lines = [`${report.name} ${report.from} -> ${report.to}: suggests ${label(report.level)}${counts.length === 0 ? ', no API change' : ` (${counts.join(', ')})`}`]
-  const marks = [problem('breaking'), 'changed ', ok('added   ')]
+  const marks = [problem('breaking'), warn('unknown '), 'changed ', ok('added   ')]
 
   for (const change of [...changes].sort((a, b) => rank(a) - rank(b))) {
     const name = change.entry === '.' ? change.name : `${change.entry} ${change.name}`
@@ -94,8 +105,18 @@ export async function diffCommand(args: string[]): Promise<number> {
     badUsage('give a package folder or name')
 
   const cwd = process.cwd()
-  const folder = existsSync(join(resolve(cwd, target), 'package.json')) ? resolve(cwd, target) : undefined
+  // A path (`.`, `./lib`, `packages/kit`, `/abs`) names a folder; a bare or scoped name, a published package.
+  const isPath = target.startsWith('.') || target.startsWith('/') || (target.includes('/') && !target.startsWith('@'))
+  const folder = isPath ? resolve(cwd, target) : undefined
+
+  if (folder !== undefined && !existsSync(join(folder, 'package.json')))
+    fail(`${target} has no package.json`, 2)
+
   const temp = makeTemp()
+  const signals = holdSignals(() => {
+    rmSync(temp, { recursive: true, force: true })
+    dropStaging()
+  })
 
   try {
     let before: Version
@@ -131,12 +152,14 @@ export async function diffCommand(args: string[]): Promise<number> {
     const only = values.used === true ? await usageOf(name, cwd) : undefined
     const changes = await compareSides(before.side, after.side, only)
     const breaking = changes.filter(change => change.breaking).length
+    const untyped = !before.declared && !after.declared && before.side.entries.size === 0 && after.side.entries.size === 0
     const report: ApiReport = {
       name,
       from: before.label,
       to: after.label,
       level: suggestLevel(changes, before.version),
       breaking,
+      ...untyped ? { untyped: true } : {},
       changes: changes.map(({ addition: _, ...change }) => change),
     }
 
@@ -148,7 +171,9 @@ export async function diffCommand(args: string[]): Promise<number> {
     return breaking > 0 ? 1 : 0
   }
   finally {
+    signals.release()
     rmSync(temp, { recursive: true, force: true })
+    dropStaging()
   }
 }
 

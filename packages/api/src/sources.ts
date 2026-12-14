@@ -1,9 +1,9 @@
 import type { Side } from './compare'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import process from 'node:process'
-import { fail, runCommand } from '@kaynooo/cli-kit'
+import { cacheFolder, CLI_FOLDER, fail, runCommand } from '@kaynooo/cli-kit'
 
 // One version of a package, ready to compare: its entry points, the version its package.json gives and what to call it.
 export interface Version {
@@ -41,13 +41,13 @@ function manifest(root: string): Manifest {
   return JSON.parse(readFileSync(path, 'utf8')) as Manifest
 }
 
-// The file a condition map points an entry at, types first.
-function pick(target: unknown): string | undefined {
+// The types file a condition map points an entry at, types first, a condition whose file is missing passed over.
+function pick(root: string, target: unknown): string | undefined {
   if (typeof target === 'string')
-    return target
+    return typesFile(root, target)
 
   if (Array.isArray(target))
-    return target.map(pick).find(found => found !== undefined)
+    return target.map(item => pick(root, item)).find(found => found !== undefined)
 
   if (target === null || typeof target !== 'object')
     return undefined
@@ -55,7 +55,7 @@ function pick(target: unknown): string | undefined {
   const conditions = target as Record<string, unknown>
 
   for (const condition of CONDITIONS) {
-    const found = condition in conditions ? pick(conditions[condition]) : undefined
+    const found = condition in conditions ? pick(root, conditions[condition]) : undefined
 
     if (found !== undefined)
       return found
@@ -96,7 +96,7 @@ export function entriesOf(root: string): Map<string, string> {
     if (key.includes('*') || key === './package.json')
       continue
 
-    const file = typesFile(root, pick(target))
+    const file = pick(root, target)
 
     if (file !== undefined)
       entries.set(key, file)
@@ -192,14 +192,66 @@ function nearest(file: string, cwd: string): string | undefined {
   }
 }
 
-// A published version: the installed copy when it is that version, else installed alone into `temp` with the project's registry config, scripts off.
+const EXACT = /^\d+\.\d+\.\d+(?:-[\w.]+)?$/
+const CACHE_DAYS = 30
+const staging = new Set<string>()
+
+function installedVersion(root: string, label: string): Version {
+  const pkg = manifest(root)
+
+  return { side: { entries: entriesOf(root) }, version: pkg.version, label: pkg.version ?? label, declared: declares(pkg) }
+}
+
+// Where an exact published version stays installed between runs, so `pkg bump` over many consumers installs each version once.
+function cacheOf(name: string, version: string): string {
+  return join(cacheFolder(), CLI_FOLDER, 'api', `${name.replace('/', '+')}@${version}`)
+}
+
+// Removes the cached versions not used for a month and any install a stopped run left half done.
+function pruneCache(folder: string): void {
+  const now = Date.now()
+
+  for (const entry of readdirSync(folder)) {
+    const path = join(folder, entry)
+    const days = (now - statSync(path).mtimeMs) / 86_400_000
+
+    if (days > CACHE_DAYS || (entry.startsWith('.staging-') && days > 1))
+      rmSync(path, { recursive: true, force: true })
+  }
+}
+
+// Removes the installs of this run still being written into the cache, for a run stopped midway.
+export function dropStaging(): void {
+  for (const dir of staging)
+    rmSync(dir, { recursive: true, force: true })
+
+  staging.clear()
+}
+
+// A published version: the installed copy when it is that version, else the cached install of an exact version, else installed alone with the project's registry config, scripts off, and kept in the cache when exact.
 export async function npmVersion(name: string, version: string, cwd: string, temp: string): Promise<Version> {
   const installed = installedRoot(name, cwd)
 
   if (installed !== undefined && manifest(installed).version === version)
-    return { side: { entries: entriesOf(installed) }, version, label: version, declared: declares(manifest(installed)) }
+    return installedVersion(installed, version)
 
-  const dir = mkdtempSync(join(temp, 'npm-'))
+  const cached = EXACT.test(version) ? cacheOf(name, version) : undefined
+
+  if (cached !== undefined && existsSync(join(cached, 'node_modules', name, 'package.json'))) {
+    utimesSync(cached, new Date(), new Date())
+
+    return installedVersion(realpathSync(join(cached, 'node_modules', name)), version)
+  }
+
+  if (cached !== undefined) {
+    mkdirSync(dirname(cached), { recursive: true })
+    pruneCache(dirname(cached))
+  }
+
+  const dir = cached === undefined ? mkdtempSync(join(temp, 'npm-')) : mkdtempSync(join(dirname(cached), '.staging-'))
+
+  if (cached !== undefined)
+    staging.add(dir)
 
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ private: true, dependencies: { [name]: version } }))
 
@@ -212,13 +264,23 @@ export async function npmVersion(name: string, version: string, cwd: string, tem
 
   const ran = await runCommand([process.execPath, 'install', '--ignore-scripts', '--no-summary'], { cwd: dir })
 
-  if (ran.code !== 0)
+  // The registry config may hold a token: it leaves with the install.
+  for (const config of ['.npmrc', 'bunfig.toml'])
+    rmSync(join(dir, config), { force: true })
+
+  if (ran.code !== 0) {
+    dropStaging()
     fail(`could not install ${name}@${version}: ${ran.text.trim().split('\n').at(-1) ?? ''}`, 2)
+  }
 
-  const root = realpathSync(join(dir, 'node_modules', name))
-  const resolved = manifest(root).version
+  if (cached === undefined)
+    return installedVersion(realpathSync(join(dir, 'node_modules', name)), version)
 
-  return { side: { entries: entriesOf(root) }, version: resolved, label: resolved ?? version, declared: declares(manifest(root)) }
+  rmSync(cached, { recursive: true, force: true })
+  renameSync(dir, cached)
+  staging.delete(dir)
+
+  return installedVersion(realpathSync(join(cached, 'node_modules', name)), version)
 }
 
 export function makeTemp(): string {

@@ -9,6 +9,8 @@ export interface ApiChange {
   before?: string
   after?: string
   reasons: string[]
+  // A check the compiler could not run: it may break code, unknown which way.
+  unchecked?: true
 }
 
 export interface ApiReport {

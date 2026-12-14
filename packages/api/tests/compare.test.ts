@@ -171,6 +171,117 @@ describe('entry points and usage', () => {
   })
 })
 
+describe('review cases', () => {
+  test('an overload appended is an addition, an overload removed breaks', async () => {
+    const one = 'export function run(a: string): string\nexport function run(a: any): any { return a }'
+    const two = 'export function run(a: string): string\nexport function run(a: number): number\nexport function run(a: any): any { return a }'
+    const appended = await diff(one, two)
+    const removed = await diff(two, one)
+
+    expect(appended.get('run')).toMatchObject({ breaking: false, addition: true, reasons: ['overload added'] })
+    expect(removed.get('run')).toMatchObject({ breaking: true, reasons: ['a call it took no longer type-checks'] })
+  })
+
+  test('a constructor overload removed breaks, one appended does not', async () => {
+    const one = 'export class Job { constructor(a: string)\n  constructor(a: any) {} }'
+    const two = 'export class Job { constructor(a: string)\n  constructor(a: number, b: number)\n  constructor(a: any) {} }'
+
+    expect((await diff(two, one)).get('Job')).toMatchObject({ breaking: true, reasons: ['its constructor no longer takes the old arguments'] })
+    expect((await diff(one, two)).get('Job')?.breaking ?? false).toBe(false)
+  })
+
+  test('a class turned abstract breaks', async () => {
+    const changes = await diff('export class Job {}', 'export abstract class Job {}')
+
+    expect(changes.get('Job')).toMatchObject({ breaking: true, reasons: ['became abstract: it can no longer be constructed'] })
+  })
+
+  test('a generic whose constraint names another parameter is checked', async () => {
+    const changes = await diff('export type Picked<T, K extends keyof T> = { [P in K]: T[P] }', 'export type Picked<T, K extends keyof T> = { [P in K]?: T[P] }')
+
+    expect(changes.get('Picked')).toMatchObject({ breaking: true, reasons: ['code reading it no longer type-checks'] })
+    expect(changes.get('Picked')?.unchecked).toBeUndefined()
+  })
+
+  test('a constraint naming a type the package does not export is reported as not checked', async () => {
+    const unchanged = await diff('interface Hidden { a: string }\nexport type Box<T extends Hidden> = { v: T }', 'interface Hidden { a: string }\nexport type Box<T extends Hidden> = { v: T }')
+    const changed = await diff('interface Hidden { a: string }\nexport type Box<T extends Hidden> = { v: T }', 'interface Hidden { a: string }\nexport type Box<T extends Hidden> = { v: T, w?: T }')
+
+    expect(unchanged.size).toBe(0)
+    expect(changed.get('Box')).toMatchObject({ unchecked: true, reasons: ['w added', 'could not be checked: Cannot find name \'Hidden\'.'] })
+  })
+
+  test('a narrowed constraint breaks, a widened one does not', async () => {
+    const narrowed = await diff('export type Box<T extends string | number> = { v: T }', 'export type Box<T extends string> = { v: T }')
+    const widened = await diff('export type Box<T extends string> = { v: T }', 'export type Box<T extends string | number> = { v: T }')
+
+    expect(narrowed.get('Box')).toMatchObject({ breaking: true, reasons: ['its type parameters accept less than before'] })
+    expect(widened.get('Box')?.breaking ?? false).toBe(false)
+  })
+
+  test('a check the compiler could not run is reported, not passed', async () => {
+    const changes = await diff('export abstract class Job { constructor(a: string)\n  constructor(a: number, b: number)\n  constructor(a: any) {} }', 'export abstract class Job { constructor(a: number)\n  constructor(a: any) {} }')
+
+    expect(changes.get('Job')).toMatchObject({ breaking: false, unchecked: true, reasons: ['its constructor overloads could not be checked'] })
+  })
+
+  test('an `export =` module compares what it exports', async () => {
+    const changes = await diff('declare function run(a: string): void\nexport = run', 'declare function run(a: number): void\nexport = run')
+
+    expect(changes.get('export =')).toMatchObject({ breaking: true, reasons: ['no longer accepts the arguments it took'] })
+  })
+
+  test('a literal constant whose value moved is a change, not a break', async () => {
+    const moved = await diff('export const VERSION = \'1.0.0\'', 'export const VERSION = \'1.0.1\'')
+    const retyped = await diff('export const VERSION = \'1.0.0\'', 'export const VERSION = 1')
+
+    expect(moved.get('VERSION')).toMatchObject({ breaking: false, addition: false, reasons: ['its value changed'] })
+    expect(retyped.get('VERSION')).toMatchObject({ breaking: true })
+  })
+
+  test('an enum code only passes in gains a member as an addition', async () => {
+    const changes = await diff('export enum Mode { A, B }\nexport function set(mode: Mode): void {}', 'export enum Mode { A, B, C }\nexport function set(mode: Mode): void {}')
+
+    expect(changes.get('Mode')).toMatchObject({ breaking: false, addition: true })
+  })
+
+  test('a primitive alias code only passes in is judged as an input', async () => {
+    const changes = await diff('export type Id = string\nexport function get(id: Id): void {}', 'export type Id = string | number\nexport function get(id: Id): void {}')
+
+    expect(changes.get('Id')).toMatchObject({ breaking: false, addition: true })
+  })
+
+  test('an export under a quoted name is compared', async () => {
+    const changes = await diff('declare const a: string\nexport { a as \'a-b\' }', 'declare const a: number\nexport { a as \'a-b\' }')
+
+    expect(changes.get('a-b')).toMatchObject({ breaking: true, reasons: ['its type changed in a way code using it no longer type-checks'] })
+    expect(changes.get('a-b')?.unchecked).toBeUndefined()
+  })
+
+  test('a class with private members returned by a changed function is the same class, not a break', async () => {
+    const changes = await diff('export class Box { private x = 1 }\nexport function make(): Box { return new Box() }', 'export class Box { private x = 1 }\nexport function make(a?: string): Box { return new Box() }')
+
+    expect(changes.get('make')).toMatchObject({ breaking: false, addition: true, reasons: ['it accepts more arguments'] })
+  })
+
+  test('a .tsx entry is compared', async () => {
+    const before = side({ 'index.ts': '', 'view.tsx': 'export const view = (a: string): string => a' })
+    const after = side({ 'index.ts': '', 'view.tsx': 'export const view = (a: number): number => a' })
+
+    before.entries.set('.', join([...before.entries.values()][0]!, '..', 'view.tsx'))
+    after.entries.set('.', join([...after.entries.values()][0]!, '..', 'view.tsx'))
+
+    expect((await compareSides(before, after)).map(change => `${change.name} ${change.breaking}`)).toEqual(['view true'])
+  })
+
+  test('a default import of an `export =` module counts as using it', async () => {
+    const before = side({ 'index.ts': 'declare function run(a: string): void\nexport = run' })
+    const after = side({ 'index.ts': 'declare function run(a: number): void\nexport = run' })
+
+    expect((await compareSides(before, after, new Map([['.', new Set(['default'])]]))).map(change => change.name)).toEqual(['export ='])
+  })
+})
+
 describe('suggestLevel', () => {
   const change = (fields: Partial<Change>): Change => ({ entry: '.', name: 'x', kind: 'changed', breaking: false, addition: false, reasons: [], ...fields })
 

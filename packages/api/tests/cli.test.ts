@@ -96,12 +96,48 @@ describe('api diff <folder>', () => {
     git(repo, ['add', '.'])
     git(repo, ['commit', '-qm', 'first'])
 
-    expect(api(['diff', '.', '--from', 'HEAD'], repo)).toMatchObject({ code: 0, out: 'tool HEAD -> working tree: suggests patch, no API change\n' })
+    expect(api(['diff', '.', '--from', 'HEAD'], repo)).toMatchObject({ code: 0, out: 'tool HEAD -> working tree: no types to compare\n' })
+    expect(JSON.parse(api(['diff', '.', '--from', 'HEAD', '--json'], repo).out)).toEqual({ name: 'tool', from: 'HEAD', to: 'working tree', level: 'patch', breaking: 0, untyped: true, changes: [] })
 
     writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'tool', version: '1.0.0', main: './dist/index.js' }))
     git(repo, ['commit', '-qam', 'main'])
 
     expect(api(['diff', '.', '--from', 'HEAD'], repo)).toMatchObject({ code: 2, err: expect.stringContaining('tool has no types at HEAD') })
+  })
+
+  test('a change the compiler could not check is shown apart and counted', () => {
+    const repo = temp('api-repo-')
+
+    git(repo, ['init', '-q'])
+    writePackage(repo, 'lib', '1.0.0', 'interface Hidden { a: string }\nexport type Box<T extends Hidden> = { v: T }\n')
+    git(repo, ['add', '.'])
+    git(repo, ['commit', '-qm', 'first'])
+    writePackage(repo, 'lib', '1.0.0', 'interface Hidden { a: string }\nexport type Box<T extends Hidden> = { v: T, w?: T }\n')
+
+    expect(api(['diff', '.', '--from', 'HEAD'], repo)).toMatchObject({ code: 0, out: 'lib HEAD -> working tree: suggests minor (1 not checked)\n  unknown   Box: w added; could not be checked: Cannot find name \'Hidden\'.\n' })
+  })
+
+  test('an export condition naming a missing file falls through to the next one', () => {
+    const repo = temp('api-repo-')
+
+    git(repo, ['init', '-q'])
+    writePackage(repo, 'lib', '1.0.0', 'export function run(): void {}\n')
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'lib', version: '1.0.0', exports: { '.': { types: './dist/index.d.ts', import: './src/index.ts' } } }))
+    git(repo, ['add', '.'])
+    git(repo, ['commit', '-qm', 'first'])
+    writePackage(repo, 'lib', '1.0.0', 'export {}\n')
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'lib', version: '1.0.0', exports: { '.': { types: './dist/index.d.ts', import: './src/index.ts' } } }))
+
+    expect(JSON.parse(api(['diff', '.', '--from', 'HEAD', '--json'], repo).out)).toMatchObject({ breaking: 1, changes: [{ name: 'run', kind: 'removed' }] })
+  })
+
+  test('a path names a folder and a bare word a package, even when a folder of that name holds a package.json', () => {
+    const project = temp('api-project-')
+
+    writePackage(join(project, 'lib'), 'lib', '1.0.0', 'export const a = 1\n')
+
+    expect(api(['diff', 'lib'], project)).toMatchObject({ code: 2, err: expect.stringContaining('lib is not installed here') })
+    expect(api(['diff', './missing'], project)).toMatchObject({ code: 2, err: expect.stringContaining('./missing has no package.json') })
   })
 
   test('a folder with no tag asks for --from', () => {
@@ -131,6 +167,18 @@ describe('api diff <name>', () => {
     expect(JSON.parse(all.out)).toMatchObject({ from: '1.0.0', to: '1.1.0', level: 'major', breaking: 1 })
     expect(used.code).toBe(0)
     expect(JSON.parse(used.out)).toMatchObject({ level: 'patch', breaking: 0, changes: [] })
+  })
+
+  test('an exact version installed once is read from the cache after', () => {
+    const project = temp('api-project-')
+    const cache = temp('api-cache-')
+
+    writePackage(join(project, 'node_modules', '@x', 'lib'), '@x/lib', '1.0.0', 'export function keep(): void {}\n')
+    writePackage(join(cache, 'kaynooo-cli', 'api', '@x+lib@2.0.0', 'node_modules', '@x', 'lib'), '@x/lib', '2.0.0', 'export {}\n')
+
+    const ran = Bun.spawnSync([process.execPath, CLI, 'diff', '@x/lib', '--to', '2.0.0', '--json'], { cwd: project, stdout: 'pipe', stderr: 'pipe', env: { ...process.env, XDG_CACHE_HOME: cache, KAYNOOO_CLI_NO_USAGE: '1' } })
+
+    expect(JSON.parse(ran.stdout.toString())).toMatchObject({ from: '1.0.0', to: '2.0.0', breaking: 1 })
   })
 
   test('a package not installed asks for --from', () => {
