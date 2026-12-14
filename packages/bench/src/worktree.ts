@@ -61,7 +61,10 @@ function removeTree(path: string): void {
   }
 }
 
-// A real folder of symlinked packages where only the dot entries (`.cache`, `.vite`) are private copies a command can write to.
+// Dot entries holding the installed packages themselves, hundreds of MB that stay linked like the packages they back.
+const PACKAGE_STORES = new Set(['.bin', '.bun', '.pnpm', '.store'])
+
+// A real folder of symlinked packages where only the other dot entries (`.cache`, `.vite`) are private copies a command can write to.
 function isolateModules(root: string, dir: string, entry: string): void {
   const source = join(root, entry)
   const target = join(dir, entry)
@@ -75,7 +78,7 @@ function isolateModules(root: string, dir: string, entry: string): void {
   }
 
   for (const name of readdirSync(target)) {
-    if (!name.startsWith('.') || !lstatSync(join(target, name)).isSymbolicLink())
+    if (!name.startsWith('.') || PACKAGE_STORES.has(name) || !lstatSync(join(target, name)).isSymbolicLink())
       continue
 
     unlinkSync(join(target, name))

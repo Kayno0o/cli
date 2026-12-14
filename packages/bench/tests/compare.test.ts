@@ -186,4 +186,15 @@ describe('bench compare node_modules isolation', () => {
 
     expect(code).toBe(0)
   })
+
+  test('links the package stores rather than copying them', () => {
+    const { repo } = initRepoWithCache()
+
+    for (const store of ['.bun', '.pnpm', '.bin'])
+      mkdirSync(join(repo, 'node_modules', store))
+
+    const { code, err } = runBench(repo, ['compare', '--head', 'HEAD', '-n', '2', '-w', '0', '--', 'sh', '-c', 'test -L node_modules/.bun && test -L node_modules/.pnpm && test -L node_modules/.bin && test ! -L node_modules/.cache'])
+
+    expect(code, err).toBe(0)
+  })
 })
