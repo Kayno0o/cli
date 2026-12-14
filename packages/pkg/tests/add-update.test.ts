@@ -254,7 +254,7 @@ describe('pkg add API changes', () => {
     const res = await capture(async () => add(['esbuild', '--dry-run', '--json'], context(dir)))
 
     expect(res.err).toBe('')
-    expect((JSON.parse(res.out) as { api: Record<string, { breaking: number }> }).api.esbuild.breaking).toBe(1)
+    expect(JSON.parse(res.out)).toMatchObject({ api: { esbuild: { breaking: 1 } } })
   })
 
   test('warns once when the bin is missing and installs anyway', async () => {
