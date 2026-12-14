@@ -48,7 +48,7 @@ git diff --cached | ev redact --check
 `ev redact` copies stdin to stdout line by line, masking:
 
 - known token formats: `ghp_`, `github_pat_`, `glpat-`, `sk-`, `xox?-`, JWTs and the body of PEM private key blocks
-- the password and the tokens of any URL (webhook and push URLs, opaque path segments, token query parameters)
+- the password and the tokens of any URL (webhook and push URLs, private calendar addresses, opaque path segments, token query parameters)
 - the values of secret-looking keys in the `.env*` files of the current folder and the folders below it (whole words only, from 4 characters, also in their percent-encoded and JSON-escaped forms), `--no-env` skips them
 
 `ev redact --check` prints nothing of the input: it lists `<file>:<line>: <kind>` for each secret found and exits 1. On a diff it reads the added lines only and names the new file's line numbers.

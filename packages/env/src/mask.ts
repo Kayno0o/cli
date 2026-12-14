@@ -161,7 +161,7 @@ const PEM_BEGIN_ALL = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g
 // A URL split into authority, path and query, each with its offsets (flag d).
 const URL_PARTS = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/([^\s/?#'"<>`]*)([^\s?#'"<>`]*)(?:\?([^\s#'"<>`]*))?/dgi
 const PATH_SEGMENT = /[^/]+/g
-const SECRET_PARAM = /^(?:token|[a-z]+_token|key|api[_-]?key|access[_-]?key|secret|[a-z]+_secret|password|passwd|pwd|sig|signature|auth|authorization)$/i
+const SECRET_PARAM = /^(?:token|[a-z]+_token|key|api[_-]?key|access[_-]?key|cache[_-]?key|secret|[a-z]+_secret|password|passwd|pwd|sig|signature|auth|authorization)$/i
 
 // Webhook and ping URLs whose last path segment is the secret, whatever the key holding the URL is named.
 const WEBHOOK_FORMATS: [kind: string, pattern: RegExp][] = [
@@ -169,6 +169,10 @@ const WEBHOOK_FORMATS: [kind: string, pattern: RegExp][] = [
   ['Slack webhook', /^hooks\.slack\.com\/(?:services|workflows)\/(?:[\w-]+\/)*([\w-]+)/di],
   ['Uptime Kuma push URL', /\/api\/push\/([\w-]+)/di],
   ['healthchecks.io ping URL', /^hc-ping\.com\/([\w-]+)/di],
+  // Private iCal addresses: Google's `private-<hex>` segment, iCloud's published token, Nextcloud's public calendar token.
+  ['Google Calendar private address', /\/ical\/[^/]+\/private-([\da-f]{16,})(?=\/|$)/di],
+  ['iCloud calendar link', /(?:^|\.)icloud\.com\/published\/\d+\/([\w-]+)/di],
+  ['Nextcloud calendar link', /\/public-calendars\/([\w-]+)/di],
 ]
 
 // A path segment that looks like a token: at least 20 characters of [A-Za-z0-9_-] mixing lowercase, uppercase and digits, or at least 32 alphanumerics mixing letters and digits (hex, base32, dashless UUIDs). Plain slugs, dates and words never do.

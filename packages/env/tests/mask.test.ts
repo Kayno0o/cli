@@ -111,6 +111,20 @@ describe('URL tokens', () => {
     expect(maskLine('https://example.com/x?token=&key')).toBe('https://example.com/x?token=&key')
   })
 
+  test('masks the secret of a private calendar address, keeping the host and the rest of the path', () => {
+    const hex = 'a1b2c3d4e5f60718'.repeat(2)
+
+    expect(maskValue('CALENDAR_URL', `https://calendar.google.com/calendar/ical/me%40example.com/private-${hex}/basic.ics`)).toBe('https://calendar.google.com/calendar/ical/me%40example.com/private-a1b***(32)/basic.ics')
+    expect(maskLine('webcal://p25-caldav.icloud.com/published/2/abcdefghijklmnop')).toBe('webcal://p25-caldav.icloud.com/published/2/abc***(16)')
+    expect(maskLine('https://cloud.example.com/remote.php/dav/public-calendars/abcdefghijklmno?export')).toBe('https://cloud.example.com/remote.php/dav/public-calendars/abc***(15)?export')
+    expect(maskLine('https://calendar.proton.me/api/calendar/v1/url/abc/calendar.ics?CacheKey=abcdefghij&PassphraseKey=klmnopqrst')).toBe('https://calendar.proton.me/api/calendar/v1/url/abc/calendar.ics?CacheKey=ab***(10)&PassphraseKey=kl***(10)')
+  })
+
+  test('leaves a public calendar address alone', () => {
+    for (const url of ['https://calendar.google.com/calendar/ical/en.french%23holiday%40group.v.calendar.google.com/public/basic.ics', 'https://example.com/calendar/team.ics', 'webcal://example.com/calendar/private-events.ics'])
+      expect(maskLine(url)).toBe(url)
+  })
+
   test('masks the URL after an export prefix and inside quotes', () => {
     expect(maskLine(`export WEBHOOK="${kuma}"`)).toBe('export WEBHOOK="http://127.0.0.1:55601/api/push/Zx9***(28)"')
   })
