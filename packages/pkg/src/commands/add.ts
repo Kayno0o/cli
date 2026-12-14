@@ -1,13 +1,17 @@
 import type { ExitRow, Ran } from '@kaynooo/cli-kit'
+import type { ApiResult } from '../api'
 import type { Kind } from '../consumers'
 import type { Manager } from '../manager'
 import type { Fetcher } from '../registry'
+import { join } from 'node:path'
 import process from 'node:process'
 import { fail, jsonOption, ok, parse, printJson, problem, runCommand, warn, wholeNumber } from '@kaynooo/cli-kit'
 import { DEFAULT_MIN_AGE_DAYS } from '../analyze'
+import { apiChecker, printApiChanges } from '../api'
 import { loadConfigs, loadSettings } from '../config'
-import { addCommand } from '../consumers'
+import { addCommand, KINDS, RANGE_PREFIX } from '../consumers'
 import { commandFor, detectManager } from '../manager'
+import { EXACT_VERSION } from '../semver'
 import { checkPackage, render } from './check'
 
 const usage = `pkg add <name>[@version]... [-D] [--optional] [--peer] [--no-exact] [--force] [--dry-run]
@@ -25,7 +29,7 @@ const options = {
   'force': { type: 'boolean', description: 'install even when a package is blocked by safety checks' },
   'dry-run': { type: 'boolean', description: 'check and print the install command without running it' },
   'min-age': { type: 'string', description: `days a version must be old (${DEFAULT_MIN_AGE_DAYS}, or the minAge setting)` },
-  'json': jsonOption('{manager, installed, command, reports}'),
+  'json': jsonOption('{manager, installed, command, reports, api?}'),
 } as const
 
 type JsManager = 'bun' | 'pnpm' | 'yarn' | 'npm'
@@ -49,6 +53,15 @@ function kindFromFlags(values: { dev?: boolean | undefined, optional?: boolean |
     return 'optionalDependencies'
 
   return values.peer === true ? 'peerDependencies' : 'dependencies'
+}
+
+async function declaredDependencies(cwd: string): Promise<Partial<Record<Kind, Record<string, string>>>> {
+  try {
+    return await Bun.file(join(cwd, 'package.json')).json() as Partial<Record<Kind, Record<string, string>>>
+  }
+  catch {
+    return {}
+  }
 }
 
 export async function add(args: string[], testContext: AddContext = {}): Promise<number> {
@@ -91,6 +104,9 @@ export async function add(args: string[], testContext: AddContext = {}): Promise
   const kind = kindFromFlags(values)
   const exact = values.exact !== false
   const specs: string[] = []
+  const checker = apiChecker(values.json === true)
+  const api: Record<string, ApiResult> = {}
+  const declared = await declaredDependencies(cwd)
 
   for (const report of reports) {
     const chosen = report.requested === undefined ? (report.safe?.version ?? report.version) : report.version
@@ -103,6 +119,19 @@ export async function add(args: string[], testContext: AddContext = {}): Promise
         warn(report.name, warning)
     }
 
+    const from = KINDS.map(each => declared[each]?.[report.name]).find(each => each !== undefined)?.replace(RANGE_PREFIX, '')
+
+    if (from !== undefined && from !== chosen && EXACT_VERSION.test(from)) {
+      const result = await checker.check(report.name, from, chosen, cwd)
+
+      if (result !== undefined) {
+        api[report.name] = result
+
+        if (values.json !== true)
+          printApiChanges(report.name, result)
+      }
+    }
+
     specs.push(exact ? `${report.name}@${chosen}` : `${report.name}@^${chosen}`)
   }
 
@@ -113,7 +142,7 @@ export async function add(args: string[], testContext: AddContext = {}): Promise
 
   if (values['dry-run'] === true) {
     if (values.json === true)
-      printJson({ manager: detected, installed: false, dryRun: true, command: argv, reports })
+      printJson({ manager: detected, installed: false, dryRun: true, command: argv, reports, ...Object.keys(api).length > 0 ? { api } : {} })
     else
       console.log(`would run: ${argv.join(' ')}`)
 
@@ -124,7 +153,7 @@ export async function add(args: string[], testContext: AddContext = {}): Promise
   const ran = await run(argv, cwd)
 
   if (values.json === true) {
-    printJson({ manager: detected, installed: ran.code === 0, command: argv, reports })
+    printJson({ manager: detected, installed: ran.code === 0, command: argv, reports, ...Object.keys(api).length > 0 ? { api } : {} })
 
     return ran.code === 0 ? 0 : 1
   }

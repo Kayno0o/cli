@@ -4,11 +4,12 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Exit, stripAnsi } from '@kaynooo/cli-kit'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { bump, bumpConsumers, checkAndCommit, choosePlan, lockfileOf, servedVersion, vet } from '../src/commands/bump'
 import { parseNpmrc } from '../src/config'
 import { addCommand, findConsumers, isLocal } from '../src/consumers'
 import { loadExcluded } from '../src/excluded'
+import { fakeApi, noApi, restorePath } from './fake-api'
 
 const temp = tempDirs()
 
@@ -612,5 +613,91 @@ describe('pkg bump --json and help', () => {
 
     expect(out).not.toContain('bun add --exact --no-cache')
     expect(out).toContain('--json')
+  })
+})
+
+describe('pkg bump API changes', () => {
+  const OLD = '2020-01-01T00:00:00.000Z'
+  const fetcher: NonNullable<BumpSettings['fetcher']> = async (url) => {
+    if (url.endsWith('/bulk'))
+      return Response.json({})
+
+    return Response.json({ 'name': NAME, 'dist-tags': { latest: '0.9.0' }, 'time': { '0.9.0': OLD }, 'versions': { '0.9.0': { version: '0.9.0', license: 'MIT' } } })
+  }
+  const diff = (from: string, changes: { name: string, breaking: boolean, reasons: string[] }[]) => JSON.stringify({ name: NAME, from, to: '0.9.0', level: 'minor', breaking: changes.filter(each => each.breaking).length, changes: changes.map(each => ({ entry: '.', kind: 'changed', ...each })) })
+  const BREAKING = diff('0.7.3', [{ name: 'createApp', breaking: true, reasons: ['parameter options is now required'] }, { name: 'helper', breaking: true, reasons: ['removed'] }, { name: 'extra', breaking: false, reasons: ['added'] }])
+  const okRun: NonNullable<BumpSettings['run']> = async () => Promise.resolve({ code: 0, text: '', output: '', chunks: [] } as unknown as Ran)
+
+  afterEach(restorePath)
+
+  test('prints each consumer folder with a line per breaking change, none for a consumer without', async () => {
+    const api = fakeApi(temp('fake-api-'), { '0.7.3': { code: 1, stdout: BREAKING }, '0.8.0': { code: 0, stdout: diff('0.8.0', [{ name: 'extra', breaking: false, reasons: ['added'] }]) } })
+    const res = await capture(async () => bump([NAME, '0.9.0', '--root', root, '--dry-run'], { fetcher, configs: [], pkgSettings: {} }))
+
+    expect(res.result).toBe(0)
+    expect(stripAnsi(res.out)).toContain('kay\n  breaking: createApp parameter options is now required\n  breaking: helper removed\n')
+    expect(res.out).not.toContain('extra')
+    expect(res.out).not.toMatch(/^app$/m)
+    expect(res.err).toBe('')
+    expect(api.calls()).toEqual([
+      `${join(root, 'app')} diff ${NAME} --from 0.8.0 --to 0.9.0 --used --json`,
+      `${join(root, 'done')} diff ${NAME} --from 0.8.0 --to 0.9.0 --used --json`,
+      `${join(root, 'kay')} diff ${NAME} --from 0.7.3 --to 0.9.0 --used --json`,
+    ])
+  })
+
+  test('leaves out a consumer already on the version', async () => {
+    const api = fakeApi(temp('fake-api-'), { '0.7.3': { code: 0, stdout: diff('0.7.3', []) }, '0.8.0': { code: 0, stdout: diff('0.8.0', []) } })
+    const at080: NonNullable<BumpSettings['fetcher']> = async url => url.endsWith('/bulk') ? Response.json({}) : Response.json({ 'name': NAME, 'dist-tags': { latest: '0.8.0' }, 'time': { '0.8.0': OLD }, 'versions': { '0.8.0': { version: '0.8.0', license: 'MIT' } } })
+
+    await capture(async () => bump([NAME, '0.8.0', '--root', root, '--dry-run'], { fetcher: at080, configs: [], pkgSettings: {} }))
+
+    expect(api.calls().map(each => each.slice(0, each.indexOf(' ')))).toEqual([join(root, 'kay')])
+  })
+
+  test('warns when the bin cannot check and still bumps', async () => {
+    fakeApi(temp('fake-api-'), { '0.7.3': { code: 2, stderr: 'no types found' }, '0.8.0': { code: 0, stdout: diff('0.8.0', []) } })
+
+    const ran: string[][] = []
+    const res = await capture(async () => bump([NAME, '0.9.0', '--root', root, '--yes'], { fetcher, configs: [], pkgSettings: {}, run: async (argv, cwd) => {
+      ran.push([...argv, cwd])
+
+      return okRun(argv, cwd)
+    } }))
+
+    expect(res.result).toBe(0)
+    expect(stripAnsi(res.err)).toContain('API changes not checked: no types found')
+    expect(ran.map(each => each.at(-1))).toEqual([join(root, 'app'), join(root, 'done'), join(root, 'kay')])
+  })
+
+  test('says once that the bin is missing and goes on', async () => {
+    noApi(temp('no-api-'))
+
+    const res = await capture(async () => bump([NAME, '0.9.0', '--root', root, '--dry-run'], { fetcher, configs: [], pkgSettings: {} }))
+
+    expect(res.result).toBe(0)
+    expect(stripAnsi(res.err).match(/api bin not found, API changes not checked: bun install -g @kaynooo\/cli-api/g)).toHaveLength(1)
+  })
+
+  test('carries the report in the JSON consumers and prints nothing else', async () => {
+    fakeApi(temp('fake-api-'), { '0.7.3': { code: 1, stdout: BREAKING }, '0.8.0': { code: 2, stderr: 'boom' } })
+
+    const res = await capture(async () => bump([NAME, '0.9.0', '--root', root, '--dry-run', '--json'], { fetcher, configs: [], pkgSettings: {} }))
+    const consumers = (JSON.parse(res.out) as { consumers: { dir: string, api?: { breaking?: number, changes?: { name: string }[], error?: string } }[] }).consumers
+
+    expect(res.err).toBe('')
+    expect(consumers.find(each => each.dir === 'kay')?.api?.breaking).toBe(2)
+    expect(consumers.find(each => each.dir === 'kay')?.api?.changes?.map(each => each.name)).toEqual(['createApp', 'helper', 'extra'])
+    expect(consumers.find(each => each.dir === 'app')?.api).toEqual({ error: 'boom' })
+    expect(consumers.find(each => each.dir === 'tools/packages/a')).not.toHaveProperty('api')
+  })
+
+  test('stays silent in JSON when the bin is missing', async () => {
+    noApi(temp('no-api-'))
+
+    const res = await capture(async () => bump([NAME, '0.9.0', '--root', root, '--dry-run', '--json'], { fetcher, configs: [], pkgSettings: {} }))
+
+    expect(res.err).toBe('')
+    expect(JSON.parse(res.out)).toMatchObject({ ok: true })
   })
 })

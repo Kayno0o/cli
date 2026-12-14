@@ -1,4 +1,5 @@
 import type { ExitRow, Ran } from '@kaynooo/cli-kit'
+import type { ApiResult } from '../api'
 import type { PkgSettings, RegistryConfig } from '../config'
 import type { Consumer } from '../consumers'
 import type { Fetcher, Packument, Registry } from '../registry'
@@ -8,6 +9,7 @@ import { duration, Exit, fail, formatDuration, formatElapsed, isInteractive, jso
 import { liveRegion } from '@kaynooo/cli-kit/progress'
 import { checklist, confirm } from '@kaynooo/cli-kit/prompt'
 import { counted } from '@kaynooo/utils/text'
+import { apiChecker, printApiChanges } from '../api'
 import { loadConfigs, loadSettings, registryFor } from '../config'
 import { addCommand, findConsumers, isLocal, RANGE_PREFIX, similarDependencies, wantedVersion } from '../consumers'
 import { loadExcluded, saveExcluded } from '../excluded'
@@ -37,7 +39,7 @@ const options = {
   'yes': { type: 'boolean', short: 'y', description: 'on a terminal, bump every consumer without the checklist and the confirmation' },
   'force': { type: 'boolean', description: 'bump even when the version is blocked by the vetting' },
   'min-age': { type: 'string', description: 'days a version must be old (0: a bump adopts a release on purpose, often one just made)' },
-  'json': jsonOption('{name, version, ok, dryRun?, blocked?, warnings?, consumers: [{dir, manager, kind, spec, status, reason?, command?, error?}]}'),
+  'json': jsonOption('{name, version, ok, dryRun?, blocked?, warnings?, consumers: [{dir, manager, kind, spec, status, reason?, command?, error?, api?}]}'),
 } as const
 
 const POLL = 5000
@@ -51,6 +53,7 @@ export interface BumpOutcome {
   reason?: string | undefined
   command?: string[] | undefined
   error?: string | undefined
+  api?: ApiResult | undefined
 }
 
 export interface BumpSettings {
@@ -206,12 +209,42 @@ function matcher(patterns: readonly string[]): (dir: string) => boolean {
   return dir => globs.some(glob => glob.match(dir) || glob.match(basename(dir)))
 }
 
-async function runBumpConsumers(name: string, version: string, settings: BumpSettings): Promise<{ ok: boolean, consumers: BumpOutcome[] }> {
-  const everyone = findConsumers(name, settings.root)
+function selectedConsumers(everyone: Consumer[], settings: BumpSettings): Consumer[] {
   const isOnly = matcher(settings.only ?? [])
   const isExcept = matcher(settings.except ?? [])
   const declined = new Set(settings.declined ?? [])
-  const found = everyone.filter(each => (settings.only === undefined || settings.only.length === 0 || isOnly(each.dir)) && !isExcept(each.dir) && !declined.has(each.dir))
+
+  return everyone.filter(each => (settings.only === undefined || settings.only.length === 0 || isOnly(each.dir)) && !isExcept(each.dir) && !declined.has(each.dir))
+}
+
+// The breaking API changes the version brings to each folder that would move, printed unless the output is JSON; a folder the bin could not check is a warning and never stops the bump.
+async function apiChanges(name: string, version: string, settings: BumpSettings): Promise<Map<string, ApiResult>> {
+  const checker = apiChecker(settings.isJson === true)
+  const results = new Map<string, ApiResult>()
+
+  for (const consumer of selectedConsumers(findConsumers(name, settings.root), settings)) {
+    const from = wantedVersion(consumer).replace(RANGE_PREFIX, '')
+
+    if (isLocal(consumer) || consumer.kind === 'peerDependencies' || from === version || !EXACT_VERSION.test(from))
+      continue
+
+    const result = await checker.check(name, from, version, join(settings.root, consumer.dir))
+
+    if (result !== undefined) {
+      results.set(consumer.dir, result)
+
+      if (settings.isJson !== true)
+        printApiChanges(consumer.dir, result)
+    }
+  }
+
+  return results
+}
+
+async function runBumpConsumers(name: string, version: string, settings: BumpSettings): Promise<{ ok: boolean, consumers: BumpOutcome[] }> {
+  const everyone = findConsumers(name, settings.root)
+  const declined = new Set(settings.declined ?? [])
+  const found = selectedConsumers(everyone, settings)
   const consumers = found.filter(each => !isLocal(each))
   const left = everyone.length - found.length - declined.size
   const local = found.length - consumers.length
@@ -412,6 +445,8 @@ export async function bump(args: string[], testContext?: Partial<Pick<BumpSettin
     return 1
   }
 
+  const api = await apiChanges(name, version, settings)
+
   // On a terminal with no folder named, the user picks which consumers and confirms the plan; --yes, --json and a pipe keep bumping every one.
   if (settings.isDryRun !== true && settings.isJson !== true && values.yes !== true && isInteractive() && (settings.only?.length ?? 0) === 0 && (settings.except?.length ?? 0) === 0) {
     const plan = await choosePlan(name, version, settings)
@@ -434,7 +469,7 @@ export async function bump(args: string[], testContext?: Partial<Pick<BumpSettin
       ok: result.ok,
       ...settings.isDryRun === true ? { dryRun: true } : {},
       ...vetted.warnings.length > 0 ? { warnings: vetted.warnings } : {},
-      consumers: result.consumers,
+      consumers: result.consumers.map(each => api.has(each.dir) ? { ...each, api: api.get(each.dir) } : each),
     })
   }
 
