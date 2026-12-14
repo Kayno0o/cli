@@ -3,10 +3,9 @@ import type { ExitRow } from './help'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
-import { upTo } from './format'
 import { description, helpText, wantsHelpJson } from './help'
-import { takesControlCodes } from './style'
-import { closest } from './text'
+import { takesControlCodes } from './paint'
+import { closest, upTo } from './text'
 
 const DASHES = /^-+/
 

@@ -1,7 +1,7 @@
 import type { Described, Example, Options } from './args'
 import process from 'node:process'
 import { outputMode } from './mode'
-import { paint } from './style'
+import { paint } from './paint'
 import { wrapToWidth } from './text'
 
 // Optional parts of a usage line, `[options]` or `[tag]`, dimmed in the help.

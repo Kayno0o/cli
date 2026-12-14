@@ -350,3 +350,14 @@ describe('Exit', () => {
     expect(new Error('x')).not.toBeInstanceOf(Exit)
   })
 })
+
+describe('import cost', () => {
+  test('importing args loads neither the theme nor the table and chart code', async () => {
+    const source = `await import(${JSON.stringify(join(import.meta.dir, '../src/args.ts'))}); console.log(JSON.stringify(Object.keys(require.cache)))`
+    const run = Bun.spawnSync(['bun', '-e', source], { stdout: 'pipe', stderr: 'pipe' })
+    const loaded = (JSON.parse(run.stdout.toString()) as string[]).map(path => path.replace(/^.*\/src\//, ''))
+
+    expect(loaded).toContain('help.ts')
+    expect(loaded.filter(path => ['style.ts', 'theme.ts', 'format.ts', 'user-config.ts', 'config.ts'].includes(path))).toEqual([])
+  })
+})

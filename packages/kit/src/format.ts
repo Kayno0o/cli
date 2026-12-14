@@ -3,7 +3,7 @@ import { truncate as cut } from '@kaynooo/utils/text'
 import { rawBigint } from './jsonc'
 import { outputMode } from './mode'
 import { paint, role, takesControlCodes } from './style'
-import { cutToWidth } from './text'
+import { cutToWidth, upTo } from './text'
 import { activeTheme, tinted } from './theme'
 
 export { formatFileSize, formatUnit } from '@kaynooo/utils/format'
@@ -38,13 +38,6 @@ export function formatDuration(ms: number): string {
 // Whole seconds counted like a clock, for a counter redrawn while it runs: tenths would change on every frame.
 export function formatElapsed(ms: number): string {
   return formatSeconds(Math.floor(Math.max(0, ms) / 1000))
-}
-
-// The text up to the first separator, or all of it.
-export function upTo(text: string, separator: string): string {
-  const end = text.indexOf(separator)
-
-  return end === -1 ? text : text.slice(0, end)
 }
 
 export function formatAge(date: string | number, now = Date.now()): string {

@@ -2,6 +2,13 @@
 // eslint-disable-next-line no-control-regex -- escape sequences are what it matches
 export const ANSI = /\x1B(?:\[[\x30-\x3F]*[\x20-\x2F]*[\x40-\x7E]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[\x40-\x5A\x5C-\x5F])/g
 
+// The text up to the first separator, or all of it.
+export function upTo(text: string, separator: string): string {
+  const end = text.indexOf(separator)
+
+  return end === -1 ? text : text.slice(0, end)
+}
+
 export function stripAnsi(text: string): string {
   return text.replace(ANSI, '')
 }
