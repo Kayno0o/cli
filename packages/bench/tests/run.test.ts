@@ -140,10 +140,10 @@ describe('bench run', () => {
       '-w',
       '0',
       '--min-time',
-      '40ms',
+      '500ms',
       '--json',
       '--',
-      'sleep 0.015',
+      'true',
     ]))
 
     expect(result).toBe(0)
