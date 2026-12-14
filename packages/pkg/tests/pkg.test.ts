@@ -465,6 +465,13 @@ describe('bad advisory answers are not read as none', () => {
 
     expect(report.blocked).toBe(false)
     expect(report.warnings.join()).toContain('no advisory endpoint')
+
+    for (const status of [401, 403]) {
+      const denied = await checkPackage('left-pad', context(status))
+
+      expect(denied.blocked).toBe(false)
+      expect(denied.warnings.join()).toContain(`registry.npmjs.org refused the advisories request (${status})`)
+    }
   })
 })
 

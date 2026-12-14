@@ -38,11 +38,13 @@ export interface Advisories {
   found: Record<string, Advisory[]>
   // Why the lookup gave nothing: the registry could not be asked or answered badly. Absent when it answered, even with no advisory.
   unavailable?: string | undefined
-  // The registry has no bulk advisory endpoint at all, so no advisory can be known from it.
+  // The registry has no bulk advisory endpoint, or refuses it (401, 403), so no advisory can be known from it.
   isUnsupported?: boolean | undefined
 }
 
 const NO_ENDPOINT = new Set([404, 405, 501])
+// A private registry that serves packages but keeps its advisory endpoint behind other rights.
+const REFUSED = new Set([401, 403])
 
 // The advisories hitting each name@version; the request is one POST for every name given, and a lookup that fails says why instead of reading as no advisory.
 export async function fetchAdvisories(versions: Record<string, string[]>, registry: Registry, fetcher: Fetcher = fetch): Promise<Advisories> {
@@ -64,6 +66,9 @@ export async function fetchAdvisories(versions: Record<string, string[]>, regist
 
   if (NO_ENDPOINT.has(response.status))
     return { found: {}, isUnsupported: true, unavailable: `${host} has no advisory endpoint` }
+
+  if (REFUSED.has(response.status))
+    return { found: {}, isUnsupported: true, unavailable: `${host} refused the advisories request (${response.status})` }
 
   if (!response.ok)
     return { found: {}, unavailable: `${host} answered ${response.status} for advisories` }
