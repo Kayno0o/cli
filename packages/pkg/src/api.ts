@@ -1,29 +1,8 @@
-import process from 'node:process'
-import { failureOf, runCommand, warn } from '@kaynooo/cli-kit'
+import type { ApiReport } from '@kaynooo/cli-kit'
+import { API_HINT, apiChangeLine, runApi, warn } from '@kaynooo/cli-kit'
 
-export interface ApiChange {
-  entry: string
-  name: string
-  kind: 'removed' | 'added' | 'changed'
-  breaking: boolean
-  before?: string
-  after?: string
-  reasons: string[]
-}
-
-export interface ApiDiff {
-  name: string
-  from: string
-  to: string
-  level: 'major' | 'minor' | 'patch'
-  breaking: number
-  changes: ApiChange[]
-}
-
-// What `api diff` made of one folder: the diff, or why it could not be checked.
-export type ApiResult = ApiDiff | { error: string }
-
-const HINT = 'api bin not found, API changes not checked: bun install -g @kaynooo/cli-api'
+// What `api diff` made of one folder: the report, or why it could not be checked.
+export type ApiResult = ApiReport | { error: string }
 
 export interface ApiChecker {
   check: (name: string, from: string, to: string, cwd: string) => Promise<ApiResult | undefined>
@@ -35,39 +14,28 @@ export function apiChecker(isJson: boolean): ApiChecker {
 
   return {
     async check(name, from, to, cwd) {
-      const bin = Bun.which('api', { PATH: process.env.PATH ?? '' })
+      const result = await runApi(['diff', name, '--from', from, '--to', to, '--used', '--json'], cwd)
 
-      if (bin === null) {
+      if (result === undefined) {
         if (!isHinted && !isJson)
-          warn('api', HINT)
+          warn('api', API_HINT)
 
         isHinted = true
 
         return undefined
       }
 
-      const ran = await runCommand([bin, 'diff', name, '--from', from, '--to', to, '--used', '--json'], { cwd })
+      if ('error' in result && !isJson)
+        warn(`${name} ${from} -> ${to}`, `API changes not checked: ${result.error}`)
 
-      if (ran.code === 0 || ran.code === 1) {
-        try {
-          return JSON.parse(ran.stdout) as ApiDiff
-        }
-        catch {}
-      }
-
-      const error = failureOf(ran)
-
-      if (!isJson)
-        warn(`${name} ${from} -> ${to}`, `API changes not checked: ${error}`)
-
-      return { error }
+      return result
     },
   }
 }
 
 // The folder and a line per breaking change of a diff, nothing for a folder with none.
 export function printApiChanges(dir: string, result: ApiResult | undefined): void {
-  if (result === undefined || 'error' in result)
+  if (result === undefined || 'error' in result || result.untyped === true)
     return
 
   const breaking = result.changes.filter(each => each.breaking)
@@ -78,5 +46,5 @@ export function printApiChanges(dir: string, result: ApiResult | undefined): voi
   console.log(dir)
 
   for (const change of breaking)
-    console.log(`  breaking: ${change.name} ${change.reasons.join('; ')}`)
+    console.log(`  breaking: ${apiChangeLine(change)}`)
 }

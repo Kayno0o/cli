@@ -74,6 +74,7 @@ describe('release of several packages', () => {
       breaking: 1,
       changes: [
         { entry: '.', name: 'gone', kind: 'removed', breaking: true, reasons: ['removed', 'was exported'] },
+        { entry: './sub', name: 'deep', kind: 'removed', breaking: true, reasons: [] },
         { entry: '.', name: 'x', kind: 'added', breaking: false, reasons: [] },
         { entry: '.', name: 'y', kind: 'added', breaking: false, reasons: [] },
         { entry: '.', name: 'z', kind: 'changed', breaking: false, reasons: [] },
@@ -114,7 +115,7 @@ describe('release of several packages', () => {
       await withApi(JSON.stringify(diff), 1, async (log) => {
         const { out } = await inside(work, async () => capture(async () => release(['patch', '--dry-run', '-p', 'a'])))
 
-        expect(out).toContain('would release a 1.0.0 -> 1.0.1, tagged a-v1.0.1\n  breaking: gone removed; was exported\n  2 added, 1 changed\n  warning: a asks patch, its API changes suggest minor\n')
+        expect(out).toContain('would release a 1.0.0 -> 1.0.1, tagged a-v1.0.1\n  breaking: gone: removed; was exported\n  breaking: ./sub deep: removed\n  2 added, 1 changed\n  warning: a asks patch, its API changes suggest minor\n')
         expect(await Bun.file(log).text()).toBe(`${await realpath(work)} diff packages/a --from a-v1.0.0 --json\n`)
       })
     })
@@ -131,6 +132,17 @@ describe('release of several packages', () => {
       await withApi(JSON.stringify({ ...diff, level: 'major' }), 1, async () => {
         expect((await inside(work, async () => capture(async () => release(['2.0.0', '--dry-run', '-p', 'a'])))).out).not.toContain('warning')
         expect((await inside(work, async () => capture(async () => release(['minor', '--dry-run', '-p', 'a'])))).out).toContain('warning: a asks minor, its API changes suggest major')
+      })
+    })
+
+    test('says nothing for an untyped package or for output that is no report', async () => {
+      const work = await tagged()
+
+      await withApi(JSON.stringify({ ...diff, untyped: true, level: 'patch', breaking: 0, changes: [] }), 0, async () => {
+        expect((await inside(work, async () => capture(async () => release(['patch', '--dry-run', '-p', 'a'])))).out).toContain('would release a 1.0.0 -> 1.0.1, tagged a-v1.0.1\n')
+      })
+      await withApi('{"ok":true}', 0, async () => {
+        expect((await inside(work, async () => capture(async () => release(['patch', '--dry-run', '-p', 'a'])))).out).toContain('tagged a-v1.0.1\n  warning: API changes of a not checked: api printed no report\n')
       })
     })
 

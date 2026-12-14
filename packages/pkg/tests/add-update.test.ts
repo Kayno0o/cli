@@ -214,7 +214,7 @@ describe('pkg add', () => {
 })
 
 describe('pkg add API changes', () => {
-  const REPORT = JSON.stringify({ name: 'esbuild', from: '0.27.0', to: '0.28.1', level: 'minor', breaking: 1, changes: [{ entry: '.', name: 'build', kind: 'changed', breaking: true, reasons: ['option outdir is now required'] }, { entry: '.', name: 'version', kind: 'added', breaking: false, reasons: ['added'] }] })
+  const REPORT = JSON.stringify({ name: 'esbuild', from: '0.27.0', to: '0.28.1', level: 'minor', breaking: 1, changes: [{ entry: '.', name: 'build', kind: 'changed', breaking: true, reasons: ['required outdir added'] }, { entry: '.', name: 'version', kind: 'added', breaking: false, reasons: ['added'] }] })
   const context = (cwd: string) => ({ cwd, fetcher, now: ESBUILD_LATEST + 3 * DAY, run: async () => Promise.resolve({ code: 0, stdout: '', text: '', chunks: [], output: Buffer.alloc(0), truncated: false, timedOut: false, signal: null }) })
 
   afterEach(restorePath)
@@ -228,7 +228,7 @@ describe('pkg add API changes', () => {
     const res = await capture(async () => add(['esbuild', '--dry-run'], context(dir)))
 
     expect(res.result).toBe(0)
-    expect(stripAnsi(res.out)).toContain('esbuild\n  breaking: build option outdir is now required\nwould run: ')
+    expect(stripAnsi(res.out)).toContain('esbuild\n  breaking: build: required outdir added\nwould run: ')
     expect(res.out).not.toContain('version')
     expect(api.calls()).toEqual([`${dir} diff esbuild --from 0.27.0 --to 0.28.1 --used --json`])
   })

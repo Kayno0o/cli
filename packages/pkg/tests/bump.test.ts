@@ -624,8 +624,8 @@ describe('pkg bump API changes', () => {
 
     return Response.json({ 'name': NAME, 'dist-tags': { latest: '0.9.0' }, 'time': { '0.9.0': OLD }, 'versions': { '0.9.0': { version: '0.9.0', license: 'MIT' } } })
   }
-  const diff = (from: string, changes: { name: string, breaking: boolean, reasons: string[] }[]) => JSON.stringify({ name: NAME, from, to: '0.9.0', level: 'minor', breaking: changes.filter(each => each.breaking).length, changes: changes.map(each => ({ entry: '.', kind: 'changed', ...each })) })
-  const BREAKING = diff('0.7.3', [{ name: 'createApp', breaking: true, reasons: ['parameter options is now required'] }, { name: 'helper', breaking: true, reasons: ['removed'] }, { name: 'extra', breaking: false, reasons: ['added'] }])
+  const diff = (from: string, changes: { entry?: string, name: string, breaking: boolean, reasons: string[] }[]) => JSON.stringify({ name: NAME, from, to: '0.9.0', level: 'minor', breaking: changes.filter(each => each.breaking).length, changes: changes.map(each => ({ entry: '.', kind: 'changed', ...each })) })
+  const BREAKING = diff('0.7.3', [{ name: 'createApp', breaking: true, reasons: ['required b added'] }, { entry: './sub', name: 'helper', breaking: true, reasons: ['export removed'] }, { name: 'extra', breaking: false, reasons: ['added'] }])
   const okRun: NonNullable<BumpSettings['run']> = async () => Promise.resolve({ code: 0, text: '', output: '', chunks: [] } as unknown as Ran)
 
   afterEach(restorePath)
@@ -635,7 +635,7 @@ describe('pkg bump API changes', () => {
     const res = await capture(async () => bump([NAME, '0.9.0', '--root', root, '--dry-run'], { fetcher, configs: [], pkgSettings: {} }))
 
     expect(res.result).toBe(0)
-    expect(stripAnsi(res.out)).toContain('kay\n  breaking: createApp parameter options is now required\n  breaking: helper removed\n')
+    expect(stripAnsi(res.out)).toContain('kay\n  breaking: createApp: required b added\n  breaking: ./sub helper: export removed\n')
     expect(res.out).not.toContain('extra')
     expect(res.out).not.toMatch(/^app$/m)
     expect(res.err).toBe('')
@@ -668,6 +668,16 @@ describe('pkg bump API changes', () => {
     expect(res.result).toBe(0)
     expect(stripAnsi(res.err)).toContain('API changes not checked: no types found')
     expect(ran.map(each => each.at(-1))).toEqual([join(root, 'app'), join(root, 'done'), join(root, 'kay')])
+  })
+
+  test('prints nothing for an untyped package, and warns for output that is no report', async () => {
+    fakeApi(temp('fake-api-'), { '0.7.3': { code: 0, stdout: JSON.stringify({ ...JSON.parse(BREAKING), untyped: true, changes: [] }) }, '0.8.0': { code: 0, stdout: '{"ok":true}' } })
+
+    const res = await capture(async () => bump([NAME, '0.9.0', '--root', root, '--dry-run'], { fetcher, configs: [], pkgSettings: {} }))
+
+    expect(res.result).toBe(0)
+    expect(stripAnsi(res.out)).not.toContain('breaking')
+    expect(stripAnsi(res.err)).toContain('API changes not checked: api printed no report')
   })
 
   test('says once that the bin is missing and goes on', async () => {

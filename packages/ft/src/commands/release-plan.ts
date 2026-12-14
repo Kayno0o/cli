@@ -1,9 +1,9 @@
 import type { Manifest } from './release-version'
 import { basename, join, relative } from 'node:path'
 import process from 'node:process'
-import { fail, formatDuration } from '@kaynooo/cli-kit'
+import { API_HINT, fail, formatDuration, hasApi } from '@kaynooo/cli-kit'
 import { gitOk, tagsAt } from '../git'
-import { API_HINT, apiReport } from './release-api'
+import { apiReport } from './release-api'
 import { nextVersion, taggedVersion } from './release-version'
 
 interface Planned {
@@ -64,7 +64,7 @@ async function planOf({ level, dir, prefix }: Planned, registry: boolean): Promi
 export async function printPlan({ releases, branch, base, timeout, registry }: Plan): Promise<number> {
   const planned = []
 
-  if (Bun.which('api', { PATH: process.env.PATH ?? '' }) === null)
+  if (!hasApi())
     console.error(API_HINT)
 
   for (const each of releases)
