@@ -259,7 +259,7 @@
     },
     "packages/pkg": {
       "name": "@kaynooo/cli-pkg",
-      "version": "0.24.2",
+      "version": "0.25.0",
       "bin": {
         "pkg": "./dist/cli.js",
       },
