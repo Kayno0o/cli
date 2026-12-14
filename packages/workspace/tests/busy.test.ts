@@ -8,7 +8,6 @@ const temp = tempDirs()
 
 describe('userOf', () => {
   const processes = [{ path: '/w/app/src', who: 'pid 1 node' }]
-  const containers = [{ path: '/w/api/var', who: 'container api' }, { path: '/w', who: 'container all' }]
 
   test('names a process inside the folder, never one in a folder beside it or above it', () => {
     expect(userOf('/w/app', processes, [])).toBe('pid 1 node')
@@ -16,10 +15,23 @@ describe('userOf', () => {
     expect(userOf('/w/app/src/deep', processes, [])).toBeUndefined()
   })
 
-  test('names a container mounting a part of the folder or a folder holding it', () => {
-    expect(userOf('/w/api', [], containers)).toBe('container api')
-    expect(userOf('/w/other', [], containers)).toBe('container all')
-    expect(userOf('/x', [], containers)).toBeUndefined()
+  test('names a container mounting the folder or a part of it, never one mounting a folder above it', () => {
+    const repo = '/home/me/Workspace/app'
+    const mounted = (path: string) => userOf(repo, [], [{ path, who: 'container c' }])
+
+    expect(mounted(repo)).toBe('container c')
+    expect(mounted(`${repo}/`)).toBe('container c')
+    expect(mounted(`${repo}/api`)).toBe('container c')
+    expect(mounted(`${repo}/api/`)).toBe('container c')
+    expect(mounted('/home/me/Workspace')).toBeUndefined()
+    expect(mounted('/home/me/Workspace/')).toBeUndefined()
+    expect(mounted('/home/me')).toBeUndefined()
+    expect(mounted('/')).toBeUndefined()
+    expect(mounted(`${repo}-other`)).toBeUndefined()
+  })
+
+  test('a process inside the folder still counts beside a container mounting a folder above it', () => {
+    expect(userOf('/w/app', processes, [{ path: '/w', who: 'container all' }])).toBe('pid 1 node')
   })
 })
 

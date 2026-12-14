@@ -93,7 +93,9 @@ export async function containerPlaces(): Promise<Place[]> {
 
 const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`)
 
-// Who uses `folder`: a dev process inside it, or a container mounting it, a part of it or a folder holding it.
+const TRAILING_SLASHES = /\/+$/
+
+// Who uses `folder`: a dev process inside it, or a container mounting it or a part of it; a mount of a folder above it (`~`) does not.
 export function userOf(folder: string, processes: Place[], containers: Place[]): string | undefined {
-  return processes.find(place => within(place.path, folder))?.who ?? containers.find(place => within(place.path, folder) || within(folder, place.path))?.who
+  return processes.find(place => within(place.path, folder))?.who ?? containers.find(place => within(place.path.replace(TRAILING_SLASHES, ''), folder))?.who
 }
