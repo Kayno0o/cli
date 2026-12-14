@@ -1,5 +1,5 @@
 import type ts from 'typescript'
-import { rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
@@ -120,7 +120,11 @@ export async function runProbes(job: ProbeJob): Promise<ProbeOutcome> {
 
 // Runs the probes in a process of their own, its memory and time capped; undefined when it hit a cap.
 export async function runProbesApart(job: ProbeJob, timeoutMs: number): Promise<ProbeOutcome | undefined> {
-  const file = join(tmpdir(), `api-probe-${process.pid}-${job.probes[0]?.id ?? 'none'}.json`)
+  if (job.probes.length === 0)
+    return { failed: new Map(), unreadable: new Map() }
+
+  const folder = mkdtempSync(join(tmpdir(), 'api-probe-'))
+  const file = join(folder, 'job.json')
 
   writeFileSync(file, JSON.stringify(job))
 
@@ -136,7 +140,7 @@ export async function runProbesApart(job: ProbeJob, timeoutMs: number): Promise<
     return { failed: new Map(parsed.failed), unreadable: new Map(parsed.unreadable) }
   }
   finally {
-    rmSync(file, { force: true })
+    rmSync(folder, { recursive: true, force: true })
   }
 }
 

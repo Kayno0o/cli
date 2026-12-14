@@ -116,7 +116,7 @@ describe('release of several packages', () => {
         const { out } = await inside(work, async () => capture(async () => release(['patch', '--dry-run', '-p', 'a'])))
 
         expect(out).toContain('would release a 1.0.0 -> 1.0.1, tagged a-v1.0.1\n  breaking: gone: removed; was exported\n  breaking: ./sub deep: removed\n  2 added, 1 changed\n  warning: a asks patch, its API changes suggest minor\n')
-        expect(await Bun.file(log).text()).toBe(`${await realpath(work)} diff packages/a --from a-v1.0.0 --json\n`)
+        expect(await Bun.file(log).text()).toBe(`${await realpath(work)} diff ./packages/a --from a-v1.0.0 --json\n`)
       })
     })
 

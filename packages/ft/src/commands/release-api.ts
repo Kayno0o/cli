@@ -28,7 +28,8 @@ export async function apiReport(dir: string, prefix: string, current: string | u
   if (since === undefined)
     return []
 
-  const diff = await runApi(['diff', relative(root, dir) || '.', '--from', since, '--json'], root)
+  // `./`: `api` reads a bare word (`core`) as a published package name.
+  const diff = await runApi(['diff', `./${relative(root, dir)}`, '--from', since, '--json'], root)
 
   if (diff === undefined)
     return []
