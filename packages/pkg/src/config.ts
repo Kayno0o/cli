@@ -1,7 +1,7 @@
 import type { Severity } from '@kaynooo/cli-kit'
 import type { Registry } from './registry'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import process from 'node:process'
 import { readMainConfig, SEVERITIES, userConfigReadPath } from '@kaynooo/cli-kit'
 import { PUBLIC_REGISTRY, unreachable } from './registry'
@@ -164,16 +164,28 @@ export async function loadConfigs(cwd = process.cwd(), env: Record<string, strin
 
   const configs: RegistryConfig[] = []
 
-  for (const dir of directories) {
-    const bunfig = await readIfThere(join(dir, 'bunfig.toml'))
-    const npmrc = await readIfThere(join(dir, '.npmrc'))
+  async function load(path: string, parse: (text: string) => RegistryConfig): Promise<void> {
+    const text = await readIfThere(path)
 
-    if (bunfig !== undefined)
-      configs.push(readable(join(dir, 'bunfig.toml'), () => parseBunfig(bunfig, env)))
-
-    if (npmrc !== undefined)
-      configs.push(parseNpmrc(npmrc, env))
+    if (text !== undefined)
+      configs.push(readable(path, () => parse(text)))
   }
+
+  for (const dir of directories) {
+    await load(join(dir, 'bunfig.toml'), text => parseBunfig(text, env))
+
+    // The home's .npmrc is the user-level one below, which NPM_CONFIG_USERCONFIG and $XDG_CONFIG_HOME can move.
+    if (dir !== home)
+      await load(join(dir, '.npmrc'), text => parseNpmrc(text, env))
+  }
+
+  // The user-level files bun reads whatever the folder: a dotted bunfig in $XDG_CONFIG_HOME (else the home), and the .npmrc named by NPM_CONFIG_USERCONFIG, else the one in $XDG_CONFIG_HOME when it exists, else the home's.
+  const xdg = env.XDG_CONFIG_HOME !== undefined && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : undefined
+  const xdgNpmrc = xdg === undefined ? undefined : join(xdg, '.npmrc')
+  const userNpmrc = env.NPM_CONFIG_USERCONFIG ?? (xdgNpmrc !== undefined && await Bun.file(xdgNpmrc).exists() ? xdgNpmrc : join(home, '.npmrc'))
+
+  await load(join(xdg ?? home, '.bunfig.toml'), text => parseBunfig(text, env))
+  await load(userNpmrc, text => parseNpmrc(text, env))
 
   return configs
 }

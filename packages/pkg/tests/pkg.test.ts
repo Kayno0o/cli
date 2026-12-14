@@ -242,6 +242,49 @@ describe('registry configuration', () => {
 
     expect(configs.map(each => each.registry ?? Object.values(each.scopes)[0])).toEqual(['https://near.test/', 'https://home.test/'])
   })
+
+  describe('from a folder with no project config', () => {
+    const scopeOf = (configs: Awaited<ReturnType<typeof loadConfigs>>) => configs.map(each => each.scopes['@kaynooo'])
+
+    test('reads the scope of the home .bunfig.toml and .npmrc, as bun does', async () => {
+      const home = temp('pkg-home-')
+      const empty = temp('pkg-empty-')
+
+      writeFileSync(join(home, '.bunfig.toml'), '[install.scopes]\n"@kaynooo" = "https://bunfig.test/"')
+      writeFileSync(join(home, '.npmrc'), '@kaynooo:registry=https://npmrc.test/')
+
+      const configs = await loadConfigs(empty, {}, home)
+
+      expect(scopeOf(configs)).toEqual(['https://bunfig.test/', 'https://npmrc.test/'])
+      expect(registryFor('@kaynooo/orbit-shell', configs).url).toBe('https://bunfig.test/')
+    })
+
+    test('takes $XDG_CONFIG_HOME/.bunfig.toml over the home one, and the .npmrc NPM_CONFIG_USERCONFIG names over the others', async () => {
+      const home = temp('pkg-home-')
+      const xdg = temp('pkg-xdg-')
+      const empty = temp('pkg-empty-')
+      const custom = join(temp('pkg-custom-'), 'npmrc')
+
+      writeFileSync(join(home, '.bunfig.toml'), '[install.scopes]\n"@kaynooo" = "https://home-bunfig.test/"')
+      writeFileSync(join(home, '.npmrc'), '@kaynooo:registry=https://home-npmrc.test/')
+      writeFileSync(join(xdg, '.bunfig.toml'), '[install.scopes]\n"@kaynooo" = "https://xdg-bunfig.test/"')
+      writeFileSync(join(xdg, '.npmrc'), '@kaynooo:registry=https://xdg-npmrc.test/')
+      writeFileSync(custom, '@kaynooo:registry=https://custom-npmrc.test/')
+
+      expect(scopeOf(await loadConfigs(empty, { XDG_CONFIG_HOME: xdg }, home))).toEqual(['https://xdg-bunfig.test/', 'https://xdg-npmrc.test/'])
+      expect(scopeOf(await loadConfigs(empty, { XDG_CONFIG_HOME: xdg, NPM_CONFIG_USERCONFIG: custom }, home))).toEqual(['https://xdg-bunfig.test/', 'https://custom-npmrc.test/'])
+    })
+
+    test('lets a project config win over the user-level ones', async () => {
+      const home = temp('pkg-home-')
+      const project = temp('pkg-project-')
+
+      writeFileSync(join(home, '.bunfig.toml'), '[install.scopes]\n"@kaynooo" = "https://home.test/"')
+      writeFileSync(join(project, '.npmrc'), '@kaynooo:registry=https://project.test/')
+
+      expect(registryFor('@kaynooo/a', await loadConfigs(project, {}, home)).url).toBe('https://project.test/')
+    })
+  })
 })
 
 describe('fetchDownloads', () => {
