@@ -12,6 +12,8 @@ export interface RegistryConfig {
   scopes: Record<string, string>
   tokens: Record<string, string>
   scopeTokens: Record<string, string>
+  // Token keys whose value reads an environment variable that is not set, with that variable's name.
+  unsetTokens?: Record<string, string>
 }
 
 const ENV_REFERENCE = /\$\{(\w+)\}|\$(\w+)/g
@@ -57,6 +59,10 @@ export function parseNpmrc(text: string, env: Record<string, string | undefined>
     const raw = line.slice(at + 1).trim().replace(QUOTES, '$2')
     // only a token reads the environment: a registry address built from it would let a repo's .npmrc send a variable's value to any host
     const value = tokenFor === undefined ? literal(raw) : expand(raw, env)
+    const unset = tokenFor === undefined || value !== undefined ? undefined : [...raw.matchAll(ENV_REFERENCE)].map(match => match[1] ?? match[2] ?? '').find(name => env[name] === undefined)
+
+    if (tokenFor !== undefined && unset !== undefined)
+      (config.unsetTokens ??= {})[tokenFor] = unset
 
     if (value === undefined || value === '')
       continue
@@ -114,12 +120,12 @@ function keyAddress(key: string): string {
 }
 
 // The token of the longest key that prefixes the registry address on a path boundary (`//host` never matches `//host.evil/`), as npm and bun do.
-function tokenFor(config: RegistryConfig, url: string): { token: string, key: string } | undefined {
+function tokenFor(tokens: Record<string, string> | undefined, url: string): { token: string, key: string } | undefined {
   const { host, pathname } = new URL(url)
   const address = `//${host}${pathname.replace(TRAILING_SLASHES, '')}/`
-  const best = Object.keys(config.tokens).filter(key => address.startsWith(`${keyAddress(key)}/`)).sort((a, b) => keyAddress(b).length - keyAddress(a).length)[0]
+  const best = Object.keys(tokens ?? {}).filter(key => address.startsWith(`${keyAddress(key)}/`)).sort((a, b) => keyAddress(b).length - keyAddress(a).length)[0]
 
-  return best === undefined || config.tokens[best] === undefined ? undefined : { token: config.tokens[best], key: `${best}:_authToken` }
+  return best === undefined || tokens?.[best] === undefined ? undefined : { token: tokens[best], key: `${best}:_authToken` }
 }
 
 // A token goes over https, or over http to the machine itself, never in clear to another host.
@@ -139,13 +145,15 @@ export function registryFor(name: string, configs: RegistryConfig[]): Registry {
     return { url: PUBLIC_REGISTRY }
 
   const scopeToken = scope === undefined ? undefined : scoped?.scopeTokens[scope]
-  const found = scopeToken === undefined ? configs.map(other => tokenFor(other, url)).find(each => each !== undefined) : undefined
+  const found = scopeToken === undefined ? configs.map(other => tokenFor(other.tokens, url)).find(each => each !== undefined) : undefined
   const token = scopeToken ?? found?.token
 
   if (!mayCarryToken(url))
-    return { url, token: undefined }
+    return { url, token: undefined, ...token === undefined ? {} : { withheldFrom: found === undefined ? 'bunfig.toml' : `the .npmrc key ${found.key}` } }
 
-  return { url, token, ...found === undefined ? {} : { tokenKey: found.key } }
+  const unset = token === undefined ? configs.map(other => tokenFor(other.unsetTokens, url)).find(each => each !== undefined) : undefined
+
+  return { url, token, ...found === undefined ? {} : { tokenKey: found.key }, ...unset === undefined ? {} : { unsetVariable: { key: unset.key, name: unset.token } } }
 }
 
 // Parses a config file, ending the command on exit 2 ("could not check") when its text is broken.
@@ -164,7 +172,7 @@ async function readIfThere(path: string): Promise<string | undefined> {
   return await file.exists() ? file.text() : undefined
 }
 
-// Every config from the directory up to the root, then the home directory's, each directory's bunfig.toml before its .npmrc.
+// Every config from the directory up to the root, then the home directory's, each directory's bunfig.toml before its .npmrc, then the user-level files bun reads.
 export async function loadConfigs(cwd = process.cwd(), env: Record<string, string | undefined> = process.env, home = homedir()): Promise<RegistryConfig[]> {
   const directories: string[] = []
 

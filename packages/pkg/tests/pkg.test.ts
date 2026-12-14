@@ -161,7 +161,7 @@ describe('registry configuration', () => {
   test('drops a token whose environment variable is unset', () => {
     const config = parseNpmrc(`@kaynooo:registry=https://git.kaynooo.fr/npm/\n//git.kaynooo.fr/npm/:_authToken=${BRACED_TOKEN}`, {})
 
-    expect(registryFor('@kaynooo/x', [config])).toEqual({ url: 'https://git.kaynooo.fr/npm/', token: undefined })
+    expect(registryFor('@kaynooo/x', [config])).toEqual({ url: 'https://git.kaynooo.fr/npm/', token: undefined, unsetVariable: { key: '//git.kaynooo.fr/npm/:_authToken', name: 'TOKEN' } })
   })
 
   test('takes a scope from a bunfig.toml as a url string or a table with a token', () => {

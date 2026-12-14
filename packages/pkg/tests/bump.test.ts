@@ -256,6 +256,20 @@ describe('servedVersion failures', () => {
       expect(result).toBe(`2: could not check: gitlab.test answered 403 for ${NAME}, it refused the token read from the .npmrc key //gitlab.test/api/v4/:_authToken`)
       expect(calls.count).toBe(1)
     })
+
+    test('a 401 whose token reads an unset variable names the variable', async () => {
+      const configs = [parseNpmrc(`${GROUP}\n//gitlab.test/api/v4/groups/1/-/packages/npm/:_authToken=\${GITLAB_TOKEN}`, {})]
+      const result = await failure('0.8.0', async () => new Response('{}', { status: 401 }), { configs, timeout: 60_000 })
+
+      expect(result).toBe(`2: could not check: gitlab.test answered 401 for ${NAME}, no token was sent: the .npmrc key //gitlab.test/api/v4/groups/1/-/packages/npm/:_authToken reads $GITLAB_TOKEN, which is not set`)
+    })
+
+    test('a 401 on plain http says the token found was withheld, not missing', async () => {
+      const configs = [parseNpmrc('@kaynooo:registry=http://gitlab.test/npm/\n//gitlab.test/npm/:_authToken=glpat', {})]
+      const result = await failure('0.8.0', async () => new Response('{}', { status: 401 }), { configs, timeout: 60_000 })
+
+      expect(result).toBe(`2: could not check: gitlab.test answered 401 for ${NAME}, the token from the .npmrc key //gitlab.test/npm/:_authToken was not sent over plain http`)
+    })
   })
 
   test('a transient registry error is retried until the version shows', async () => {

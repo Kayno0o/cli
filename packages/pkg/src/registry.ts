@@ -18,6 +18,10 @@ export interface Registry {
   token?: string | undefined
   // The .npmrc key the token was read from, when it came from one.
   tokenKey?: string | undefined
+  // Where a token kept off plain http was found: `the .npmrc key <key>` or `bunfig.toml`.
+  withheldFrom?: string | undefined
+  // The .npmrc token key matching this registry whose value reads an unset environment variable.
+  unsetVariable?: { key: string, name: string } | undefined
 }
 
 export interface Version {
@@ -59,14 +63,24 @@ export class RegistryRefused extends Exit {
   }
 }
 
+// What became of the token: refused, kept off plain http, read from an unset variable or found nowhere.
+function tokenFate(registry: Registry, host: string, pathname: string): string {
+  if (registry.withheldFrom !== undefined)
+    return `the token from ${registry.withheldFrom} was not sent over plain http`
+
+  if (registry.unsetVariable !== undefined)
+    return `no token was sent: the .npmrc key ${registry.unsetVariable.key} reads $${registry.unsetVariable.name}, which is not set`
+
+  if (registry.token === undefined)
+    return `no token was sent, none found under the .npmrc key //${host}${pathname.endsWith('/') ? pathname : `${pathname}/`}:_authToken`
+
+  return `it refused the token read from ${registry.tokenKey === undefined ? 'bunfig.toml' : `the .npmrc key ${registry.tokenKey}`}`
+}
+
 function refusal(registry: Registry, status: number, name: string): string {
   const { host, pathname } = new URL(registry.url)
-  const key = `//${host}${pathname.endsWith('/') ? pathname : `${pathname}/`}:_authToken`
-  const sent = registry.token === undefined
-    ? `no token was sent, none found under the .npmrc key ${key}`
-    : `it refused the token read from ${registry.tokenKey === undefined ? 'bunfig.toml' : `the .npmrc key ${registry.tokenKey}`}`
 
-  return `${host} answered ${status} for ${name}, ${sent}`
+  return `${host} answered ${status} for ${name}, ${tokenFate(registry, host, pathname)}`
 }
 
 // The request options every registry call carries, a deadline included.
