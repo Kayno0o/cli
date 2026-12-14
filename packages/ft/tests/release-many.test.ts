@@ -1,4 +1,5 @@
-import { join } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { capture, tempDirs } from '@kaynooo/cli-kit/test'
 import { $ } from 'bun'
@@ -62,6 +63,116 @@ describe('release of several packages', () => {
     expect(out).toContain('tagged a-v1.0.1')
     expect(out).toContain('tagged b-v2.0.1')
     expect(out).not.toContain('kit')
+  })
+
+  describe('API changes in a dry run', () => {
+    const diff = {
+      name: 'a',
+      from: 'a-v1.0.0',
+      to: 'working tree',
+      level: 'minor',
+      breaking: 1,
+      changes: [
+        { entry: '.', name: 'gone', kind: 'removed', breaking: true, reasons: ['removed', 'was exported'] },
+        { entry: '.', name: 'x', kind: 'added', breaking: false, reasons: [] },
+        { entry: '.', name: 'y', kind: 'added', breaking: false, reasons: [] },
+        { entry: '.', name: 'z', kind: 'changed', breaking: false, reasons: [] },
+      ],
+    }
+
+    // A fake `api` first on PATH: it logs its argv and cwd, prints the JSON and exits with the code given.
+    async function withApi<T>(json: string, code: number, body: (log: string) => Promise<T>): Promise<T> {
+      const bin = temp('ft-fake-api-')
+      const log = join(bin, 'log')
+
+      await Bun.write(join(bin, 'api'), `#!/bin/sh\necho "$PWD $@" >> ${log}\ncat <<'EOF'\n${json}\nEOF\n[ ${code} = 2 ] && echo 'no tsconfig' >&2\nexit ${code}\n`)
+      await $`chmod +x ${join(bin, 'api')}`.quiet()
+
+      const path = process.env.PATH
+
+      process.env.PATH = `${bin}:${path}`
+
+      try {
+        return await body(log)
+      }
+      finally {
+        process.env.PATH = path
+      }
+    }
+
+    async function tagged(): Promise<string> {
+      const work = await workspace()
+
+      await $`git tag a-v1.0.0 && git tag b-v2.0.0`.cwd(work).quiet()
+
+      return work
+    }
+
+    test('lists breaking changes, counts the others and warns when the level asked is below the suggestion', async () => {
+      const work = await tagged()
+
+      await withApi(JSON.stringify(diff), 1, async (log) => {
+        const { out } = await inside(work, async () => capture(async () => release(['patch', '--dry-run', '-p', 'a'])))
+
+        expect(out).toContain('would release a 1.0.0 -> 1.0.1, tagged a-v1.0.1\n  breaking: gone removed; was exported\n  2 added, 1 changed\n  warning: a asks patch, its API changes suggest minor\n')
+        expect(await Bun.file(log).text()).toBe(`${await realpath(work)} diff packages/a --from a-v1.0.0 --json\n`)
+      })
+    })
+
+    test('does not warn when the level asked reaches the suggestion, by name or by exact version', async () => {
+      const work = await tagged()
+
+      await withApi(JSON.stringify(diff), 1, async () => {
+        expect((await inside(work, async () => capture(async () => release(['minor', '--dry-run', '-p', 'a'])))).out).not.toContain('warning')
+        expect((await inside(work, async () => capture(async () => release(['1.1.0', '--dry-run', '-p', 'a'])))).out).not.toContain('warning')
+        expect((await inside(work, async () => capture(async () => release(['1.0.1', '--dry-run', '-p', 'a'])))).out).toContain('warning: a asks patch')
+      })
+
+      await withApi(JSON.stringify({ ...diff, level: 'major' }), 1, async () => {
+        expect((await inside(work, async () => capture(async () => release(['2.0.0', '--dry-run', '-p', 'a'])))).out).not.toContain('warning')
+        expect((await inside(work, async () => capture(async () => release(['minor', '--dry-run', '-p', 'a'])))).out).toContain('warning: a asks minor, its API changes suggest major')
+      })
+    })
+
+    test('prints nothing for a package with no change, and skips one with no last tag', async () => {
+      const work = await workspace()
+
+      await $`git tag a-v1.0.0`.cwd(work).quiet()
+      await withApi(JSON.stringify({ ...diff, level: 'patch', breaking: 0, changes: [] }), 0, async (log) => {
+        const { out } = await inside(work, async () => capture(async () => release(['patch', '--dry-run', '-p', 'a,b'])))
+
+        expect(out).toContain('would release a 1.0.0 -> 1.0.1, tagged a-v1.0.1\nwould release b')
+        expect(await Bun.file(log).text()).toContain('--from a-v1.0.0')
+        expect(await Bun.file(log).text()).not.toContain('packages/b')
+      })
+    })
+
+    test('names the package and goes on when the api bin could not check', async () => {
+      const work = await tagged()
+
+      await withApi('', 2, async () => {
+        const { out, result } = await inside(work, async () => capture(async () => release(['patch', '--dry-run', '-p', 'a'])))
+
+        expect(result).toBe(0)
+        expect(out).toContain('would release a 1.0.0 -> 1.0.1, tagged a-v1.0.1\n  warning: API changes of a not checked: no tsconfig\n')
+      })
+    })
+
+    test('without the api bin the plan is the same', async () => {
+      const work = await tagged()
+      const path = process.env.PATH
+
+      process.env.PATH = [Bun.which('git'), process.execPath].map(bin => dirname(bin ?? '')).join(':')
+
+      try {
+        const { out } = await inside(work, async () => capture(async () => release(['patch', '--dry-run', '-p', 'a'])))
+
+        expect(out).toContain('would release a 1.0.0 -> 1.0.1, tagged a-v1.0.1\n  1. ')
+      }
+      finally {
+        process.env.PATH = path
+      }
+    })
   })
 
   test('a folder with no package stops the release before anything runs', async () => {

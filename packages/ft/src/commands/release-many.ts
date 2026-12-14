@@ -39,6 +39,13 @@ export async function publishable(): Promise<string[]> {
   return found
 }
 
+// The last tag matching a glob such as `ft-v*`, undefined when none exists.
+export async function lastTag(match: string, root: string): Promise<string | undefined> {
+  const res = await $`git describe --tags --match ${match} --abbrev=0`.cwd(root).quiet().nothrow()
+
+  return res.exitCode === 0 ? res.text().trim() || undefined : undefined
+}
+
 // Publishable packages that have commits under `packages/<name>` since their last `<name>-v*` tag (or since the beginning if never tagged).
 export async function changedPackages(): Promise<{ folder: string, since: string | undefined }[]> {
   const root = await git(['rev-parse', '--show-toplevel'])
@@ -46,8 +53,7 @@ export async function changedPackages(): Promise<{ folder: string, since: string
   const changed: { folder: string, since: string | undefined }[] = []
 
   for (const folder of all) {
-    const tagRes = await $`git describe --tags --match ${`${folder}-v*`} --abbrev=0`.cwd(root).quiet().nothrow()
-    const since = tagRes.exitCode === 0 ? tagRes.text().trim() || undefined : undefined
+    const since = await lastTag(`${folder}-v*`, root)
     const range = since === undefined ? 'HEAD' : `${since}..HEAD`
     const logRes = await $`git log -n 1 --oneline ${range} -- ${`packages/${folder}`}`.cwd(root).quiet().nothrow()
 
