@@ -23,6 +23,9 @@ const CONTROLS = 'a[href], button, input:not([type="hidden"]), select, textarea,
 const INTERACTIVE = 'button, a[href], [role="button"], [role="link"]'
 const SVG_DRAWABLE = 'path, circle, ellipse, rect, line, polyline, polygon, text, image, use, foreignObject'
 const SVG_NON_RENDERED = 'defs, symbol, clipPath, mask, pattern, marker'
+// Blank below the last content past which a scroll is reported, the padding of the page's own wrappers being fine.
+const BLANK_SCROLL = 100
+const MEDIA = 'img, svg, canvas, video, iframe, object, embed, meter, progress, button, select, textarea, input:not([type="hidden"])'
 const OVERSIZED_MIN_WIDTH = 1000
 const OVERSIZED_RATIO = 3
 const IGNORE_ATTR = 'data-page-ignore'
@@ -568,7 +571,7 @@ export function measureDom(phone: boolean): DomFinding[] {
     }
   }
 
-  findings.push(...clippedText(range), ...overlappingText(range), ...smallText(phone), ...stretchedImages(), ...doubleBorders(), ...coveredControls(), ...imageChecks(), ...a11yChecks(), ...headChecks())
+  findings.push(...clippedText(range), ...overlappingText(range), ...smallText(phone), ...stretchedImages(), ...doubleBorders(), ...coveredControls(), ...blankScroll(range), ...imageChecks(), ...a11yChecks(), ...headChecks())
 
   const shifts = globalThis.__pageShifts
 
@@ -602,6 +605,98 @@ function textExtent(element: Element, range: Range): { left: number, right: numb
   }
 
   return extent.left === Infinity ? undefined : extent
+}
+
+// Where an element ends in the document, cut by the boxes clipping it; undefined for a fixed one, which does not scroll.
+// `escapes` is the scroller an absolutely positioned element sits in without its containing block being inside it, so the scroller neither clips it nor holds it.
+function reach(element: Element): { top: number, bottom: number, escapes?: Element } | undefined {
+  if (getComputedStyle(element).position === 'fixed')
+    return undefined
+
+  const rect = element.getBoundingClientRect()
+  const top = rect.top + window.scrollY
+  let bottom = rect.bottom + window.scrollY
+  let escapes: Element | undefined
+  let pending = getComputedStyle(element).position === 'absolute'
+
+  for (let at = element.parentElement; at !== null && at !== document.body && at !== document.documentElement; at = at.parentElement) {
+    const style = getComputedStyle(at)
+
+    if (style.position === 'fixed')
+      return undefined
+
+    if (pending && style.position === 'static' && style.transform === 'none') {
+      if (style.overflowY !== 'visible')
+        escapes ??= at
+
+      continue
+    }
+
+    pending = style.position === 'absolute'
+
+    if (style.overflowY !== 'visible')
+      bottom = Math.min(bottom, at.getBoundingClientRect().bottom + window.scrollY)
+  }
+
+  return escapes === undefined ? { top, bottom } : { top, bottom, escapes }
+}
+
+// Blank scroll: the document scrolls further than its last painted content (text, media, a control, a border or a background) reaches, what stretches it being named.
+function blankScroll(range: Range): DomFinding[] {
+  const root = document.scrollingElement ?? document.documentElement
+  const height = root.scrollHeight
+  // A phone zooms a page wider than the window out, which makes the window taller in CSS pixels.
+  const view = Math.max(root.clientHeight, window.innerHeight)
+
+  if (height <= view + BLANK_SCROLL)
+    return []
+
+  const { scrollX, scrollY } = window
+  const pageBackdrop = defaultBackdrop()
+  const elements = [...document.body.querySelectorAll('*')].filter(element => !ignored(element))
+  const stretchers: { element: Element, bottom: number, escapes?: Element }[] = []
+  let painted = 0
+
+  // A sticky footer sits at its place in the flow only once the page is scrolled to its end.
+  window.scrollTo(0, height)
+
+  for (const element of elements) {
+    const reached = reach(element)
+    const rect = element.getBoundingClientRect()
+
+    if (reached === undefined || (rect.width === 0 && rect.height === 0))
+      continue
+
+    if (reached.bottom >= height - 1)
+      stretchers.push({ element, bottom: reached.bottom, ...(reached.escapes === undefined ? {} : { escapes: reached.escapes }) })
+
+    // A box with no painted side or a 1px square, a visually hidden helper, draws nothing.
+    if (!visible(element) || (rect.width <= 1 && rect.height <= 1) || reached.bottom <= reached.top)
+      continue
+
+    if (element.matches(MEDIA) || edgesOf(element, pageBackdrop).length > 0)
+      painted = Math.max(painted, reached.bottom)
+
+    const text = textExtent(element, range)
+
+    if (text !== undefined)
+      painted = Math.max(painted, Math.min(text.bottom + window.scrollY, reached.bottom))
+  }
+
+  window.scrollTo(scrollX, scrollY)
+
+  const blank = height - Math.max(painted, view)
+
+  if (blank <= BLANK_SCROLL)
+    return []
+
+  const named = stretchers
+    .filter(({ element }) => !stretchers.some(other => other.element === element.parentElement))
+    .toSorted((a, b) => Number(b.escapes !== undefined) - Number(a.escapes !== undefined) || b.bottom - a.bottom)
+    .slice(0, 3)
+    .map(({ element, escapes }) => escapes === undefined ? describe(element) : `${describe(element)} (absolute, its containing block outside its scroller ${describe(escapes)})`)
+
+  return [{ kind: 'blank-scroll', selector: 'html', message: `the page scrolls ${Math.round(blank)}px past its last content into blank space${named.length === 0 ? '' : `, stretched by ${named.join(', ')}`}` }]
 }
 
 // Clip: text cut by the box hiding what runs past it, an ellipsis included, with no title giving it whole; a 1px visually-hidden box is meant to hide.

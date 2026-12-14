@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 
 const CLI = new URL('../src/cli.ts', import.meta.url).pathname
 const FIXTURES = new URL('fixtures/', import.meta.url).pathname
-const KINDS = ['overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered']
+const KINDS = ['overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered', 'blank-scroll']
+const BLANK_SCROLL = ['contained', 'hidden', 'transparent', 'empty', 'long', 'padding']
 const temp = tempDirs()
 
 interface Report {
@@ -30,7 +31,7 @@ describe('page check', () => {
 
   // One run over every fixture, starting Chromium being the slow part.
   beforeAll(async () => {
-    const run = await page(['check', 'clean.html', 'webfont.html', 'scrollbar.html', 'no-viewport.html', 'covered-modal.html', 'covered-dialog.html', 'tap-target-links.html', ...KINDS.map(kind => `${kind}.html`), '-o', out, '--json'])
+    const run = await page(['check', 'clean.html', 'webfont.html', 'scrollbar.html', 'no-viewport.html', 'covered-modal.html', 'covered-dialog.html', 'tap-target-links.html', ...BLANK_SCROLL.map(name => `blank-scroll-${name}.html`), ...KINDS.map(kind => `${kind}.html`), '-o', out, '--json'])
 
     code = run.code
     report = JSON.parse(run.out) as Report
@@ -67,6 +68,26 @@ describe('page check', () => {
     expect(lines('covered.html')).toEqual(['1440 covered button.save: covered by div.bar, which takes the click', '400 covered button.save: covered by div.bar, which takes the click'])
     expect(lines('covered-modal.html')).toEqual([])
     expect(lines('covered-dialog.html')).toEqual([])
+  })
+
+  test('a page scrolling past its last content names what stretches it, a span its scroller does not hold first, at every width', () => {
+    const span = 'the page scrolls 2144px past its last content into blank space, stretched by span.sr-only (absolute, its containing block outside its scroller div.pane)'
+
+    expect(lines('blank-scroll-contained.html')).toEqual([])
+    expect(lines('blank-scroll.html')).toEqual([`1440 blank-scroll html: ${span}`, `400 blank-scroll html: ${span}`])
+  })
+
+  test('an invisible, transparent or empty element holding the page open is named', () => {
+    const blank = (what: string): string[] => ['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls 1143px past its last content into blank space, stretched by ${what}`)
+
+    expect(lines('blank-scroll-hidden.html')).toEqual(blank('div.ghost'))
+    expect(lines('blank-scroll-transparent.html')).toEqual(blank('div.ghost'))
+    expect(lines('blank-scroll-empty.html')).toEqual(blank('div.spacer'))
+  })
+
+  test('a long page whose content reaches the bottom, a sticky or fixed bar and the wrappers\' own padding are no blank scroll', () => {
+    expect(lines('blank-scroll-long.html')).toEqual([])
+    expect(lines('blank-scroll-padding.html')).toEqual([])
   })
 
   test('console errors, warnings and uncaught exceptions, once for every width', () => {
