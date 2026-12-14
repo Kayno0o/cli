@@ -402,9 +402,14 @@ export function measureDom(phone: boolean): DomFinding[] {
       continue
 
     const style = getComputedStyle(control)
-    const parent = control.parentElement
+    const own = (control.textContent ?? '').trim().length
+    let parent = control.parentElement
 
-    if (style.display === 'inline' && parent !== null && (parent.textContent ?? '').trim().length > (control.textContent ?? '').trim().length)
+    // An inline wrapper holding nothing but the link is no sentence, so the test goes up to the first ancestor holding more.
+    while (parent !== null && getComputedStyle(parent).display === 'inline' && (parent.textContent ?? '').trim().length <= own)
+      parent = parent.parentElement
+
+    if (style.display === 'inline' && parent !== null && (parent.textContent ?? '').trim().length > own)
       continue
 
     // A checkbox or radio is hit through its label too.

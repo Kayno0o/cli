@@ -30,7 +30,7 @@ describe('page check', () => {
 
   // One run over every fixture, starting Chromium being the slow part.
   beforeAll(async () => {
-    const run = await page(['check', 'clean.html', 'webfont.html', 'scrollbar.html', 'no-viewport.html', 'covered-modal.html', 'covered-dialog.html', ...KINDS.map(kind => `${kind}.html`), '-o', out, '--json'])
+    const run = await page(['check', 'clean.html', 'webfont.html', 'scrollbar.html', 'no-viewport.html', 'covered-modal.html', 'covered-dialog.html', 'tap-target-links.html', ...KINDS.map(kind => `${kind}.html`), '-o', out, '--json'])
 
     code = run.code
     report = JSON.parse(run.out) as Report
@@ -94,6 +94,15 @@ describe('page check', () => {
 
   test('a tap target under 44px at a phone width, 24px is enough wider', () => {
     expect(lines('tap-target.html')).toEqual(['400 tap-target button.close: 30×30px, under 44px'])
+  })
+
+  test('a link alone in inline wrappers mid-sentence is exempt from the tap target size, one filling its block is not', () => {
+    expect(lines('tap-target-links.html')).toEqual([
+      '1440 tap-target a.alone: 31×17px, under 24px',
+      '1440 tap-target a.alone-wrapped: 31×17px, under 24px',
+      '400 tap-target a.alone: 31×17px, under 44px',
+      '400 tap-target a.alone-wrapped: 31×17px, under 44px',
+    ])
   })
 
   test('text touching the edge of its box', () => {
