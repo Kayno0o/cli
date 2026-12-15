@@ -1,3 +1,4 @@
+import type { TrackedEnv } from '@kaynooo/cli-env/guard'
 import type { AuditEvent } from './audit'
 import type { Context, Violation } from './check'
 import { isEnvFile } from '@kaynooo/cli-env/guard'
@@ -60,6 +61,8 @@ const FILE_TOOLS = new Map([['Read', 'file_path'], ['Edit', 'file_path'], ['Mult
 // A git command (or our own `g d` / `gd`) that prints what a tracked file holds.
 const GIT_WORD = /\b(?:git|gd|g)\b/
 const GIT_PRINT_WORD = /\b(?:diff|log|show|whatchanged|format-patch|grep|gd|d)\b/
+// What makes a git path relative to another folder or repository than the one the hook runs in.
+const MOVES = /\b(?:cd|chdir|pushd|popd)\b|\bGIT_\w+=/
 const TRACKED_ENV = [':(glob)**/.env', ':(glob)**/.env.*', ':(glob)**/.envrc']
 
 // Whether a prompt asks for a push: a clause naming it that neither refuses it nor asks about the past.
@@ -108,7 +111,7 @@ async function checkedBashCall(command: string, input: HookInput, machine: Machi
     canSub: machine.has('sub'),
     read: machine.read,
     exists: machine.exists,
-    hasTrackedEnv: await commandPrintsTrackedEnv(command, cwd, machine.run),
+    trackedEnv: await trackedEnvOf(command, cwd, machine.run),
     onError: (rule, error, each) => machine.log?.(`${new Date().toISOString()} ${rule} crashed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n  command: ${each}\n`),
   })
 
@@ -147,14 +150,16 @@ export async function checkPackages(packages: readonly string[], cwd: string, ru
   return { rule: 'pkg', message: `${message}:\n${checked.text.trim()}` }
 }
 
-// Whether the repository tracks an env file, so a diff or a log of it would print secrets.
-export async function commandPrintsTrackedEnv(command: string, cwd: string, run: Machine['run']): Promise<boolean> {
+// The env files the repository tracks, whose secrets a diff or a log would print; `anywhere` when the command leaves the folder they are listed from.
+export async function trackedEnvOf(command: string, cwd: string, run: Machine['run']): Promise<TrackedEnv> {
   if (!GIT_WORD.test(command) || !GIT_PRINT_WORD.test(command))
-    return false
+    return []
 
   const listed = await run(['git', 'ls-files', '-z', '--', ...TRACKED_ENV], cwd)
 
-  return listed.code === 0 && listed.text.split('\0').some(isEnvFile)
+  const tracked = listed.code === 0 ? listed.text.split('\0').filter(isEnvFile) : []
+
+  return tracked.length > 0 && MOVES.test(command) ? 'anywhere' : tracked
 }
 
 function preToolUse(input: HookInput, machine: Machine): Promise<HookOutput | null> | HookOutput | null {
