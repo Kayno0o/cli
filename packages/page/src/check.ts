@@ -10,7 +10,7 @@ import { badUsage, cacheFolder, jsonOption, marked, parse, printJson, problem, r
 import { launch, open, redirectedTo, SESSION_OPTIONS, sessionOf, shoot, targetOf } from './browser'
 import { activeKinds, KINDS, listen, measureLoaded, ONCE, shortUrl } from './findings'
 import { beforeLoad, inPage } from './inpage'
-import { mustAsk, SESSION_OPTION, sessionName } from './live'
+import { CHECK_SESSION_OPTION, mustAsk, sessionName } from './live'
 import { buildPerfEntry, perfLines, trackNetwork } from './perf'
 import { findingLines, printLines, viewportsOf } from './report'
 
@@ -35,7 +35,7 @@ const OPTIONS = {
   'ignore': { type: 'string', multiple: true, description: 'CSS selector of elements (and descendants) excluded from DOM, font and contrast checks, repeatable' },
   'perf': { type: 'boolean', description: 'collect navigation timing (TTFB, DCL, Load), LCP, CLS, asset transfer weight and render-blocking resources' },
   'all': { type: 'boolean', description: 'print all findings per kind instead of capping at 10' },
-  ...SESSION_OPTION,
+  ...CHECK_SESSION_OPTION,
   ...SESSION_OPTIONS,
   'json': jsonOption('{shots: [{target, width, path}], findings: [{target, width, kind, selector, message}], failed: [{target, error}], perf?: [{target, width, ...}]}'),
 } as const
@@ -77,14 +77,13 @@ export async function check(args: string[]): Promise<number> {
       ['page check mockup.html', 'checks at 1440 and 400px, screenshots cached unless -o is passed'],
       ['page check http://localhost:5173/ --dark --only contrast --no-shots', 'dark-mode contrast check without writing files'],
       ['page check http://localhost:5173/ -w 1280x800@2x,390x844@2x --wait-for main', 'HiDPI viewports with SPA selector wait'],
-      ['page check -s default', 'the page the default session holds, after page open and the actions'],
+      ['page check --session', 'the page the default session holds, after page open and the actions'],
     ],
   })
   const active = activeKinds(values.only, values.skip)
   const runPerf = values.perf === true
   const noShots = values['no-shots'] === true
   const ignores = values.ignore ?? []
-  const session = sessionOf(values, args, OPTIONS)
   const runs: Run[] = []
   const path = role('path', process.stdout)
 
@@ -100,6 +99,8 @@ export async function check(args: string[]): Promise<number> {
   else {
     if (positionals.length === 0)
       badUsage('missing <file|url>')
+
+    const session = sessionOf(values, args, OPTIONS)
 
     const viewports = viewportsOf(values.widths)
     const browser = await launch()

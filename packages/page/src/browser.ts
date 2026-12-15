@@ -274,7 +274,7 @@ export function sessionOf(values: {
   return {
     cookies,
     headers,
-    ...(storageState === undefined ? {} : { storageState }),
+    ...(storageState === undefined ? {} : { storageState: resolve(storageState) }),
     insecure: values.insecure === true,
     dark: values.dark === true,
     scroll: values.scroll === true,

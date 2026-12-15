@@ -5,6 +5,7 @@ import type { ViewportSpec } from './report'
 import { mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import process from 'node:process'
+import { Exit, UsageError } from '@kaynooo/cli-kit'
 import { launch, load, newContext, shoot } from './browser'
 import { KINDS, listen, measureLoaded } from './findings'
 import { beforeLoad, inPage } from './inpage'
@@ -45,7 +46,7 @@ export interface Measured {
 
 export type Reply
   = | { ok: true, change?: Change, snapshot?: string, measured?: Measured }
-    | { ok: false, error: string }
+    | { ok: false, error: string, code?: number, usage?: boolean }
 
 interface Live {
   context: BrowserContext
@@ -64,7 +65,7 @@ function keyOf(finding: Found): string {
 }
 
 function firstLine(error: unknown): string {
-  const { message } = error as Error
+  const message = error instanceof Error ? error.message : String(error)
 
   return message.includes('\n') ? message.slice(0, message.indexOf('\n')) : message
 }
@@ -137,7 +138,7 @@ async function act(page: Page, action: Action): Promise<void> {
     return
   }
 
-  await locator.evaluate((element: { setAttribute: (name: string, value: string) => void }) => element.setAttribute('data-page-target', ''))
+  await locator.evaluate((element: { setAttribute: (name: string, value: string) => void }) => element.setAttribute('data-page-target', ''), undefined, { timeout: ACTION_TIMEOUT })
 
   const cover = await inPage<string | undefined>(page, 'measure', 'coverOf')
 
@@ -163,24 +164,43 @@ export async function serve(socket: string, idleMs: number): Promise<void> {
 
   const server = Bun.serve({
     unix: socket,
-    fetch: async (incoming) => {
-      clearTimeout(timer)
+    fetch: async (incoming, srv) => {
+      // A page open with --wait-for or --delay can run past Bun's 10s default request timeout.
+      srv.timeout(incoming, 0)
 
-      const request = await incoming.json() as Command
+      let request: Command
+
+      try {
+        request = await incoming.json() as Command
+      }
+      catch (error) {
+        return Response.json({ ok: false, error: firstLine(error) } satisfies Reply)
+      }
+
       const { promise, resolve } = Promise.withResolvers<Reply>()
       const previous = turn
 
       turn = promise
       await previous
+      clearTimeout(timer)
 
       try {
         resolve(await answer(request))
       }
       catch (error) {
-        resolve({ ok: false, error: error instanceof Refused ? error.message : firstLine(error) })
+        if (error instanceof Refused)
+          resolve({ ok: false, error: error.message })
+        else if (error instanceof UsageError)
+          resolve({ ok: false, error: error.message, usage: true })
+        else if (error instanceof Exit)
+          resolve({ ok: false, error: error.message, code: error.code })
+        else
+          resolve({ ok: false, error: firstLine(error) })
       }
-
-      timer = setTimeout(() => void stop(), idleMs)
+      finally {
+        if (!stopping && request.op !== 'close' && turn === promise)
+          timer = setTimeout(() => void stop(), idleMs)
+      }
 
       return Response.json(await promise)
     },
@@ -211,18 +231,34 @@ export async function serve(socket: string, idleMs: number): Promise<void> {
     }
 
     if (request.op === 'open') {
-      const key = JSON.stringify([request.viewport, request.session.cookies, request.session.headers, request.session.storageState, request.session.insecure, request.session.dark, request.session.blocks])
+      const origin = request.session.cookies.length > 0 || Object.keys(request.session.headers).length > 0 ? new URL(request.url).origin : ''
+      const key = JSON.stringify([request.viewport, origin, request.session.cookies, request.session.headers, request.session.storageState, request.session.insecure, request.session.dark, request.session.blocks])
 
       if (live?.key !== key) {
-        await live?.context.close()
+        const closing = live
+
+        live = undefined
+        await closing?.context.close()
 
         const context = await newContext(browser, request.url, request.viewport, request.session)
-        const page = await context.newPage()
-        const heard: Found[] = []
 
-        listen(page, heard, request.session.blocks)
-        await beforeLoad(page, 'measure', 'watchShifts')
-        live = { context, page, viewport: request.viewport, key, heard, last: [] }
+        try {
+          const page = await context.newPage()
+          const heard: Found[] = []
+
+          listen(page, heard, request.session.blocks)
+          await beforeLoad(page, 'measure', 'watchShifts')
+          live = { context, page, viewport: request.viewport, key, heard, last: [] }
+        }
+        catch (error) {
+          await context.close()
+
+          throw error
+        }
+      }
+      else {
+        live.heard.length = 0
+        live.last = []
       }
 
       await load(live.page, request.url, request.session)
@@ -243,7 +279,8 @@ export async function serve(socket: string, idleMs: number): Promise<void> {
     }
 
     if (request.op === 'measure') {
-      const found = await measureAtTop(live, new Set(request.kinds), request.ignores)
+      const active = new Set(request.kinds)
+      const found = await measureAtTop(live, active, request.ignores)
 
       // Measured before the shot: a full-page shot resizes the window and leaves it without its scrollbar.
       if (request.shot !== undefined) {
@@ -251,7 +288,19 @@ export async function serve(socket: string, idleMs: number): Promise<void> {
         await shoot(live.page, request.shot)
       }
 
-      return { ok: true, measured: { url: live.page.url(), viewport: live.viewport, heard: live.heard.splice(0), found, ...(request.shot === undefined ? {} : { shot: request.shot }) } }
+      const heard: Found[] = []
+      const kept: Found[] = []
+
+      for (const finding of live.heard) {
+        if (active.has(finding.kind))
+          heard.push(finding)
+        else
+          kept.push(finding)
+      }
+
+      live.heard.splice(0, live.heard.length, ...kept)
+
+      return { ok: true, measured: { url: live.page.url(), viewport: live.viewport, heard, found, ...(request.shot === undefined ? {} : { shot: request.shot }) } }
     }
 
     const from = live.page.url()

@@ -9,12 +9,27 @@ import { SESSION_OPTIONS, sessionOf, targetOf } from './browser'
 import { viewportsOf } from './report'
 
 const NAME = /^[\w-]{1,40}$/
+// Starts with a non-dash so a following flag like `--no-shots` stays a flag instead of being read as the session's name.
+const BARE_SESSION_VALUE = /^(?!-)[\w-]{1,40}$/
 const DEFAULT_IDLE_MINUTES = 60
+const REQUEST_TIMEOUT = 120_000
+const MISSING_SOCKET = new Set(['ENOENT', 'ECONNREFUSED', 'ENOTSOCK'])
 
 export const SESSION_OPTION = { session: { type: 'string', short: 's', description: 'the session\'s name (default: default)' } } as const
+export const CHECK_SESSION_OPTION = { session: { ...SESSION_OPTION.session, optional: { bare: 'default', accepts: BARE_SESSION_VALUE } } } as const
 
 const ACT_EXITS: ExitRow[] = [[0, 'done, nothing new found'], [1, 'a defect, console or request error appeared, or the action was refused'], [2, 'a usage error, or no such session']]
-const CHANGE_JSON = '{url, heard: [{kind, message}], appeared: [{kind, selector, message}], gone: [{kind, selector, message}]}'
+const CHANGE_JSON = '{url, moved, heard: [{kind, message}], appeared: [{kind, selector, message}], gone: [{kind, selector, message}]}'
+
+const OPEN_OPTIONS = {
+  ...SESSION_OPTION,
+  width: { type: 'string', short: 'w', description: 'the viewport: W, WxH or WxH@2x (1440)' },
+  idle: { type: 'string', description: `minutes without a command before the session stops (${DEFAULT_IDLE_MINUTES})` },
+  ...SESSION_OPTIONS,
+  json: jsonOption(CHANGE_JSON),
+} as const
+
+const ACT_OPTIONS = { ...SESSION_OPTION, json: jsonOption(CHANGE_JSON) } as const
 
 function sessionsFolder(): string {
   return join(cacheFolder(), 'kaynooo-page', 'sessions')
@@ -32,13 +47,23 @@ export function sessionName(given: string | undefined): string {
 
 /** What the session's daemon answers, undefined when no daemon listens under that name. */
 export async function ask(name: string, request: Command): Promise<Reply | undefined> {
+  const timeout = request.op === 'open' ? Math.max(REQUEST_TIMEOUT, (request.session.delay ?? 0) + 90_000) : REQUEST_TIMEOUT
+
   try {
-    const response = await fetch('http://page/', { unix: join(sessionsFolder(), `${name}.sock`), method: 'POST', body: JSON.stringify(request) })
+    const response = await fetch('http://page/', { unix: join(sessionsFolder(), `${name}.sock`), method: 'POST', body: JSON.stringify(request), signal: AbortSignal.timeout(timeout) })
 
     return await response.json() as Reply
   }
-  catch {
-    return undefined
+  catch (error) {
+    const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
+
+    if (code !== undefined && MISSING_SOCKET.has(code))
+      return undefined
+
+    if (error instanceof Error && error.name === 'TimeoutError')
+      fail(`session ${name} timed out after ${Math.round(timeout / 1000)}s`, 2)
+
+    fail(`session ${name} stopped answering`, 2, error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -49,8 +74,12 @@ export async function mustAsk(name: string, request: Command): Promise<Extract<R
   if (reply === undefined)
     fail(`no session ${name}`, 2, `page open <target>${name === 'default' ? '' : ` -s ${name}`} first`)
 
-  if (!reply.ok)
-    fail(reply.error, 1)
+  if (!reply.ok) {
+    if (reply.usage === true)
+      badUsage(reply.error)
+
+    fail(reply.error, reply.code ?? 1)
+  }
 
   return reply
 }
@@ -108,18 +137,11 @@ function report(change: Change, json: boolean): number {
 }
 
 export async function openSession(args: string[]): Promise<number> {
-  const OPTIONS = {
-    ...SESSION_OPTION,
-    width: { type: 'string', short: 'w', description: 'the viewport: W, WxH or WxH@2x (1440)' },
-    idle: { type: 'string', description: `minutes without a command before the session stops (${DEFAULT_IDLE_MINUTES})` },
-    ...SESSION_OPTIONS,
-    json: jsonOption(CHANGE_JSON),
-  } as const
   const { values, positionals: [given] } = parse(args, `page open <file|url>
 
 Opens the target in a session, a browser kept running for the commands after it: snapshot, click, fill, press, hover, select, check --session, state and close. Starts the session when none runs under that name; a running one keeps its page, cookies and storage and navigates, unless the viewport or the cookie, header, storage, dark, insecure or block options differ, which start a new page.
 Prints the URL the page is at, then the defects it has and the console and request errors it logged, one + line each. A session stops after --idle minutes without a command.
-Sessions are for HTML files and disposable test stacks, never an app someone is using.`, OPTIONS, {
+Sessions are for HTML files and disposable test stacks, never an app someone is using.`, OPEN_OPTIONS, {
     positionals: ['<file|url>'],
     exits: [[0, 'opened, nothing found'], [1, 'opened, a defect or error found'], [2, 'a usage error, or a target that would not load']],
     examples: [['page open login.html', 'starts the default session at 1440px'], ['page open http://localhost:4173/ -s phone -w 390x844@2x', 'a second session on a phone viewport']],
@@ -131,7 +153,7 @@ Sessions are for HTML files and disposable test stacks, never an app someone is 
     badUsage('-w takes one viewport in a session')
 
   const idle = wholeNumber(values.idle, 'idle', DEFAULT_IDLE_MINUTES, 1)
-  const request: Command = { op: 'open', url: targetOf(given, undefined).url, viewport: viewports[0]!, session: sessionOf(values, args, OPTIONS) }
+  const request: Command = { op: 'open', url: targetOf(given, undefined).url, viewport: viewports[0]!, session: sessionOf(values, args, OPEN_OPTIONS) }
   let reply = await ask(name, request)
 
   if (reply === undefined) {
@@ -191,10 +213,9 @@ const ACTIONS: Record<'click' | 'hover' | 'fill' | 'select' | 'press', { usage: 
 /** Runs one action in the session and prints what it changed: the URL when it moved, then + for what appeared and - for what went away. */
 export async function actOn(kind: keyof typeof ACTIONS, args: string[]): Promise<number> {
   const { usage, about, example, names } = ACTIONS[kind]
-  const OPTIONS = { ...SESSION_OPTION, json: jsonOption(CHANGE_JSON) } as const
   const { values, positionals } = parse(args, `${usage}
 
-${about}, waits for the page to settle, then prints the URL when it changed, + for each defect, console or request error that appeared and - for each defect gone. A ref comes from page snapshot.`, OPTIONS, { positionals: names, exits: ACT_EXITS, examples: [example] })
+${about}, waits for the page to settle, then prints the URL when it changed, + for each defect, console or request error that appeared and - for each defect gone. A ref comes from page snapshot.`, ACT_OPTIONS, { positionals: names, exits: ACT_EXITS, examples: [example] })
   const name = sessionName(values.session)
   const [first, second] = positionals as [string, string?]
   let action: Action = { kind: 'press', key: first }
