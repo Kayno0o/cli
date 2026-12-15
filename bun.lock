@@ -235,7 +235,7 @@
     },
     "packages/page": {
       "name": "@kaynooo/cli-page",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "bin": {
         "page": "./dist/cli.js",
       },
