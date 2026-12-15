@@ -1,6 +1,6 @@
 # page
 
-A page's layout defects measured in a browser, one line each, for Claude Code checking UI work it would otherwise judge from screenshots alone; and a built page diffed against its mockup.
+A page's layout defects measured in a browser, one line each, for Claude Code checking UI work it would otherwise judge from screenshots alone; a page driven step by step, each step reporting the defects it caused; and a built page diffed against its mockup.
 
 ```sh
 bun install -g @kaynooo/cli-page
@@ -13,6 +13,11 @@ bun install -g @kaynooo/cli-page
 | `page check <file\|url>...` | shoots each target full-page at every width, prints the PNG paths, then a `<target> <width>px <kind>` line per kind found with its defects under it, `<selector>: <measure>`, a repeated one counted once |
 | `page diff <mockup> <built>` | shoots both at every width and writes `<name>-side-<width>.png` (mockup left, built right) and `<name>-diff-<width>.png` (built faded, differing pixels red), the differing regions boxed and numbered on both and printed one line each |
 | `page shift <before> <after>` | pairs both pages' elements at every width and prints one line per cause of a change, `<after> <width>px <kind> <selector>: <change>, pushing <n> elements` |
+| `page open <target>` | opens the target in a session, a browser kept running for the commands after it, and prints the URL it is at and its defects, one `+` line each |
+| `page snapshot` | prints the session's page as its accessibility tree, each element with a ref such as `e5` |
+| `page click\|hover <ref\|selector>`, `page fill\|select <ref\|selector> <value>`, `page press <key>` | acts on the session's page, then prints the URL when it changed, `+` for each defect, console or request error that appeared and `-` for each defect gone |
+| `page state <file>` | writes the session's cookies and localStorage to a storage state file for `--storage-state` |
+| `page close` | stops the session and its browser |
 | `page pdf <target> [out.pdf]` | opens an HTML file or URL in Chromium, emulates `@media print` (or `screen` with `--screen`) with print backgrounds enabled, and writes a PDF (`<name>.pdf` in the current directory when `[out.pdf]` is omitted) |
 
 Targets are HTML files (a path or a `file://` URL, `#fragment` kept) or URLs already served: `page` never starts or builds an app. The viewports are 1440 and 400 unless `-w` says otherwise, each a width, `WxH` or `WxH@2x` (`-w 1280,768,390x844@2x`), 900px tall by default. Below 600px wide the page is laid out as a phone lays it out: touch, overlay scrollbars and the viewport meta honoured, so a page without one is 980px wide. Wider, it gets the classic scrollbars a desktop draws. PNGs go under `~/.cache/kaynooo-page` unless `-o <dir>` says otherwise.
@@ -47,6 +52,8 @@ What `check` reports:
 `pdf` defaults to `A4` portrait with `@media print` and print backgrounds enabled; pass `--format <A4|Letter|Legal|Tabloid|Ledger|A0..A6>`, `--landscape`, `--margin <css>` (1 to 4 CSS lengths in `mm`, `cm`, `in`, `px` or `0`, e.g. `12mm` or `"10mm 15mm"`), `--screen` (use `screen` media instead of `print`), `--dark`, `--wait-for`, `--delay`, or `--json`.
 
 What `shift` reports: `resized` with both sizes, `padding` (padding or border changed, size kept), `moved` (a margin say), `added` and `removed`. An element keeping its offset from its parent's content box or its gap to its previous sibling was pushed, so it gets no line and counts in the cause it follows; neither does a box resized by what changed inside it, or one whose width follows its parent's. A header grown 10px is one line, not one per element below it. Elements pair by id, then by tag with their text or accessible name, then by that text alone, when unique on both pages, then by tag in order under parents already paired: two builds of one page pair throughout, and a mockup against the built app pairs on its headings, labels and buttons, the rest showing up as added and removed.
+
+A session is named with `-s` (`default` otherwise) and holds one page at one viewport, `-w` taking a single one (1440 by default). `page open` takes the same page options as `check`. On a running session it navigates the page it has, keeping its cookies and storage, unless the viewport or the cookie, header, storage, dark, insecure or block options differ, which start a new page. Each session is a background process answering over a unix socket under `~/.cache/kaynooo-page/sessions`, and it stops after `--idle` minutes without a command (60). A ref comes from the last `page snapshot` and is refused once the page no longer has it. A click or hover whose target another element would take, a cookie banner say, is refused at once, naming what covers it. After each action the page settles (load, network idle for up to 2 seconds, fonts, running animations for up to 1 second) and is measured scrolled to the top left, as `check` measures. `page check -s <name>`, with no target, measures the page as the session left it, at its viewport, and reports the console and request errors logged since the session's last command. Actions exit 0 when nothing new was found, 1 when something was or the action was refused, and 2 on a usage error or no such session. Sessions are for HTML files and disposable test stacks.
 
 Chromium is never downloaded: `PAGE_CHROMIUM` when set, else the newest full build under `~/.cache/ms-playwright` (then its headless shell, which resolves fonts unlike a desktop browser), else `/usr/bin/chromium`, `chromium-browser`, `google-chrome-stable` or `brave`.
 

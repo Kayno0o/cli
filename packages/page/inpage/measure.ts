@@ -1421,3 +1421,44 @@ export function layoutBoxes(): LayoutBox[] {
 
   return boxes
 }
+
+/** What takes the click from the element marked `data-page-target` at its centre, scrolled to the middle of the window: unlike a check, a backdrop over the whole window counts, since the click would land on it. */
+export function coverOf(): string | undefined {
+  const target = document.querySelector('[data-page-target]')
+
+  target?.removeAttribute('data-page-target')
+
+  if (target === null)
+    return undefined
+
+  target.scrollIntoView({ block: 'center', inline: 'center' })
+
+  const rect = target.getClientRects()[0]
+
+  if (rect === undefined)
+    return undefined
+
+  const x = rect.left + rect.width / 2
+  const y = rect.top + rect.height / 2
+  const hit = x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight ? document.elementFromPoint(x, y) : null
+
+  if (hit === null || target.contains(hit) || hit.contains(target) || [...(target as HTMLInputElement).labels ?? []].some(label => label.contains(hit)))
+    return undefined
+
+  return describe(layerOf(hit))
+}
+
+async function ended(animation: Animation): Promise<void> {
+  // A cancelled animation rejects instead.
+  try {
+    await animation.finished
+  }
+  catch {}
+}
+
+/** Resolves once the finite animations and transitions running now have ended, or after `cap` milliseconds: a spinner loops forever. */
+export async function animationsDone(cap: number): Promise<void> {
+  const finite = document.getAnimations().filter(animation => animation.effect?.getComputedTiming().endTime !== Infinity)
+
+  await Promise.race([Promise.all(finite.map(ended)), new Promise(resolve => setTimeout(resolve, cap))])
+}

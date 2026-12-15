@@ -276,7 +276,7 @@ out show 1-40  # inspect lines 1-40 of the latest log
 
 ## page
 
-shoots HTML files or URLs at several widths in a local Chromium and reports their layout defects one line each, diffs a built page against its mockup, or prints a page to PDF. Package `page`.
+shoots HTML files or URLs at several widths in a local Chromium and reports their layout defects one line each, drives a page step by step reporting the defects each step caused, diffs a built page against its mockup, or prints a page to PDF. Package `page`.
 
 Instead of: reading screenshots by eye for overflow, squashed controls and fallback fonts, and one-off Playwright scripts shooting or printing a page
 
@@ -287,6 +287,7 @@ page check http://localhost:5173/ -w 1280,375 --perf
 page diff mockup.html http://localhost:5173/  # side-by-side and pixel-diff PNGs, differing regions boxed
 page shift before.html after.html  # what moved or resized, one line per cause
 page pdf invoice.html  # prints invoice.pdf via @media print
+page open login.html && page snapshot && page click e5  # drives a page step by step, each step reporting the defects it caused
 ```
 
 ## pick

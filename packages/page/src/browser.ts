@@ -296,11 +296,15 @@ export interface Loaded {
   landed: string
 }
 
-/** Opens the target at one viewport in the session, waits for load/wait-for/fonts, optionally scrolls, and runs any requested interactions. */
-export async function open(browser: Browser, url: string, viewport: ViewportSpec | number, session: Session, prepare?: (page: Page) => Promise<void>): Promise<Loaded> {
-  const spec: ViewportSpec = typeof viewport === 'number'
+function specOf(viewport: ViewportSpec | number): ViewportSpec {
+  return typeof viewport === 'number'
     ? { width: viewport, height: 900, scale: 1, suffix: String(viewport), label: `${viewport}px` }
     : viewport
+}
+
+/** A context at one viewport with the session's cookies, headers and blocked URLs, for pages of the target's site. */
+export async function newContext(browser: Browser, url: string, viewport: ViewportSpec | number, session: Session): Promise<BrowserContext> {
+  const spec = specOf(viewport)
   const context = await browser.newContext({
     viewport: { width: spec.width, height: spec.height },
     deviceScaleFactor: spec.scale,
@@ -329,9 +333,11 @@ export async function open(browser: Browser, url: string, viewport: ViewportSpec
   if (session.blocks.length > 0)
     await context.route(requested => matchesBlock(requested.href, session.blocks), async route => route.abort('blockedbyclient'))
 
-  const page = await context.newPage()
+  return context
+}
 
-  await prepare?.(page)
+/** Loads `url` in the page, waits for load/wait-for/fonts, optionally scrolls, and runs any requested interactions. */
+export async function load(page: Page, url: string, session: Session): Promise<void> {
   await page.goto(url, { waitUntil: 'load', timeout: 30_000 })
 
   if (session.waitFor !== undefined) {
@@ -367,6 +373,15 @@ export async function open(browser: Browser, url: string, viewport: ViewportSpec
 
   if (waitMs > 0)
     await page.waitForTimeout(waitMs)
+}
+
+/** Opens the target at one viewport in a context of its own, ready to measure. */
+export async function open(browser: Browser, url: string, viewport: ViewportSpec | number, session: Session, prepare?: (page: Page) => Promise<void>): Promise<Loaded> {
+  const context = await newContext(browser, url, viewport, session)
+  const page = await context.newPage()
+
+  await prepare?.(page)
+  await load(page, url, session)
 
   return { context, page, landed: page.url() }
 }

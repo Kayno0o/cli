@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Session</title>
+  <style>
+    body { font-family: sans-serif; margin: 0; padding: 24px; }
+    button, input, select { font: inherit; padding: 12px; }
+    #wide { display: none; width: 2000px; height: 40px; background: #eee; }
+    #wide.open { display: block; }
+    #under { position: fixed; left: 24px; bottom: 24px; }
+    #banner { position: fixed; left: 0; right: 0; bottom: 0; height: 120px; background: #fff; border-top: 1px solid #000; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Session</h1>
+    <label for="name">Name</label>
+    <input id="name">
+    <label for="size">Size</label>
+    <select id="size" onchange="console.warn(`size ${this.value}`)"><option value="s">Small</option><option value="l">Large</option></select>
+    <button id="open" onclick="document.querySelector('#wide').classList.add('open')">Open panel</button>
+    <button id="log" onclick="console.error('boom')">Log</button>
+    <a href="clean.html">Next page</a>
+    <button id="later" onclick="setTimeout(() => console.error('late'), 1000)">Later</button>
+    <div id="wide"></div>
+  </main>
+  <button id="under">Under</button>
+  <div id="banner"></div>
+  <script>
+    if (sessionStorage.getItem('seen') !== null)
+      console.warn('seen before')
+    sessionStorage.setItem('seen', '1')
+  </script>
+</body>
+</html>
