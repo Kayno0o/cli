@@ -134,10 +134,10 @@ describe('a page session', () => {
     expect(await page(['press', 'Tab'])).toEqual({ code: 0, out: 'ok: nothing new\n', err: '' })
   })
 
-  test('opening again with the same options keeps the page and its storage, and reports all defects fresh', async () => {
+  test('opening again with the same options keeps the page and its window name, and reports all defects fresh', async () => {
     const first = await page(['open', 'session.html'])
 
-    expect(first.out).toContain('+ console warning: seen before')
+    expect(first.out).toContain('+ overflow div#wide')
     expect(first.out).toContain('+ covered button#under')
     expect(first.code).toBe(1)
 
@@ -152,7 +152,7 @@ describe('a page session', () => {
   test('opening at another viewport starts a new page', async () => {
     const { out } = await page(['open', 'session.html', '-w', '400'])
 
-    expect(out).not.toContain('seen before')
+    expect(out).not.toContain('overflow')
     expect((await page(['check', '-s', 'default', '--only', 'overflow', '--no-shots'])).out).toBe('ok: no defect at 400px\n')
   })
 })

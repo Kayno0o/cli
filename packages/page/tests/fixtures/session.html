@@ -30,9 +30,10 @@
   <button id="under">Under</button>
   <div id="banner"></div>
   <script>
-    if (sessionStorage.getItem('seen') !== null)
-      console.warn('seen before')
-    sessionStorage.setItem('seen', '1')
+    // window.name outlives a reload of the tab: a second load of the page opens the panel.
+    if (window.name === 'seen')
+      document.querySelector('#wide').classList.add('open')
+    window.name = 'seen'
   </script>
 </body>
 </html>
