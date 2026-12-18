@@ -31,7 +31,7 @@ describe('page check', () => {
 
   // One run over every fixture, starting Chromium being the slow part.
   beforeAll(async () => {
-    const run = await page(['check', 'clean.html', 'webfont.html', 'scrollbar.html', 'no-viewport.html', 'covered-modal.html', 'covered-dialog.html', 'tap-target-links.html', ...BLANK_SCROLL.map(name => `blank-scroll-${name}.html`), ...KINDS.map(kind => `${kind}.html`), '-o', out, '--json'])
+    const run = await page(['check', 'clean.html', 'webfont.html', 'scrollbar.html', 'no-viewport.html', 'covered-modal.html', 'covered-dialog.html', 'console-frame.html', 'tap-target-links.html', ...BLANK_SCROLL.map(name => `blank-scroll-${name}.html`), ...KINDS.map(kind => `${kind}.html`), '-o', out, '--json'])
 
     code = run.code
     report = JSON.parse(run.out) as Report
@@ -50,6 +50,10 @@ describe('page check', () => {
 
   test('a clean page has nothing to report', () => {
     expect(lines('clean.html')).toEqual([])
+  })
+
+  test('a console call is reported once, one from a frame the page removed too, after the others', () => {
+    expect(lines('console-frame.html')).toEqual(['1440 console -: warning: main warning', '1440 console -: main error', '1440 console -: frame error'])
   })
 
   test('overflow names the element where the sideways scroll starts', () => {

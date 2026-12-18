@@ -1,4 +1,4 @@
-import type { DomBlockingResource, DomFinding, FontSample, InPagePerf, InPageResource, LayoutBox } from '../src/types'
+import type { ConsoleEntry, DomBlockingResource, DomFinding, FontSample, InPagePerf, InPageResource, LayoutBox } from '../src/types'
 
 // Runs in the page: src/inpage.ts sends this file's transpiled source with a call to one of its exports, so it may import types alone.
 
@@ -90,6 +90,58 @@ interface PerfState {
 declare global {
   var __pageShifts: ShiftState | undefined
   var __pagePerf: PerfState | undefined
+  var __pageConsole: ConsoleEntry[] | undefined
+}
+
+/** What Playwright's console event says of a call, spelled out so a message it never emitted compares equal to one it did. */
+function consoleText(args: unknown[]): string {
+  return args.map((arg) => {
+    if (typeof arg === 'string')
+      return arg
+
+    if (arg instanceof Error)
+      return arg.stack ?? String(arg)
+
+    if (Array.isArray(arg))
+      return `Array(${arg.length})`
+
+    return typeof arg === 'object' && arg !== null ? (arg.constructor?.name ?? 'Object') : String(arg)
+  }).join(' ')
+}
+
+/** Added before any script of every frame: records console.warn and console.error calls, which Playwright's console event drops when it does not know the frame or its context yet. */
+export function watchConsole(): void {
+  const own: ConsoleEntry[] = []
+  let sink = own
+
+  // A frame of the page's own origin writes to the top window's buffer, so a frame removed before the page is measured leaves its calls behind.
+  try {
+    const top = window.top as typeof globalThis | null
+
+    if (top !== null && top !== window && top.__pageConsole !== undefined)
+      sink = top.__pageConsole
+  }
+  catch {}
+
+  globalThis.__pageConsole = sink === own ? own : undefined
+
+  for (const [method, type] of [['warn', 'warning'], ['error', 'error']] as const) {
+    const original = console[method]
+
+    console[method] = function (...args: unknown[]): void {
+      try {
+        sink.push({ type, text: consoleText(args) })
+      }
+      catch {}
+
+      original.apply(this, args)
+    }
+  }
+}
+
+/** The console calls recorded since the last read, which empties the buffer. */
+export function drainConsole(): ConsoleEntry[] {
+  return globalThis.__pageConsole?.splice(0) ?? []
 }
 
 /** Added before the page loads: keeps the cumulative layout shift score (its worst session window) and the node that moved most in it. */

@@ -149,6 +149,14 @@ describe('a page session', () => {
     expect(second.code).toBe(1)
   })
 
+  test('a console line from a frame the page removes is reported once, however often the page is opened', async () => {
+    const first = await page(['open', 'console-frame.html'])
+    const second = await page(['open', 'console-frame.html'])
+
+    for (const opened of [first, second])
+      expect(opened.out.split('\n').filter(line => line.startsWith('+ console'))).toEqual(['+ console warning: main warning', '+ console main error', '+ console frame error'])
+  })
+
   test('opening at another viewport starts a new page', async () => {
     const { out } = await page(['open', 'session.html', '-w', '400'])
 

@@ -2,6 +2,12 @@
 
 export type DomKind = 'overflow' | 'tap-target' | 'padding' | 'wrap' | 'clip' | 'spill' | 'overlap' | 'text-size' | 'stretch' | 'double-border' | 'image' | 'layout-shift' | 'covered' | 'blank-scroll' | 'a11y' | 'head'
 
+/** A console.warn or console.error call the page recorded for itself. */
+export interface ConsoleEntry {
+  type: 'warning' | 'error'
+  text: string
+}
+
 export interface DomFinding {
   kind: DomKind
   selector: string

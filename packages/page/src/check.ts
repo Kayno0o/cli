@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { badUsage, cacheFolder, jsonOption, marked, parse, printJson, problem, role } from '@kaynooo/cli-kit'
 import { launch, open, redirectedTo, SESSION_OPTIONS, sessionOf, shoot, targetOf } from './browser'
-import { activeKinds, KINDS, listen, measureLoaded, ONCE, shortUrl } from './findings'
+import { activeKinds, drainConsole, KINDS, listen, measureLoaded, ONCE, shortUrl } from './findings'
 import { beforeLoad, inPage } from './inpage'
 import { CHECK_SESSION_OPTION, mustAsk, sessionName } from './live'
 import { buildPerfEntry, perfLines, trackNetwork } from './perf'
@@ -115,6 +115,7 @@ export async function check(args: string[]): Promise<number> {
           try {
             loaded = await open(browser, target.url, vp, session, async (page) => {
               listen(page, heard, session.blocks)
+              await beforeLoad(page, 'measure', 'watchConsole')
               await beforeLoad(page, 'measure', 'watchShifts')
 
               if (runPerf) {
@@ -139,6 +140,9 @@ export async function check(args: string[]): Promise<number> {
 
             // Measured before the shot: a full-page shot resizes the window and leaves it without its scrollbar.
             const measured = await measureLoaded(page, vp.width, active, ignores)
+
+            await drainConsole(page, heard)
+
             let perfEntry: PerfEntry | undefined
 
             if (runPerf && network !== undefined) {

@@ -7,7 +7,7 @@ import { dirname } from 'node:path'
 import process from 'node:process'
 import { Exit, UsageError } from '@kaynooo/cli-kit'
 import { launch, load, newContext, shoot } from './browser'
-import { KINDS, listen, measureLoaded } from './findings'
+import { drainConsole, KINDS, listen, measureLoaded } from './findings'
 import { beforeLoad, inPage } from './inpage'
 
 const REF = /^@?(e\d+)$/
@@ -96,6 +96,9 @@ async function measureAtTop(live: Live, active: ReadonlySet<string>, ignores: re
 
 async function changeOf(live: Live, from: string | undefined): Promise<Change> {
   const now = await measureAtTop(live, ALL_KINDS, [])
+
+  await drainConsole(live.page, live.heard)
+
   const before = new Set(live.last.map(keyOf))
   const after = new Set(now.map(keyOf))
   const url = live.page.url()
@@ -247,6 +250,7 @@ export async function serve(socket: string, idleMs: number): Promise<void> {
           const heard: Found[] = []
 
           listen(page, heard, request.session.blocks)
+          await beforeLoad(page, 'measure', 'watchConsole')
           await beforeLoad(page, 'measure', 'watchShifts')
           live = { context, page, viewport: request.viewport, key, heard, last: [] }
         }
@@ -257,6 +261,8 @@ export async function serve(socket: string, idleMs: number): Promise<void> {
         }
       }
       else {
+        // What the page recorded is read first, so a call heard by the event alone is not counted again against the next page's.
+        await drainConsole(live.page, live.heard)
         live.heard.length = 0
         live.last = []
       }
@@ -287,6 +293,8 @@ export async function serve(socket: string, idleMs: number): Promise<void> {
         mkdirSync(dirname(request.shot), { recursive: true })
         await shoot(live.page, request.shot)
       }
+
+      await drainConsole(live.page, live.heard)
 
       const heard: Found[] = []
       const kept: Found[] = []

@@ -25,3 +25,18 @@ export async function inPage<T>(page: Page, file: 'measure' | 'compare', name: s
 export async function beforeLoad(page: Page, file: 'measure' | 'compare', name: string): Promise<void> {
   await page.addInitScript({ content: `(() => {\n${await source(file)}\n${name}()\n})()` })
 }
+
+/** Calls one export of an inpage/ file in every frame the page has, skipping a frame that goes away meanwhile. */
+export async function inEveryFrame<T>(page: Page, file: 'measure' | 'compare', name: string): Promise<T[]> {
+  const expression = `(() => {\n${await source(file)}\nreturn ${name}()\n})()`
+  const results: T[] = []
+
+  for (const frame of page.frames()) {
+    try {
+      results.push(await frame.evaluate<T>(expression))
+    }
+    catch {}
+  }
+
+  return results
+}
