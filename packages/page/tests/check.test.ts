@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 const CLI = new URL('../src/cli.ts', import.meta.url).pathname
 const FIXTURES = new URL('fixtures/', import.meta.url).pathname
 const KINDS = ['overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered', 'blank-scroll']
-const BLANK_SCROLL = ['contained', 'hidden', 'transparent', 'empty', 'long', 'padding', 'contained-filter', 'nested', 'body-text', 'body-background', 'pseudo', 'smooth']
+const BLANK_SCROLL = ['contained', 'hidden', 'transparent', 'empty', 'long', 'padding', 'contained-filter', 'nested', 'body-text', 'body-background', 'pseudo', 'smooth', 'inner', 'inner-content']
 const temp = tempDirs()
 
 interface Report {
@@ -76,6 +76,11 @@ describe('page check', () => {
     expect(lines('blank-scroll-contained.html')).toEqual([])
     expect(lines('blank-scroll-contained-filter.html').map(line => line.replace(/\d+px past/, 'NNNpx past'))).toEqual(['1440', '400'].map(width => `${width} blank-scroll html: the page scrolls NNNpx past its last content into blank space, stretched by div.spacer`))
     expect(lines('blank-scroll.html').map(line => line.replace(/\d+px past/, 'NNNpx past'))).toEqual([`1440 blank-scroll html: ${span}`, `400 blank-scroll html: ${span}`])
+  })
+
+  test('a scroller other than the document scrolling into blank is named with what stretches it, one scrolling over real content is not', () => {
+    expect(lines('blank-scroll-inner.html').map(line => line.replace(/\d+px past/, 'NNNpx past'))).toEqual(['1440', '400'].map(width => `${width} blank-scroll div.root: the scroller scrolls NNNpx past its last content into blank space, stretched by span.sr-only (absolute, its containing block outside its scroller div#list)`))
+    expect(lines('blank-scroll-inner-content.html')).toEqual([])
   })
 
   test('an invisible, transparent or empty element holding the page open is named', () => {

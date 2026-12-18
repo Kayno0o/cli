@@ -1,0 +1,3 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>fixture</title><style>body{font-family:monospace;margin:0}.root{overflow-x:hidden;height:100vh}.head{position:relative;height:100vh}.panel{position:absolute;top:0;left:0;width:200px;height:100%}.list{overflow-y:auto;min-height:0;height:100%}.row{height:60px}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}</style>
+<div class="root"><div class="head"><div class="panel"><div class="list" id="list"></div></div></div></div>
+<script>document.getElementById('list').innerHTML = Array.from({ length: 40 }, (_, i) => `<div class="row">Row ${i}<span class="sr-only">Selected</span></div>`).join('')</script>

@@ -25,6 +25,7 @@ const SVG_DRAWABLE = 'path, circle, ellipse, rect, line, polyline, polygon, text
 const SVG_NON_RENDERED = 'defs, symbol, clipPath, mask, pattern, marker'
 // Blank below the last content past which a scroll is reported, the padding of the page's own wrappers being fine.
 const BLANK_SCROLL = 100
+const SCROLLING = /auto|scroll|overlay/
 const MEDIA = 'img, svg, canvas, video, iframe, object, embed, meter, progress, button, select, textarea, input:not([type="hidden"])'
 const OVERSIZED_MIN_WIDTH = 1000
 const OVERSIZED_RATIO = 3
@@ -620,17 +621,19 @@ function holdsAbsolute(style: CSSStyleDeclaration): boolean {
 
 // Where an element ends in the document, cut by the boxes clipping it; undefined for a fixed one, which does not scroll.
 // `escapes` is the scroller an absolutely positioned element sits in without its containing block being inside it, so the scroller neither clips it nor holds it.
-function reach(element: Element): { top: number, bottom: number, escapes?: Element } | undefined {
+// Inside a scroller, positions are measured in its own scrolled content, and the climb stops at it.
+function reach(element: Element, scroller?: Element): { top: number, bottom: number, escapes?: Element } | undefined {
   if (getComputedStyle(element).position === 'fixed')
     return undefined
 
+  const offset = scroller === undefined ? window.scrollY : scroller.scrollTop - scroller.getBoundingClientRect().top
   const rect = element.getBoundingClientRect()
-  const top = rect.top + window.scrollY
-  let bottom = rect.bottom + window.scrollY
+  const top = rect.top + offset
+  let bottom = rect.bottom + offset
   let escapes: Element | undefined
   let pending = getComputedStyle(element).position === 'absolute'
 
-  for (let at = element.parentElement; at !== null && at !== document.body && at !== document.documentElement; at = at.parentElement) {
+  for (let at = element.parentElement; at !== null && at !== scroller && at !== document.body && at !== document.documentElement; at = at.parentElement) {
     const style = getComputedStyle(at)
 
     if (style.position === 'fixed')
@@ -646,7 +649,7 @@ function reach(element: Element): { top: number, bottom: number, escapes?: Eleme
     pending = style.position === 'absolute'
 
     if (style.overflowY !== 'visible')
-      bottom = Math.min(bottom, at.getBoundingClientRect().bottom + window.scrollY)
+      bottom = Math.min(bottom, at.getBoundingClientRect().bottom + offset)
   }
 
   return escapes === undefined ? { top, bottom } : { top, bottom, escapes }
@@ -667,27 +670,46 @@ function paintsPseudo(element: Element): boolean {
   })
 }
 
-// Blank scroll: the document scrolls further than its last painted content (text, media, a control, a border or a background) reaches, what stretches it being named.
+// Blank scroll: the document or an inner scroller scrolls further than its last painted content (text, media, a control, a border or a background) reaches, what stretches it being named.
 function blankScroll(range: Range): DomFinding[] {
   const root = document.scrollingElement ?? document.documentElement
-  const height = root.scrollHeight
+  const scrollers = [...document.body.querySelectorAll('*')].filter(element => element !== root && !ignored(element) && element.clientHeight > 0 && element.scrollHeight > element.clientHeight + BLANK_SCROLL && SCROLLING.test(getComputedStyle(element).overflowY))
+
+  return [undefined, ...scrollers].flatMap(scroller => blankIn(range, scroller) ?? [])
+}
+
+function blankIn(range: Range, scroller?: Element): DomFinding | undefined {
+  const holder = scroller ?? document.scrollingElement ?? document.documentElement
+  const height = holder.scrollHeight
   // A phone zooms a page wider than the window out, which makes the window taller in CSS pixels.
-  const view = Math.max(root.clientHeight, window.innerHeight)
+  const view = scroller === undefined ? Math.max(holder.clientHeight, window.innerHeight) : holder.clientHeight
 
   if (height <= view + BLANK_SCROLL)
-    return []
+    return undefined
 
   const { scrollX, scrollY } = window
+  const scrolled = holder.scrollTop
   const pageBackdrop = defaultBackdrop()
-  const elements = [document.body, ...document.body.querySelectorAll('*')].filter(element => !ignored(element))
+  const elements = scroller === undefined ? [document.body, ...document.body.querySelectorAll('*')] : [...scroller.querySelectorAll('*')]
   const stretchers: { element: Element, bottom: number, escapes?: Element }[] = []
   let painted = 0
 
   // A sticky footer sits at its place in the flow only once the page is scrolled to its end.
-  window.scrollTo({ top: height, behavior: 'instant' })
+  if (scroller === undefined)
+    window.scrollTo({ top: height, behavior: 'instant' })
+  else
+    scroller.scrollTop = height
 
-  for (const element of elements) {
-    const reached = reach(element)
+  // The scroller's own text is content too, its box is not.
+  if (scroller !== undefined) {
+    const own = textExtent(scroller, range)
+
+    if (own !== undefined)
+      painted = own.bottom + scroller.scrollTop - scroller.getBoundingClientRect().top
+  }
+
+  for (const element of elements.filter(element => !ignored(element))) {
+    const reached = reach(element, scroller)
     const rect = element.getBoundingClientRect()
 
     if (reached === undefined || (rect.width === 0 && rect.height === 0))
@@ -706,15 +728,18 @@ function blankScroll(range: Range): DomFinding[] {
     const text = textExtent(element, range)
 
     if (text !== undefined)
-      painted = Math.max(painted, Math.min(text.bottom + window.scrollY, reached.bottom))
+      painted = Math.max(painted, Math.min(text.bottom + (scroller === undefined ? window.scrollY : scroller.scrollTop - scroller.getBoundingClientRect().top), reached.bottom))
   }
 
-  window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' })
+  if (scroller === undefined)
+    window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' })
+  else
+    scroller.scrollTop = scrolled
 
   const blank = height - Math.max(painted, view)
 
   if (blank <= BLANK_SCROLL)
-    return []
+    return undefined
 
   const named = stretchers
     .filter(({ element }) => !stretchers.some(other => other.element !== element && element.contains(other.element)))
@@ -722,7 +747,7 @@ function blankScroll(range: Range): DomFinding[] {
     .slice(0, 3)
     .map(({ element, escapes }) => escapes === undefined ? describe(element) : `${describe(element)} (absolute, its containing block outside its scroller ${describe(escapes)})`)
 
-  return [{ kind: 'blank-scroll', selector: 'html', message: `the page scrolls ${Math.round(blank)}px past its last content into blank space${named.length === 0 ? '' : `, stretched by ${named.join(', ')}`}` }]
+  return { kind: 'blank-scroll', selector: scroller === undefined ? 'html' : describe(scroller), message: `${scroller === undefined ? 'the page' : 'the scroller'} scrolls ${Math.round(blank)}px past its last content into blank space${named.length === 0 ? '' : `, stretched by ${named.join(', ')}`}` }
 }
 
 // Clip: text cut by the box hiding what runs past it, an ellipsis included, with no title giving it whole; a 1px visually-hidden box is meant to hide.
