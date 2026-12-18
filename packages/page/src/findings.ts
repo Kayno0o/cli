@@ -30,10 +30,7 @@ function consoleFinding(type: string, text: string): Found | undefined {
     return { kind: 'console', message: text }
 
   // Frameworks warn through the console, Vue on a bad prop or a hydration mismatch say.
-  if (type === 'warning')
-    return { kind: 'console', message: `warning: ${text}` }
-
-  return undefined
+  return type === 'warning' ? { kind: 'console', message: `warning: ${text}` } : undefined
 }
 
 function take(counts: Map<string, number>, key: string): boolean {

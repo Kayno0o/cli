@@ -126,15 +126,15 @@ export function watchConsole(): void {
   globalThis.__pageConsole = sink === own ? own : undefined
 
   for (const [method, type] of [['warn', 'warning'], ['error', 'error']] as const) {
-    const original = console[method]
+    const original = console[method].bind(console)
 
-    console[method] = function (...args: unknown[]): void {
+    console[method] = (...args: unknown[]): void => {
       try {
         sink.push({ type, text: consoleText(args) })
       }
       catch {}
 
-      original.apply(this, args)
+      original(...args)
     }
   }
 }
