@@ -41,8 +41,8 @@ describe('errorLines', () => {
     expect(found?.line).not.toContain('zq81vkw0pLm')
   })
 
-  test.each(['0x10', '1e1', '0'])('refuses --lines %s, which is not a plain whole number from 1', (lines) => {
-    expect(dlog(['--lines', lines])).rejects.toThrow('--lines takes a whole number from 1')
+  test.each(['0x10', '1e1', '0'])('refuses --lines %s, which is not a plain whole number from 1', async (lines) => {
+    await expect(dlog(['--lines', lines])).rejects.toThrow('--lines takes a whole number from 1')
   })
 
   test('strips colour codes and cuts a very long line', () => {
@@ -64,8 +64,8 @@ describe('errorLines with another filter', () => {
     expect(errorLines(log, 5, undefined, /\b5\d\d\b/).map(each => each.line)).toEqual(['GET /x 503'])
   })
 
-  test('refuses a --grep that is not a regex', () => {
-    expect(dlog(['--grep', '('])).rejects.toThrow('--grep')
+  test('refuses a --grep that is not a regex', async () => {
+    await expect(dlog(['--grep', '('])).rejects.toThrow('--grep')
   })
 })
 

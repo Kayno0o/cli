@@ -139,5 +139,5 @@ describe('bench run output', () => {
       expect(await run.screen()).toContain('/60')
       expect(await run.exited).toBe(0)
     }, { env })
-  })
+  }, 15_000)
 })

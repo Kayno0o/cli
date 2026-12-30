@@ -161,7 +161,7 @@ describe('runCommand', () => {
   })
 
   test('throws when the command cannot start', async () => {
-    expect(runCommand(['/no/such/command'])).rejects.toThrow()
+    await expect(runCommand(['/no/such/command'])).rejects.toThrow()
   })
 
   test('ends the whole process group on a timeout, grandchildren included', async () => {

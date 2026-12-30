@@ -115,7 +115,7 @@ describe('readInput', () => {
   })
 
   test('refuses a missing file', async () => {
-    expect(readInput('/no/such/file')).rejects.toThrow(new Exit('no file /no/such/file', 2))
+    await expect(readInput('/no/such/file')).rejects.toThrow(new Exit('no file /no/such/file', 2))
   })
 })
 
