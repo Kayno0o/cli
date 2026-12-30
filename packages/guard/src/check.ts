@@ -1,9 +1,10 @@
+import type { TrackedEnv } from '@kaynooo/cli-env/guard'
 import type { Manager, Mismatch, Pinned } from '@kaynooo/cli-pkg/guard'
 import type { GuardConfig } from './config'
 import { sqlViolation } from '@kaynooo/cli-db/guard'
-import { isSearchCommand, reachesEnvFile, touchingPieces, USE_EV, USE_EV_SEARCH } from '@kaynooo/cli-env/guard'
+import { isSearchCommand, reachesEnvFile, touchingPieces, USE_EV, USE_EV_GIT, USE_EV_SEARCH } from '@kaynooo/cli-env/guard'
 import { commitMessageViolation, TRAILERS, USE_GC } from '@kaynooo/cli-git/message'
-import { commandsRun, parentDir, replacePieces } from '@kaynooo/cli-kit/shell'
+import { commandsRun, parentDir, parseCommand, replacePieces } from '@kaynooo/cli-kit/shell'
 import { shouldWrap, wrap } from '@kaynooo/cli-out/wrap'
 import { addedPackages, bareCommand, installRequests, LOCKFILES, mismatchFor } from '@kaynooo/cli-pkg/guard'
 import { commitSources, inlineMessage, isStdin } from './commit'
@@ -29,8 +30,8 @@ export interface Context {
   // A file's text, null when it cannot be read.
   read: (path: string) => string | null
   exists: (path: string) => boolean
-  // Whether the repository tracks an env file, which a diff or a log would print.
-  hasTrackedEnv?: boolean
+  // The env files the repository tracks, which a diff or a log would print.
+  trackedEnv?: TrackedEnv
   // Optional guard overrides (otherwise loaded from config.json(c) + upward .kaynooo/guard.json).
   config?: Partial<GuardConfig>
   // Told of a rule that threw, whose command is then refused.
@@ -178,10 +179,13 @@ export async function checkCommand(command: string, context: Context): Promise<V
   add('commit', commit === null ? null : `${commit} ${USE_GC}`)
   add('sql', await guarded('sql', async () => first(await Promise.all(run.map(async each => sqlViolation(each, readSql))))))
   add('env', await guarded('env', () => {
-    const touching = run.flatMap(each => touchingPieces(each, { hasTrackedEnv: context.hasTrackedEnv === true }))
+    const touching = run.flatMap(each => touchingPieces(each, { trackedEnv: context.trackedEnv ?? [] }))
 
     if (touching.length === 0)
       return null
+
+    if (touching.some(piece => parseCommand(piece.command).program === 'git'))
+      return `${USE_EV} ${USE_EV_GIT}`
 
     return touching.some(isSearchCommand) ? `${USE_EV} ${USE_EV_SEARCH}` : USE_EV
   }))

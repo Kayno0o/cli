@@ -112,9 +112,49 @@ export function dumpsEnvironment(program: string, args: readonly string[], token
   return program === '' && tokens.some(token => basename(token.replace(OPENER, '')) === 'env')
 }
 
-// Whether a git command prints the content of a tracked env file: a patch or a search with no pathspec leaving env files out.
-export function printsTrackedEnv(program: string, args: readonly string[]): boolean {
-  if (program !== 'git')
+// The env files a repository tracks, relative to the folder the command runs in, or `anywhere` when the command moves elsewhere first.
+export type TrackedEnv = readonly string[] | 'anywhere'
+
+// A path git is given with nothing to expand but its wildcards, so what it covers can be told: no variable, `{a,b}` list, `:(magic)`, escape or `~`.
+const PLAIN_PATH = /^[\w@.+\-/*?[\] ]+$/
+const WILDCARD = /[*?[]/
+// `<revision>:<path>`, which prints that one file; `:/text` is a commit searched by its message.
+const BLOB = /^[\w@.~^/{}$+-]*:(?!\/)[\w@.+\-/ ]+$/
+// Options printing more than the paths given, git taking them abbreviated: files it does not track, submodules, a commit's whole diff, a file under its former names.
+const GIT_WIDER = /^--(?:no-in|unt|rec|sub|full-d|fol)/
+const NO_PAGER = new Set(['--no-pager', '-P'])
+const SHELL_OPENERS = new Set(['{', '!', 'if', 'then', 'else', 'elif', 'while', 'until', 'do'])
+
+// Whether a path or wildcard git is given can cover one of the env files; one it cannot place counts as covering them.
+function coversEnv(path: string, tracked: readonly string[]): boolean {
+  if (!PLAIN_PATH.test(path) || path.startsWith('/') || path.split('/').includes('..'))
+    return true
+
+  const clean = path.split('/').filter(part => part !== '' && part !== '.').join('/')
+  const wildcard = clean.search(WILDCARD)
+
+  // git's wildcards cross folders, so all that counts is what precedes the first one
+  if (wildcard !== -1)
+    return tracked.some(file => file.startsWith(clean.slice(0, wildcard)))
+
+  return clean === '' || tracked.some(file => file === clean || file.startsWith(`${clean}/`))
+}
+
+// Whether the paths after `--` keep a git command away from every tracked env file. Only a plain `git` call is trusted: `xargs` adds words, `env -C` and an assigned `GIT_DIR` change what the paths are relative to.
+function staysOffEnv(rest: readonly string[], tokens: readonly string[], tracked: TrackedEnv): boolean {
+  const separator = rest.indexOf('--')
+  const paths = rest.slice(separator + 1)
+  const isPlainGit = tokens.find(token => !SHELL_OPENERS.has(token)) === 'git'
+
+  if (tracked === 'anywhere' || separator === -1 || paths.length === 0 || !isPlainGit || rest.some(arg => GIT_WIDER.test(arg)))
+    return false
+
+  return !paths.some(path => coversEnv(path, tracked))
+}
+
+// Whether a git command prints the content of a tracked env file: a patch or a search whose paths may cover one.
+export function printsTrackedEnv(program: string, args: readonly string[], tokens: readonly string[], tracked: TrackedEnv): boolean {
+  if (program !== 'git' || tracked.length === 0)
     return false
 
   const at = args.findIndex((arg, i) => !arg.startsWith('-') && !GIT_VALUE_OPTIONS.has(args[i - 1] ?? ''))
@@ -122,6 +162,12 @@ export function printsTrackedEnv(program: string, args: readonly string[]): bool
   const rest = args.slice(at + 1)
 
   if (!GIT_PATCHES.has(name) || rest.some(arg => GIT_EXCLUDE.test(arg)))
+    return false
+
+  if (name === 'show' && rest.length > 0 && rest.every(arg => BLOB.test(arg)) && !tokens.includes('xargs'))
+    return false
+
+  if (args.slice(0, at).every(arg => NO_PAGER.has(arg)) && staysOffEnv(rest, tokens, tracked))
     return false
 
   if (name === 'grep')

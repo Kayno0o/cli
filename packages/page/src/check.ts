@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { badUsage, cacheFolder, jsonOption, marked, parse, printJson, problem, role } from '@kaynooo/cli-kit'
 import { launch, open, redirectedTo, SESSION_OPTIONS, sessionOf, shoot, targetOf } from './browser'
-import { activeKinds, KINDS, listen, measureLoaded, ONCE, shortUrl } from './findings'
+import { activeKinds, drainConsole, KINDS, listen, measureLoaded, ONCE, shortUrl } from './findings'
 import { beforeLoad, inPage } from './inpage'
 import { CHECK_SESSION_OPTION, mustAsk, sessionName } from './live'
 import { buildPerfEntry, perfLines, trackNetwork } from './perf'
@@ -19,7 +19,7 @@ const EXITS: ExitRow[] = [[0, 'nothing found'], [1, 'a defect was found'], [2, '
 const USAGE = `page check <file|url>...
 
 Opens each HTML file or URL in a local Chromium at every viewport (parallel contexts per target), writes a full-page PNG per viewport (into the cache folder by default, or into --out; skip with --no-shots) and prints its path, then a <target> <width>px <kind> line per kind found with its defects under it.
-Kinds: redirect, overflow, console, request, font, contrast, tap-target, padding, wrap, clip, spill, overlap, text-size, stretch, double-border, image (broken or oversized raster, broken/empty inline svg), layout-shift, covered (a control another element takes the click from), blank-scroll (the document scrolls past its last painted content: the blank height and the elements stretching it, an absolute one whose containing block lies outside the scroller holding it first; content inside a shadow tree counts as blank), a11y (missing img alt, unlabeled inputs, nameless buttons/links, skipped headings, multiple h1, duplicate ids, broken #anchor links), head (missing title, non-UTF-8 charset, missing or zoom-blocking viewport, empty meta description).
+Kinds: redirect, overflow, console, request, font, contrast, tap-target, padding, wrap, clip, spill, overlap, text-size, stretch, double-border, image (broken or oversized raster, broken/empty inline svg), layout-shift, covered (a control another element takes the click from), blank-scroll (the document or any inner scroller scrolls past its last painted content, an inner one named by its selector: the blank height and the elements stretching it, an absolute one whose containing block lies outside the scroller holding it first; content inside a shadow tree counts as blank), a11y (missing img alt, unlabeled inputs, nameless buttons/links, skipped headings, multiple h1, duplicate ids, broken #anchor links), head (missing title, non-UTF-8 charset, missing or zoom-blocking viewport, empty meta description).
 Viewports take W, WxH, or WxH@2x (default: 1440,400). Use --perf to also report Navigation Timing (TTFB, DCL, Load), LCP, CLS, asset transfer weight and render-blocking resources. Use --dark, -k/--insecure, --scroll, --block <pattern>, --ignore <selector>, --wait-for <selector>, --delay <ms>, and ordered --click/--hover/--fill/--focus to inspect interactive or dark-mode states.
 With --session and no target, measures the page a session holds as it stands, at the session's viewport, after the steps page open and the actions took it through; console and request errors are those since the session's last command.
 Chromium comes from PAGE_CHROMIUM, ~/.cache/ms-playwright or /usr/bin, never downloaded.
@@ -115,6 +115,7 @@ export async function check(args: string[]): Promise<number> {
           try {
             loaded = await open(browser, target.url, vp, session, async (page) => {
               listen(page, heard, session.blocks)
+              await beforeLoad(page, 'measure', 'watchConsole')
               await beforeLoad(page, 'measure', 'watchShifts')
 
               if (runPerf) {
@@ -139,6 +140,9 @@ export async function check(args: string[]): Promise<number> {
 
             // Measured before the shot: a full-page shot resizes the window and leaves it without its scrollbar.
             const measured = await measureLoaded(page, vp.width, active, ignores)
+
+            await drainConsole(page, heard)
+
             let perfEntry: PerfEntry | undefined
 
             if (runPerf && network !== undefined) {

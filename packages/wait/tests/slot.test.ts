@@ -15,7 +15,8 @@ let dir = ''
 let started: Subprocess[] = []
 
 function slot(args: string[]): Subprocess<'ignore', 'pipe', 'pipe'> {
-  const child = Bun.spawn([process.execPath, CLI, ...args], { cwd: dir, env: { ...process.env, SLOT_DIR: join(dir, 'state') }, stdout: 'pipe', stderr: 'pipe' })
+  // An empty HOME hides the Claude session the tests run under, which would name its holders instead of their pid.
+  const child = Bun.spawn([process.execPath, CLI, ...args], { cwd: dir, env: { ...process.env, HOME: dir, CLAUDE_CONFIG_DIR: undefined, SLOT_DIR: join(dir, 'state') }, stdout: 'pipe', stderr: 'pipe' })
 
   started.push(child)
 

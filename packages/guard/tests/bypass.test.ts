@@ -377,7 +377,52 @@ describe('env reads', () => {
     'git diff -- . \':!.env\'',
     'git grep KEY -- \':(exclude).env\'',
     'git status',
-  ], {}, { hasTrackedEnv: true })
+  ], {}, { trackedEnv: ['.env'] })
+
+  // the repository tracks api/.env: git may print what cannot hold it
+  cases('env', [
+    'git grep KEY',
+    'git grep KEY api/src',
+    'git grep KEY --',
+    'git grep KEY HEAD -- api',
+    'git grep KEY -- api/src ./api/',
+    'git grep KEY -- .',
+    'git grep KEY -- \'*.php\'',
+    'git grep KEY -- \'api/*\'',
+    'git grep KEY -- api/src/../.env.local',
+    'git grep KEY -- api/src/..',
+    'git grep KEY -- /work/repo/api',
+    'git grep KEY -- $DIR',
+    'git grep KEY -- api/{src,tests}',
+    'git grep KEY -- \':(top)api\'',
+    'git grep --untracked KEY -- client',
+    'git grep --no-index KEY -- client',
+    'git log -p --full-diff -- client',
+    'git -C api grep KEY -- src',
+    'GIT_DIR=../other/.git git grep KEY -- src',
+    'echo api | xargs git grep KEY -- client',
+    'echo HEAD | xargs git show HEAD:api/src/A.php',
+    'git show HEAD:api/.env',
+    'git show HEAD:api/src/A.php HEAD',
+    'git show \':/fix the login\'',
+    'git show -S a:b',
+    'git show HEAD -- api',
+    'git diff HEAD:api/src/A.php',
+  ], [
+    'git grep -n KEY release/v1.39.0 -- api/src client/app',
+    'git grep KEY -- ./api/src/',
+    'git grep KEY -- \'api/src/*.php\'',
+    '{ git grep KEY -- api/src | head; } < /dev/null',
+    'git --no-pager diff HEAD~1 -- client',
+    'git log -p -- api/src',
+    'git show HEAD -- client',
+    'git show HEAD:api/src/A.php',
+    'git -C ../other show release/v1.39.0:api/src/A.php',
+    'git show HEAD:a.ts HEAD~1:a.ts',
+    'for r in a b; do git show $r:api/src/A.php; done',
+  ], {}, { trackedEnv: ['api/.env'] })
+
+  cases('env', ['git grep KEY -- api/src'], ['git show HEAD:api/src/A.php', 'git diff --stat'], {}, { trackedEnv: 'anywhere' })
 
   test('checks the paths of the file tools, globs included', () => {
     for (const path of ['.envrc', '.e*', '.en?', '.{e,}nv', '**/.env.*', 'api/.env']) {
@@ -516,6 +561,14 @@ describe('hook', () => {
 
     expect(denies(await hook('pre-tool-use', tool('Bash', { command: 'git diff' }), tracked))).toBe(true)
     expect(denies(await hook('pre-tool-use', tool('Bash', { command: 'git diff --stat' }), tracked))).toBe(false)
+    expect(denies(await hook('pre-tool-use', tool('Bash', { command: 'git diff -- src' }), tracked))).toBe(false)
+  })
+
+  test('compares no path with the tracked env files once the command moves to another folder or repository', async () => {
+    const tracked = machine({}, { run: async () => Promise.resolve({ code: 0, text: 'api/.env\0' }) })
+
+    for (const command of ['cd api && git diff -- .env.d src', 'sh -c \'cd api; git grep KEY -- src\'', 'export GIT_WORK_TREE=api; git grep KEY -- src'])
+      expect(denies(await hook('pre-tool-use', tool('Bash', { command }), tracked))).toBe(true)
   })
 })
 

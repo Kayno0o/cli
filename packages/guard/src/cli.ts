@@ -11,7 +11,7 @@ import { badUsage, fail, jsonOption, parse, printHeader, printJson, readInput, r
 import { extractProgram, parseSince, readAuditEvents, recordAuditEvent, renderAuditLog, renderAuditStats, summarizeAuditEvents } from './audit'
 import { checkCommand, checkPath } from './check'
 import { loadGuardConfig } from './config'
-import { checkPackages, commandPrintsTrackedEnv, EVENTS, hook } from './hook'
+import { checkPackages, EVENTS, hook, trackedEnvOf } from './hook'
 import { RULES } from './rules'
 
 const checkUsage = `guard check [options] [<command> | -]: checks a shell command against the rules and names the route to take instead of each one it breaks
@@ -84,7 +84,7 @@ async function check(args: string[]): Promise<number> {
     canSub: Bun.which('sub') !== null,
     read: readText,
     exists: existsSync,
-    hasTrackedEnv: await commandPrintsTrackedEnv(command, cwd, run),
+    trackedEnv: await trackedEnvOf(command, cwd, run),
     config: guardConfig,
   }
   const verdict: Verdict = await checkCommand(command, context)

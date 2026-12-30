@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>fixture</title><style>body{font-family:monospace;margin:16px}</style>
+<body>
+<p>Text.</p>
+<script>
+  // Playwright never hears a console call from a frame gone before it knew the frame, the stand-in for one lost under load.
+  console.warn("main warning")
+  const frame = document.createElement("iframe")
+  document.body.append(frame)
+  const gone = frame.contentWindow
+  frame.remove()
+  gone.console.error("frame error")
+  console.error("main error")
+</script>

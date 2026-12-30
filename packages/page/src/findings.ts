@@ -1,11 +1,11 @@
 import type { Page } from 'playwright-core'
 import type { Finding } from './report'
-import type { DomFinding } from './types'
+import type { ConsoleEntry, DomFinding } from './types'
 import { measureContrast } from '@kaynooo/audit-engine/contrast'
 import { badUsage } from '@kaynooo/cli-kit'
 import { matchesBlock, PHONE_WIDTH } from './browser'
 import { fontFindings } from './fonts'
-import { inPage } from './inpage'
+import { inEveryFrame, inPage } from './inpage'
 
 export const KINDS = ['redirect', 'overflow', 'console', 'request', 'font', 'contrast', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered', 'blank-scroll', 'a11y', 'head'] as const
 const DOM_KINDS = new Set(['overflow', 'tap-target', 'padding', 'wrap', 'clip', 'spill', 'overlap', 'text-size', 'stretch', 'double-border', 'image', 'layout-shift', 'covered', 'blank-scroll', 'a11y', 'head'])
@@ -20,15 +20,44 @@ export function shortUrl(url: string): string {
   return url.length > URL_CAP ? `${url.slice(0, URL_CAP - 3)}...` : url
 }
 
+// What each page's console event and its in-page buffer reported of a call, so a call both saw is reported once whichever came first.
+const heardByEvent = new WeakMap<Page, Map<string, number>>()
+const heardByBuffer = new WeakMap<Page, Map<string, number>>()
+
+function consoleFinding(type: string, text: string): Found | undefined {
+  // A console line about a failed resource repeats the request finding.
+  if (type === 'error' && !text.startsWith('Failed to load resource'))
+    return { kind: 'console', message: text }
+
+  // Frameworks warn through the console, Vue on a bad prop or a hydration mismatch say.
+  return type === 'warning' ? { kind: 'console', message: `warning: ${text}` } : undefined
+}
+
+function take(counts: Map<string, number>, key: string): boolean {
+  const count = counts.get(key) ?? 0
+
+  if (count === 0)
+    return false
+
+  counts.set(key, count - 1)
+
+  return true
+}
+
 /** Gathers the page's console errors and warnings and failed requests into `into`; a console line about a failed resource repeats the request one, so it is left out. */
 export function listen(page: Page, into: Found[], blocks: readonly string[]): void {
-  page.on('console', (message) => {
-    if (message.type() === 'error' && !message.text().startsWith('Failed to load resource'))
-      into.push({ kind: 'console', message: message.text() })
+  const byEvent = new Map<string, number>()
 
-    // Frameworks warn through the console, Vue on a bad prop or a hydration mismatch say.
-    if (message.type() === 'warning')
-      into.push({ kind: 'console', message: `warning: ${message.text()}` })
+  heardByEvent.set(page, byEvent)
+  heardByBuffer.set(page, new Map())
+  page.on('console', (message) => {
+    const found = consoleFinding(message.type(), message.text())
+
+    if (found === undefined || take(heardByBuffer.get(page)!, found.message))
+      return
+
+    byEvent.set(found.message, (byEvent.get(found.message) ?? 0) + 1)
+    into.push(found)
   })
   page.on('pageerror', error => into.push({ kind: 'console', message: `uncaught ${error.name}: ${error.message}` }))
   page.on('requestfailed', (request) => {
@@ -102,5 +131,26 @@ export async function measureLoaded(page: Page, width: number, active: ReadonlyS
   finally {
     if (ignores.length > 0)
       await inPage(page, 'measure', 'unmarkIgnored')
+  }
+}
+
+/** Adds to `into` the console calls the page recorded for itself that Playwright's console event has not reported, which it drops now and then under load. */
+export async function drainConsole(page: Page, into: Found[]): Promise<void> {
+  const byEvent = heardByEvent.get(page)
+  const byBuffer = heardByBuffer.get(page)
+
+  if (byEvent === undefined || byBuffer === undefined)
+    return
+
+  for (const entries of await inEveryFrame<ConsoleEntry[]>(page, 'measure', 'drainConsole')) {
+    for (const { type, text } of entries) {
+      const found = consoleFinding(type, text)
+
+      if (found === undefined || take(byEvent, found.message))
+        continue
+
+      byBuffer.set(found.message, (byBuffer.get(found.message) ?? 0) + 1)
+      into.push(found)
+    }
   }
 }
