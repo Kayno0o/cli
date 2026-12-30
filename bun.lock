@@ -292,7 +292,7 @@
     },
     "packages/req": {
       "name": "@kaynooo/cli-req",
-      "version": "0.2.2",
+      "version": "0.3.0",
       "bin": {
         "req": "./dist/cli.js",
       },
