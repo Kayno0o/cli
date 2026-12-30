@@ -45,7 +45,7 @@
     },
     "packages/check": {
       "name": "@kaynooo/cli-check",
-      "version": "0.28.2",
+      "version": "0.29.0",
       "bin": {
         "check": "./dist/cli.js",
         "j": "./dist/j-cli.js",
