@@ -50,19 +50,27 @@ export function escapeControls(text: string): string {
 export function distance(a: string, b: string): number {
   const left = [...a]
   const right = [...b]
-  let before: number[] = []
-  let previous = Array.from({ length: right.length + 1 }, (_, index) => index)
+  const cols = right.length + 1
+  let before = new Int32Array(cols)
+  let previous = new Int32Array(cols)
 
-  for (const [i, x] of left.entries()) {
-    const current = [i + 1]
+  for (let j = 0; j < cols; j++)
+    previous[j] = j
 
-    for (const [j, y] of right.entries()) {
-      let cost = Math.min((previous[j + 1] ?? 0) + 1, (current[j] ?? 0) + 1, (previous[j] ?? 0) + (x === y ? 0 : 1))
+  for (let i = 0; i < left.length; i++) {
+    const x = left[i]!
+    const current = new Int32Array(cols)
+
+    current[0] = i + 1
+
+    for (let j = 0; j < right.length; j++) {
+      const y = right[j]!
+      let cost = Math.min(previous[j + 1]! + 1, current[j]! + 1, previous[j]! + (x === y ? 0 : 1))
 
       if (i > 0 && j > 0 && x === right[j - 1] && left[i - 1] === y)
-        cost = Math.min(cost, (before[j - 1] ?? 0) + 1)
+        cost = Math.min(cost, before[j - 1]! + 1)
 
-      current.push(cost)
+      current[j + 1] = cost
     }
 
     before = previous

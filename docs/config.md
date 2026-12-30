@@ -10,7 +10,7 @@ Every file below is optional, nothing is assumed without it. User config lives i
 | `theme` (or legacy `theme.json`) | every bin | `preset`, `colors`, `glyphs`, `accents`, `gradient`, `bins`: see [Theme](#theme) |
 | `ft` (or legacy `ft.json`, `~/.config/ft/config.json`) | `ft` | `remoteHost`: ssh host; `concurrency`: max concurrent forge API calls |
 | `db` (or legacy `db.json`, `~/.config/db/config.json`) | `db` | `allowedHosts`: non-local hosts `db` may connect to |
-| `cli` (or legacy `doctor` / `doctor.json`) | `cli` | `forgeHosts`: extra hosts accepted for the forge login check; `concurrency`: registry check concurrency |
+| `cli` (or legacy `doctor` / `doctor.json`) | `cli` | `forgeHosts`: extra hosts accepted for the forge login check; `concurrency`: registry check concurrency; `aot`: compile installed bins locally with Bun 1.5 `--no-compile-runtime` AOT (`cli aot`) |
 | `pkg` (or legacy `pkg.json`, `.pkgrc.json`) | `pkg` | `licenses`, `blockSeverity`, `minAge`, `concurrency`, `trusted` |
 | `repos` (or legacy `repos.json`) | `ws repos` | `skip`: repository names left out; `concurrency`: repo scan concurrency |
 | `audit` (or legacy `audit.json`) | `ws audit` | `concurrency`: concurrent repo audits |

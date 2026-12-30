@@ -270,8 +270,15 @@ function applyPreset(theme: Theme, name: unknown, warn: (message: string) => voi
 
   const preset = PRESETS[name]!
 
-  Object.assign(theme.colors, preset.colors)
-  Object.assign(theme.glyphs, preset.glyphs)
+  if (preset.colors !== undefined) {
+    for (const [key, value] of Object.entries(preset.colors))
+      theme.colors[key as keyof Theme['colors']] = value
+  }
+
+  if (preset.glyphs !== undefined) {
+    for (const [key, value] of Object.entries(preset.glyphs))
+      theme.glyphs[key as keyof Theme['glyphs']] = value
+  }
 
   if (preset.accents !== undefined)
     theme.accents = [...preset.accents]

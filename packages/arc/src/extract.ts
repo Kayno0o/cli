@@ -464,8 +464,15 @@ async function runExtract(file: string, cwd: string, overwrite: boolean, sharedP
 
     if (nativeLoneGzip) {
       try {
-        if (srcSize <= MAX_NATIVE_BYTES) {
-          const out = Bun.gunzipSync(await Bun.file(resolved).bytes())
+        // Stream to disk whenever the compressed file or gzip ISIZE trailer exceeds the in-memory cap so high-ratio bombs stay bounded in RAM.
+        const useInMemory = srcSize <= 2 * 1024 * 1024
+        const raw = useInMemory ? await Bun.file(resolved).bytes() : undefined
+        const trailerSize = raw !== undefined && raw.byteLength >= 18
+          ? new DataView(raw.buffer, raw.byteOffset + raw.byteLength - 4, 4).getUint32(0, true)
+          : Number.POSITIVE_INFINITY
+
+        if (raw !== undefined && trailerSize <= MAX_NATIVE_BYTES) {
+          const out = Bun.gunzipSync(raw)
 
           await Bun.write(partial, out)
         }

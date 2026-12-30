@@ -2,6 +2,7 @@
 
 import process from 'node:process'
 import { runCli } from '@kaynooo/cli-kit'
+import { aot } from './commands/aot'
 import { config, configEdit, configGet, configInit, configSet, configUnset } from './commands/config'
 import { completions, find, list } from './commands/discover'
 import { add, manage, remove, update } from './commands/manage'
@@ -9,7 +10,7 @@ import { stats } from './commands/stats'
 import { theme } from './commands/theme'
 import { main as doctor } from './doctor'
 
-export { add, completions, config, configEdit, configGet, configInit, configSet, configUnset, find, list, manage, remove, stats, theme, update }
+export { add, aot, completions, config, configEdit, configGet, configInit, configSet, configUnset, find, list, manage, remove, stats, theme, update }
 
 if (import.meta.main) {
   process.exitCode = await runCli({
@@ -23,6 +24,7 @@ if (import.meta.main) {
       add: { summary: 'install @kaynooo/cli-* packages (or hooks) by name or all', run: async args => add(args) },
       remove: { summary: 'uninstall @kaynooo/cli-* packages (or hooks) by name', run: async args => remove(args) },
       update: { summary: 'update installed packages, dl commands and completions', run: async args => update(args) },
+      aot: { summary: 'compile installed bins locally with Bun 1.5 --no-compile-runtime AOT for faster startup', run: async args => aot(args) },
       manage: { summary: 'interactively check to install and uncheck to remove packages', run: async args => manage(args) },
       doctor: { summary: 'checks this host\'s install of the bins, one line per check, the command that fixes a failing one beside it', run: async args => doctor(args) },
       find: { summary: 'picks a bin on a terminal and shows its help; the default of a bare cli', run: async args => find(args) },

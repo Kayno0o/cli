@@ -1,6 +1,7 @@
 import type { Host } from '../checks'
 import process from 'node:process'
 import { jsonOption, marked, parse, printJson, writeErr } from '@kaynooo/cli-kit'
+import { aotEnabled, hasAotShims } from '../aot'
 import { isInstalled, runChecks, TOOLS } from '../checks'
 import { main as doctor, printOutcome, printResults } from '../doctor'
 import { convergeFixes } from '../fix'
@@ -46,6 +47,7 @@ export async function update(args: string[], host: Host = hostHere()): Promise<n
     ...installedPkgs,
     'completions',
     'dead-bins',
+    ...aotEnabled(host) || hasAotShims(host) ? ['aot'] : [],
     ...values.offline !== true && isInstalled(host, '@kaynooo/cli-dl') ? ['dl-bins'] : [],
   ]
 

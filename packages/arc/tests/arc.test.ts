@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { join } from 'node:path'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { describe, expect, test } from 'bun:test'
+import { gunzipBounded, readNativeArchive, zipUncompressedBytes } from '../src/browse'
 import { parse7z, parseRar, parseZip } from '../src/entries'
 import { extractArchive } from '../src/extract'
 import { byteProgress, ratioSummary } from '../src/proc'
@@ -1045,5 +1046,108 @@ describe.skipIf(!GNU)('UX, reliability and --json', () => {
     expect(deleted.code).toBe(0)
     expect(JSON.parse(deleted.out)).toMatchObject({ deleted: true })
     expect(existsSync(folder)).toBe(false)
+  })
+})
+
+function makeDeflatedZip(entries: { name: string, data: Uint8Array<ArrayBuffer> }[]): Uint8Array {
+  const enc = new TextEncoder()
+  const localParts: Uint8Array[] = []
+  const centralParts: Uint8Array[] = []
+  let offset = 0
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name)
+    const compressed = Bun.deflateSync(entry.data)
+    const crc = crc32(entry.data)
+    const local = new DataView(new ArrayBuffer(30))
+
+    local.setUint32(0, 0x04034B50, true)
+    local.setUint16(4, 20, true)
+    local.setUint16(8, 8, true)
+    local.setUint16(12, 0x5421, true)
+    local.setUint32(14, crc, true)
+    local.setUint32(18, compressed.byteLength, true)
+    local.setUint32(22, entry.data.byteLength, true)
+    local.setUint16(26, nameBytes.byteLength, true)
+    localParts.push(new Uint8Array(local.buffer), nameBytes, compressed)
+
+    const central = new DataView(new ArrayBuffer(46))
+
+    central.setUint32(0, 0x02014B50, true)
+    central.setUint16(4, 20, true)
+    central.setUint16(6, 20, true)
+    central.setUint16(10, 8, true)
+    central.setUint16(14, 0x5421, true)
+    central.setUint32(16, crc, true)
+    central.setUint32(20, compressed.byteLength, true)
+    central.setUint32(24, entry.data.byteLength, true)
+    central.setUint16(28, nameBytes.byteLength, true)
+    central.setUint32(42, offset, true)
+    centralParts.push(new Uint8Array(central.buffer), nameBytes)
+
+    offset += 30 + nameBytes.byteLength + compressed.byteLength
+  }
+
+  const centralSize = centralParts.reduce((sum, part) => sum + part.byteLength, 0)
+  const eocd = new DataView(new ArrayBuffer(22))
+
+  eocd.setUint32(0, 0x06054B50, true)
+  eocd.setUint16(8, entries.length, true)
+  eocd.setUint16(10, entries.length, true)
+  eocd.setUint32(12, centralSize, true)
+  eocd.setUint32(16, offset, true)
+
+  return Buffer.concat([...localParts, ...centralParts, new Uint8Array(eocd.buffer)])
+}
+
+describe('Zip-bomb uncompressed-size guard', () => {
+  test('zipUncompressedBytes sums declared entry sizes and rejects non-zip or truncated data', () => {
+    const zip = makeDeflatedZip([
+      { name: 'a.txt', data: new TextEncoder().encode('alpha') },
+      { name: 'zeros.bin', data: new Uint8Array(2 * 1024 * 1024) },
+    ])
+
+    expect(zip.byteLength).toBeLessThan(16 * 1024)
+    expect(zipUncompressedBytes(zip)).toBe(5 + 2 * 1024 * 1024)
+    expect(zipUncompressedBytes(new TextEncoder().encode('not a zip archive at all'))).toBeUndefined()
+    expect(zipUncompressedBytes(zip.subarray(0, 20))).toBeUndefined()
+  })
+
+  test('gunzipBounded returns bytes at the cap and aborts when uncompressed output exceeds it', async () => {
+    const payload = new Uint8Array(256 * 1024)
+    const gz = Bun.gzipSync(payload)
+    const exact = await gunzipBounded(new Response(gz).body!, payload.byteLength)
+
+    expect(exact?.byteLength).toBe(payload.byteLength)
+
+    const over = await gunzipBounded(new Response(gz).body!, payload.byteLength - 1)
+
+    expect(over).toBeUndefined()
+  })
+
+  test('readNativeArchive skips Bun.Archive when zip or tar.gz uncompressed size exceeds the cap', async () => {
+    const root = temp()
+    const zipPath = join(root, 'bomb.zip')
+    const tgzPath = join(root, 'bomb.tar.gz')
+    const twoMiB = new Uint8Array(2 * 1024 * 1024)
+
+    writeFileSync(zipPath, makeDeflatedZip([
+      { name: 'note.txt', data: new TextEncoder().encode('hello') },
+      { name: 'zeros.bin', data: twoMiB },
+    ]))
+
+    const tarBytes = Buffer.concat([
+      tarBlock('note.txt', new TextEncoder().encode('hello')),
+      tarBlock('zeros.bin', twoMiB),
+      new Uint8Array(1024),
+    ])
+
+    writeFileSync(tgzPath, Bun.gzipSync(tarBytes))
+
+    expect(await readNativeArchive(zipPath, 1024 * 1024)).toBeUndefined()
+    expect((await readNativeArchive(zipPath, 3 * 1024 * 1024))?.has('note.txt')).toBe(true)
+
+    expect(await readNativeArchive(tgzPath, 1024 * 1024)).toBeUndefined()
+    expect((await readNativeArchive(tgzPath, 3 * 1024 * 1024))?.has('note.txt')).toBe(true)
   })
 })

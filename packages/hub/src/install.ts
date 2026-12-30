@@ -1,10 +1,13 @@
 import type { Choice } from '@kaynooo/cli-kit/prompt'
 import type { Host } from './checks'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import process from 'node:process'
 import { badUsage, isInteractive, paint, saveWorkspace, userConfigPath, workspaceChosen, writeErr } from '@kaynooo/cli-kit'
 import { checklist, completePath, confirm, input } from '@kaynooo/cli-kit/prompt'
+import { aotEnabled, pruneAotBins } from './aot'
 import { ABOUT, HOOKS_REQUIRES, NEEDS } from './catalog'
-import { firstLine, hooksWiring, isInstalled, MARKETPLACE, TOOLS } from './checks'
+import { aotShimTarget, binDir, declaredBins, firstLine, hooksWiring, isInstalled, MARKETPLACE, TOOLS } from './checks'
 
 // What `cli add` / `cli manage` can add: a package, or the Claude Code hooks plugin that calls guard.
 export interface Candidate {
@@ -113,8 +116,21 @@ export function packageCandidates(host: Host, mode: 'add' | 'remove'): [string, 
 }
 
 // The names of the checks that follow what was installed.
-function checksFor(packages: readonly string[], plugin: boolean): string[] {
-  return [...packages.map(name => name.slice(name.indexOf('/') + 1)), ...plugin ? ['hooks'] : [], 'needs', 'completions', ...packages.includes('@kaynooo/cli-forge') ? ['forge'] : []]
+function checksFor(host: Host, packages: readonly string[], plugin: boolean): string[] {
+  return [...packages.map(name => name.slice(name.indexOf('/') + 1)), ...plugin ? ['hooks'] : [], 'needs', 'completions', ...aotEnabled(host) ? ['aot'] : [], ...packages.includes('@kaynooo/cli-forge') ? ['forge'] : []]
+}
+
+function cleanupRemovedAot(host: Host, bins: readonly string[]): void {
+  const dir = binDir(host)
+
+  for (const bin of bins) {
+    const binPath = join(dir, bin)
+
+    if (aotShimTarget(binPath) !== undefined)
+      rmSync(binPath, { force: true })
+  }
+
+  pruneAotBins(host, bins)
 }
 
 // Every candidate in a checklist with the installed ones checked: what is checked and was not gets installed, what was checked and is not any more gets removed. Undefined once cancelled.
@@ -255,6 +271,7 @@ export async function install(host: Host, options: InstallOptions, recheck: (onl
   }
 
   if (removing.packages.length > 0) {
+    const removedBins = removing.packages.flatMap(name => declaredBins(host, name, TOOLS[name] ?? []))
     const ran = await host.run(uninstall)
 
     if (ran.code !== 0) {
@@ -262,6 +279,8 @@ export async function install(host: Host, options: InstallOptions, recheck: (onl
 
       return 1
     }
+
+    cleanupRemovedAot(host, removedBins)
   }
 
   if (removing.plugin && host.which('claude') === null) {
@@ -279,7 +298,7 @@ export async function install(host: Host, options: InstallOptions, recheck: (onl
 
   console.log('\nafter the install:')
 
-  const code = await recheck(checksFor(planned.packages, planned.plugin))
+  const code = await recheck(checksFor(host, planned.packages, planned.plugin))
 
   return planned.blocked.length > 0 ? 1 : code
 }
@@ -328,6 +347,7 @@ export async function remove(host: Host, options: RemoveOptions): Promise<number
     return 0
 
   if (removing.packages.length > 0) {
+    const removedBins = removing.packages.flatMap(name => declaredBins(host, name, TOOLS[name] ?? []))
     const ran = await host.run(uninstall)
 
     if (ran.code !== 0) {
@@ -335,6 +355,8 @@ export async function remove(host: Host, options: RemoveOptions): Promise<number
 
       return 1
     }
+
+    cleanupRemovedAot(host, removedBins)
   }
 
   if (removing.plugin && host.which('claude') === null) {

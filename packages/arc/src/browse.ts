@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync } fr
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import process from 'node:process'
-import { badUsage, Exit, fail, formatSize, jsonOption, paint, parse, printJson, tree, wholeNumber } from '@kaynooo/cli-kit'
+import { badUsage, fail, formatSize, jsonOption, paint, parse, printJson, tree, wholeNumber } from '@kaynooo/cli-kit'
 import { progressLine } from '@kaynooo/cli-kit/progress'
 import { assertSafeEntries, cleanPath, formatOf, readEntries, tarFlags, under, zipPattern } from './entries'
 import { byteProgress, probe } from './proc'
@@ -12,11 +12,199 @@ import { streamTar } from './tar-stream'
 
 const MAX_GREP_BYTES = 16 * 1024 * 1024
 const MAX_NATIVE_ARCHIVE_BYTES = 32 * 1024 * 1024
+const MAX_NATIVE_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
+const ZIP_EOCD_SIG = 0x06054B50
+const ZIP_CD_SIG = 0x02014B50
+const ZIP64_LOCATOR_SIG = 0x07064B50
+const ZIP64_EOCD_SIG = 0x06064B50
+const UINT16_MAX = 0xFFFF
+const UINT32_MAX = 0xFFFFFFFF
 
 function isNativeArchive(archive: string): boolean {
   const lower = archive.toLowerCase()
 
   return lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.tar.gz') || lower.endsWith('.tgz')
+}
+
+// Sums uncompressed entry sizes from a ZIP central directory without decompressing, returning undefined for invalid or truncated ZIPs.
+export function zipUncompressedBytes(bytes: Uint8Array): number | undefined {
+  const len = bytes.byteLength
+
+  if (len < 22)
+    return undefined
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, len)
+  const minPos = Math.max(0, len - 22 - UINT16_MAX)
+  let eocdPos = -1
+
+  for (let pos = len - 22; pos >= minPos; pos--) {
+    if (view.getUint32(pos, true) === ZIP_EOCD_SIG && pos + 22 + view.getUint16(pos + 20, true) === len) {
+      eocdPos = pos
+
+      break
+    }
+  }
+
+  if (eocdPos === -1)
+    return undefined
+
+  let entryCount = view.getUint16(eocdPos + 10, true)
+  let cdSize = view.getUint32(eocdPos + 12, true)
+  let cdOffset = view.getUint32(eocdPos + 16, true)
+
+  if (entryCount === UINT16_MAX || cdSize === UINT32_MAX || cdOffset === UINT32_MAX) {
+    const locatorPos = eocdPos - 20
+
+    if (locatorPos < 0 || view.getUint32(locatorPos, true) !== ZIP64_LOCATOR_SIG)
+      return undefined
+
+    const zip64Pos = Number(view.getBigUint64(locatorPos + 8, true))
+
+    if (!Number.isSafeInteger(zip64Pos) || zip64Pos < 0 || zip64Pos + 56 > locatorPos || view.getUint32(zip64Pos, true) !== ZIP64_EOCD_SIG)
+      return undefined
+
+    entryCount = Number(view.getBigUint64(zip64Pos + 32, true))
+    cdSize = Number(view.getBigUint64(zip64Pos + 40, true))
+    cdOffset = Number(view.getBigUint64(zip64Pos + 48, true))
+  }
+
+  if (!Number.isSafeInteger(cdOffset) || !Number.isSafeInteger(cdSize) || cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > eocdPos)
+    return undefined
+
+  let total = 0
+  let pos = cdOffset
+  const cdEnd = cdOffset + cdSize
+
+  for (let i = 0; i < entryCount; i++) {
+    if (pos + 46 > cdEnd || view.getUint32(pos, true) !== ZIP_CD_SIG)
+      return undefined
+
+    const compressed = view.getUint32(pos + 20, true)
+    let uncompressed = view.getUint32(pos + 24, true)
+    const nameLen = view.getUint16(pos + 28, true)
+    const extraLen = view.getUint16(pos + 30, true)
+    const commentLen = view.getUint16(pos + 32, true)
+    const extraStart = pos + 46 + nameLen
+    const nextPos = extraStart + extraLen + commentLen
+
+    if (nextPos > cdEnd)
+      return undefined
+
+    if (uncompressed === UINT32_MAX) {
+      let extraPos = extraStart
+      const extraEnd = extraStart + extraLen
+      let resolved: number | undefined
+
+      while (extraPos + 4 <= extraEnd) {
+        const headerId = view.getUint16(extraPos, true)
+        const fieldSize = view.getUint16(extraPos + 2, true)
+
+        if (extraPos + 4 + fieldSize > extraEnd)
+          return undefined
+
+        if (headerId === 0x0001 && fieldSize >= 8) {
+          resolved = Number(view.getBigUint64(extraPos + 4, true))
+
+          break
+        }
+
+        extraPos += 4 + fieldSize
+      }
+
+      if (resolved === undefined || !Number.isSafeInteger(resolved))
+        return undefined
+
+      uncompressed = resolved
+    }
+
+    // Reject entries whose local-file size or total overflows safe bounds.
+    if (compressed < 0 || uncompressed < 0)
+      return undefined
+
+    total += uncompressed
+
+    if (!Number.isSafeInteger(total))
+      return Number.MAX_SAFE_INTEGER
+
+    pos = nextPos
+  }
+
+  return total
+}
+
+// Decompresses a gzip stream up to `maxBytes`, aborting early if uncompressed output exceeds the cap.
+export async function gunzipBounded(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array | undefined> {
+  const reader = stream.pipeThrough(new DecompressionStream('gzip') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>).getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+
+      if (done)
+        break
+
+      total += value.byteLength
+
+      if (total > maxBytes) {
+        await reader.cancel()
+
+        return undefined
+      }
+
+      chunks.push(value)
+    }
+  }
+  finally {
+    reader.releaseLock()
+  }
+
+  if (chunks.length === 1)
+    return chunks[0]!
+
+  const out = new Uint8Array(total)
+  let offset = 0
+
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+
+  return out
+}
+
+// Loads a small archive into memory with Bun.Archive only when both compressed and uncompressed sizes fit within safe limits.
+export async function readNativeArchive(archive: string, maxUncompressedBytes = MAX_NATIVE_UNCOMPRESSED_BYTES): Promise<Map<string, File> | undefined> {
+  if (!isNativeArchive(archive) || !existsSync(archive))
+    return undefined
+
+  const stat = statSync(archive)
+
+  if (!stat.isFile() || stat.size > MAX_NATIVE_ARCHIVE_BYTES)
+    return undefined
+
+  const lower = archive.toLowerCase()
+
+  try {
+    if (lower.endsWith('.zip')) {
+      const bytes = await Bun.file(archive).bytes()
+      const total = zipUncompressedBytes(bytes)
+
+      return total === undefined || total > maxUncompressedBytes ? undefined : await new Bun.Archive(bytes).files()
+    }
+
+    if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
+      const tarBytes = await gunzipBounded(Bun.file(archive).stream(), maxUncompressedBytes)
+
+      return tarBytes === undefined ? undefined : await new Bun.Archive(tarBytes).files()
+    }
+
+    return stat.size > maxUncompressedBytes ? undefined : await new Bun.Archive(Bun.file(archive)).files()
+  }
+  catch {
+    return undefined
+  }
 }
 
 async function readEntriesWithProgress(archive: string): Promise<Entry[]> {
@@ -188,33 +376,24 @@ export async function cat(args: string[]): Promise<number> {
   const [archive, file] = positionals
   const target = cleanPath(file)
 
-  if (isNativeArchive(archive) && existsSync(archive)) {
-    const stat = statSync(archive)
+  const files = await readNativeArchive(archive)
 
-    if (stat.isFile() && stat.size <= MAX_NATIVE_ARCHIVE_BYTES) {
-      try {
-        const files = await new Bun.Archive(Bun.file(archive)).files()
-        const matched = [...files.entries()].find(([raw]) => !raw.endsWith('/') && cleanPath(raw.replaceAll('\\', '/')) === target)
+  if (files !== undefined) {
+    const matched = [...files.entries()].find(([raw]) => !raw.endsWith('/') && cleanPath(raw.replaceAll('\\', '/')) === target)
 
-        if (matched !== undefined) {
-          await Bun.write(Bun.stdout, await matched[1].bytes())
+    if (matched !== undefined) {
+      await Bun.write(Bun.stdout, await matched[1].bytes())
 
-          return 0
-        }
-
-        const isDir = [...files.keys()].some((raw) => {
-          const normalized = cleanPath(raw.replaceAll('\\', '/'))
-
-          return normalized === target || normalized.startsWith(`${target}/`)
-        })
-
-        return isDir ? fail(`'${target}' is a folder, arc ls lists it`, 1) : fail(`no '${target}' in '${archive}'`, 1)
-      }
-      catch (error) {
-        if (error instanceof Exit)
-          throw error
-      }
+      return 0
     }
+
+    const isDir = [...files.keys()].some((raw) => {
+      const normalized = cleanPath(raw.replaceAll('\\', '/'))
+
+      return normalized === target || normalized.startsWith(`${target}/`)
+    })
+
+    return isDir ? fail(`'${target}' is a folder, arc ls lists it`, 1) : fail(`no '${target}' in '${archive}'`, 1)
   }
 
   const entries = await readEntriesWithProgress(archive)
@@ -318,17 +497,10 @@ async function grepTarArchive(archive: string, base: string, matcher: (line: str
 }
 
 async function grepNativeArchive(archive: string, prefix: string, checkSafety: boolean, matcher: (line: string) => boolean, filesOnly: boolean, hits: GrepHit[], matchedFiles: Set<string>): Promise<boolean> {
-  if (statSync(archive).size > MAX_NATIVE_ARCHIVE_BYTES)
-    return false
+  const files = await readNativeArchive(archive)
 
-  let files: Map<string, File>
-
-  try {
-    files = await new Bun.Archive(Bun.file(archive)).files()
-  }
-  catch {
+  if (files === undefined)
     return false
-  }
 
   if (checkSafety)
     assertSafeEntries([...files.keys()].map(raw => ({ raw, kind: raw.endsWith('/') ? 'dir' as const : 'file' as const })))

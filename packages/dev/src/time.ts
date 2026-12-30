@@ -1,3 +1,5 @@
+import process from 'node:process'
+
 export interface Zoned {
   local: string
   utc: string
@@ -5,11 +7,22 @@ export interface Zoned {
 
 const UNITS = [['d', 86_400_000], ['h', 3_600_000], ['m', 60_000], ['s', 1000]] as const
 const DURATION_UNIT_MS = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const
+const FORMATTERS = new Map<string, Intl.DateTimeFormat>()
+
+function formatterFor(timeZone: string | undefined): Intl.DateTimeFormat {
+  const key = timeZone ?? `__local__:${process.env.TZ ?? ''}`
+  let formatter = FORMATTERS.get(key)
+
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'longOffset' })
+    FORMATTERS.set(key, formatter)
+  }
+
+  return formatter
+}
 
 function parts(ms: number, timeZone: string | undefined): Record<string, string> {
-  const formatter = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'longOffset' })
-
-  return Object.fromEntries(formatter.formatToParts(new Date(ms)).map(part => [part.type, part.value]))
+  return Object.fromEntries(formatterFor(timeZone).formatToParts(new Date(ms)).map(part => [part.type, part.value]))
 }
 
 // `2024-05-06 08:09:10 +02:00` in the zone (the host's when undefined), `UTC` for UTC.
@@ -25,10 +38,10 @@ export function zoned(ms: number, timeZone?: string): Zoned {
 }
 
 // The zone's offset from UTC in milliseconds at that instant.
-function offsetAt(ms: number, timeZone: string | undefined): number {
+export function offsetAt(ms: number, timeZone: string | undefined): number {
   const p = parts(ms, timeZone)
 
-  return Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second)) - Math.floor(ms / 1000) * 1000
+  return Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second)) - Math.floor(ms / 1000) * 1000
 }
 
 // A duration in its two largest units: `2h 30m`, `45s`, `0s`.

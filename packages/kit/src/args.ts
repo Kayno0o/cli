@@ -167,11 +167,19 @@ export function applyOutput(color: string | undefined, plain: boolean | undefine
   }
 }
 
+const HELP_OPTION = { type: 'boolean', short: 'h', description: 'show this help' } as const
+
 // Parses a command's arguments; on --help, prints its help and throws HelpShown, which ends the command with exit 0.
 export function parse<const T extends Options, const Names extends readonly string[] = string[]>(args: string[], usage: string, options: T, settings: ParseSettings<Names> = {}) {
   // A command's own --color or --plain is its own to read.
-  const output = Object.fromEntries(Object.entries(OUTPUT_OPTIONS).filter(([name]) => !(name in options))) as Omit<typeof OUTPUT_OPTIONS, keyof T>
-  const all = { ...options, ...output, help: { type: 'boolean', short: 'h', description: 'show this help' } } as const
+  const ownColor = !('color' in options)
+  const ownPlain = !('plain' in options)
+  const all = {
+    ...options,
+    ...(ownColor ? { color: OUTPUT_OPTIONS.color } : {}),
+    ...(ownPlain ? { plain: OUTPUT_OPTIONS.plain } : {}),
+    help: HELP_OPTION,
+  } as T & Omit<typeof OUTPUT_OPTIONS, keyof T> & { readonly help: typeof HELP_OPTION }
 
   const listing = listed(all, settings.allowNegative === true)
 
@@ -210,7 +218,7 @@ export function parse<const T extends Options, const Names extends readonly stri
   if (ctx !== undefined)
     ctx.json = values.json === true
 
-  applyOutput('color' in output ? values.color as string | undefined : undefined, 'plain' in output ? values.plain as boolean | undefined : undefined)
+  applyOutput(ownColor ? values.color as string | undefined : undefined, ownPlain ? values.plain as boolean | undefined : undefined)
 
   if (values.help === true) {
     const columns = takesControlCodes(process.stdout) ? process.stdout.columns : undefined

@@ -1,4 +1,5 @@
-import { formatZoned } from './time'
+import process from 'node:process'
+import { formatZoned, offsetAt } from './time'
 
 export interface CronSchedule {
   expression: string
@@ -151,35 +152,93 @@ function describeFields(min: ParsedField, hour: ParsedField, dom: ParsedField, m
   return parts.join(' ')
 }
 
-function matchesDay(date: Date, dom: ParsedField, dow: ParsedField): boolean {
-  const dayOfMonth = dom.values.has(date.getUTCDate())
-  const dayOfWeek = dow.values.has(date.getUTCDay())
-
-  if (dom.wildcard && dow.wildcard)
-    return true
-
-  if (dom.wildcard)
-    return dayOfWeek
-
-  if (dow.wildcard)
-    return dayOfMonth
-
-  // Standard Vixie cron: when both DOM and DOW are restricted, either matches.
-  return dayOfMonth || dayOfWeek
+function canonicalField(field: ParsedField): string {
+  return field.wildcard ? '*' : [...field.values].sort((a, b) => a - b).join(',')
 }
 
-function zonedDateParts(ms: number, timeZone: string | undefined): { year: number, month: number, day: number, hour: number, minute: number, dow: number } {
-  const formatter = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short' })
-  const map = Object.fromEntries(formatter.formatToParts(new Date(ms)).map(part => [part.type, part.value]))
-  const dow = DAYS.indexOf((map.weekday ?? 'Sun').slice(0, 3).toUpperCase())
+// Maps a wall-clock timestamp (encoded as UTC ms) into a real UTC instant in `timeZone`, returning undefined for non-existent spring-forward gaps.
+function resolveWallTime(wallMs: number, timeZone: string, afterUtcMs: number): number | undefined {
+  const first = wallMs - offsetAt(wallMs, timeZone)
+  const settled = wallMs - offsetAt(first, timeZone)
 
-  return {
-    year: Number(map.year),
-    month: Number(map.month),
-    day: Number(map.day),
-    hour: Number(map.hour) % 24,
-    minute: Number(map.minute),
-    dow: dow === -1 ? 0 : dow,
+  if (settled + offsetAt(settled, timeZone) !== wallMs)
+    return undefined
+
+  // On a fall-back overlap, prefer the earlier UTC occurrence when it is still strictly after `afterUtcMs`.
+  const earlier = wallMs - offsetAt(settled - 7_200_000, timeZone)
+
+  if (earlier < settled && earlier > afterUtcMs && earlier + offsetAt(earlier, timeZone) === wallMs)
+    return earlier
+
+  return settled > afterUtcMs ? settled : undefined
+}
+
+function nextRunsUtc(canonical: string, count: number, fromUtc: number, maxMs: number, timeZone: string | undefined): number[] {
+  const previousTz = process.env.TZ
+  const switched = previousTz !== 'UTC'
+
+  if (switched)
+    process.env.TZ = 'UTC'
+
+  try {
+    const hits: number[] = []
+
+    if (timeZone === undefined || timeZone === 'UTC') {
+      let cursor = new Date(fromUtc)
+
+      while (hits.length < count) {
+        const hit = Bun.cron.parse(canonical, cursor)
+
+        if (hit === null)
+          break
+
+        const ms = hit.getTime()
+
+        if (ms > maxMs)
+          break
+
+        hits.push(ms)
+        cursor = hit
+      }
+
+      return hits
+    }
+
+    let wallCursor = fromUtc + offsetAt(fromUtc, timeZone)
+
+    while (hits.length < count) {
+      const hitWall = Bun.cron.parse(canonical, new Date(wallCursor))
+
+      if (hitWall === null)
+        break
+
+      const hitWallMs = hitWall.getTime()
+      const resolved = resolveWallTime(hitWallMs, timeZone, fromUtc)
+
+      wallCursor = hitWallMs
+
+      if (resolved === undefined) {
+        if (hitWallMs > maxMs + 86_400_000)
+          break
+
+        continue
+      }
+
+      if (resolved > maxMs)
+        break
+
+      hits.push(resolved)
+    }
+
+    return hits
+  }
+  finally {
+    if (switched) {
+      if (previousTz === undefined)
+        delete process.env.TZ
+      else
+        process.env.TZ = previousTz
+    }
   }
 }
 
@@ -197,79 +256,19 @@ export function evaluateCron(expression: string, count = 5, fromMs = Date.now(),
   const month = parseField(fields[3]!, 1, 12, MONTHS)
   const dow = parseField(fields[4]!, 0, 6, DAYS, true)
   const description = describeFields(min, hour, dom, month, dow)
-  const next: { iso: string, local: string, utc: string }[] = []
 
-  // Start at the next whole minute strictly after `fromMs`.
-  let cursor = Math.floor(fromMs / 60_000) * 60_000 + 60_000
+  if (count <= 0)
+    return { expression: trimmed, normalized, description, next: [] }
+
+  const canonical = `${canonicalField(min)} ${canonicalField(hour)} ${canonicalField(dom)} ${canonicalField(month)} ${canonicalField(dow)}`
+  const fromUtc = Math.floor(fromMs / 60_000) * 60_000
   const maxMs = fromMs + 4 * 366 * 86_400_000
-
-  while (next.length < count && cursor <= maxMs) {
-    if (timeZone === undefined || timeZone === 'UTC') {
-      const date = new Date(cursor)
-
-      if (!month.values.has(date.getUTCMonth() + 1)) {
-        cursor = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1, 0, 0)
-
-        continue
-      }
-
-      if (!matchesDay(date, dom, dow)) {
-        cursor = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1, 0, 0)
-
-        continue
-      }
-
-      if (!hour.values.has(date.getUTCHours())) {
-        cursor = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours() + 1, 0)
-
-        continue
-      }
-
-      if (!min.values.has(date.getUTCMinutes())) {
-        cursor += 60_000
-
-        continue
-      }
-
-      next.push({ iso: date.toISOString(), local: formatZoned(cursor, timeZone), utc: formatZoned(cursor, 'UTC') })
-      cursor += 60_000
-    }
-    else {
-      const p = zonedDateParts(cursor, timeZone)
-
-      if (!month.values.has(p.month)) {
-        cursor += 86_400_000 - (p.hour * 3_600_000 + p.minute * 60_000)
-
-        continue
-      }
-
-      const dayMatch = (dom.wildcard && dow.wildcard)
-        || (dom.wildcard && dow.values.has(p.dow))
-        || (dow.wildcard && dom.values.has(p.day))
-        || (!dom.wildcard && !dow.wildcard && (dom.values.has(p.day) || dow.values.has(p.dow)))
-
-      if (!dayMatch) {
-        cursor += 3_600_000 * Math.max(1, 24 - p.hour) - p.minute * 60_000
-
-        continue
-      }
-
-      if (!hour.values.has(p.hour)) {
-        cursor += 3_600_000 - p.minute * 60_000
-
-        continue
-      }
-
-      if (!min.values.has(p.minute)) {
-        cursor += 60_000
-
-        continue
-      }
-
-      next.push({ iso: new Date(cursor).toISOString(), local: formatZoned(cursor, timeZone), utc: formatZoned(cursor, 'UTC') })
-      cursor += 60_000
-    }
-  }
+  const hits = nextRunsUtc(canonical, count, fromUtc, maxMs, timeZone)
+  const next = hits.map(ms => ({
+    iso: new Date(ms).toISOString(),
+    local: formatZoned(ms, timeZone),
+    utc: formatZoned(ms, 'UTC'),
+  }))
 
   return { expression: trimmed, normalized, description, next }
 }

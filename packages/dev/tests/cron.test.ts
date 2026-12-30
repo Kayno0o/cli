@@ -79,4 +79,32 @@ describe('evaluateCron', () => {
     expect(() => evaluateCron('*/0 * * * *', 1, MONDAY_UTC, 'UTC')).toThrow('positive')
     expect(() => evaluateCron('* * *', 1, MONDAY_UTC, 'UTC')).toThrow('5 fields')
   })
+
+  test('skips non-existent DST spring-forward wall times and picks the first occurrence on fall-back', () => {
+    // 2026-03-08 02:30 does not exist in America/New_York (clocks jump 01:59 EST -> 03:00 EDT).
+    const nySpring = evaluateCron('30 2 * * *', 2, Date.parse('2026-03-08T05:00:00Z'), 'America/New_York')
+
+    expect(nySpring.next.map(run => run.local)).toEqual([
+      '2026-03-09 02:30:00 -04:00',
+      '2026-03-10 02:30:00 -04:00',
+    ])
+
+    // 2026-10-25 02:30 happens twice in Europe/Paris (+02:00 then +01:00); fire once at the earlier +02:00 instant.
+    const parisFall = evaluateCron('30 2 * * *', 2, Date.parse('2026-10-25T00:00:00Z'), 'Europe/Paris')
+
+    expect(parisFall.next.map(run => [run.iso, run.local])).toEqual([
+      ['2026-10-25T00:30:00.000Z', '2026-10-25 02:30:00 +02:00'],
+      ['2026-10-26T01:30:00.000Z', '2026-10-26 02:30:00 +01:00'],
+    ])
+  })
+
+  test('handles leap-day schedules and returns empty next for impossible dates', () => {
+    const leap = evaluateCron('0 0 29 2 *', 1, Date.UTC(2026, 0, 1), 'Europe/Paris')
+
+    expect(leap.next.map(run => run.local)).toEqual(['2028-02-29 00:00:00 +01:00'])
+
+    const impossible = evaluateCron('0 0 31 2 *', 3, Date.UTC(2026, 0, 1), 'Europe/Paris')
+
+    expect(impossible.next).toEqual([])
+  })
 })

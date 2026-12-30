@@ -11,6 +11,7 @@ cli add git check            # install packages or hooks (or `cli add all`)
 cli remove|rm icons          # uninstall packages or hooks
 cli manage                   # interactive checklist to install/remove packages
 cli update [--dry-run]       # update installed @kaynooo/cli-* packages, dl bins & completions
+cli aot [on|off|status]      # compile installed bins locally with Bun 1.5 --no-compile-runtime AOT
 cli doctor [--fix]           # check host setup (versions, needs, forge, hooks, bun, completions, dead links)
 cli config [show|get|set|unset|edit|init]
 cli completions <fish|bash|zsh>
@@ -40,7 +41,8 @@ cli doctor --fix                    # run safe fixes, then check again
 | `hooks` | `~/.claude/settings.json` wires `cli-hooks@kaynooo-cli` plugin or `cli` mod (not both) | `claude plugin install` / `disable` |
 | `bun` | Bun satisfies `engines.bun` of every installed package | `bun upgrade` (printed, never auto-run) |
 | `completions` | fish completion files or bash/zsh rc source line are up to date | `cli completions fish --install` or rc append |
-| `dead-bins` | no dangling symlinks in Bun's bin folder pointing into `@kaynooo/cli-*` | `rm` dead links |
+| `dead-bins` | no dangling symlinks or AOT shims in Bun's bin folder pointing into `@kaynooo/cli-*` | `rm` dead links |
+| `aot` | when `cli.aot` is enabled, installed bins have current `.aot` binaries for this Bun version | `cli aot` |
 | `dl-bins` | commands installed via `dl --bin` are current | `dl update <name>...` |
 
 ## `cli add` / `cli remove` / `cli manage` / `cli update`
@@ -50,8 +52,9 @@ cli doctor --fix                    # run safe fixes, then check again
 - `cli manage [--dry-run] [--force]`: opens an interactive checklist to install and remove packages.
 - `cli update [--dry-run] [--offline]`: updates installed `@kaynooo/cli-*` packages, `dl` bins, completions, and cleans dead links without running unrelated checks.
 
-## `cli completions`, `cli config`, `cli stats`, `cli theme`, `cli list`
+## `cli aot`, `cli completions`, `cli config`, `cli stats`, `cli theme`, `cli list`
 
+- `cli aot [on|off|status] [--rebuild] [--dry-run] [--json]` compiles installed bins locally with Bun 1.5 `--no-compile-runtime --compile-in-place` into `~/.cache/kaynooo-cli/aot/` and launches them through fallback POSIX shims; sets `cli.aot = true` so `cli update`, `cli add`, and `cli doctor --fix` keep them current, and `cli aot off` restores symlinks and clears the cache.
 - `cli completions fish --install` writes one file per installed bin in `~/.cache/fish/kaynooo-cli`; `source <(cli completions bash|zsh)` loads completions in bash/zsh.
 - `cli config` inspects active config files and env vars; `get`/`set`/`unset`/`edit`/`init` manage `~/.config/kaynooo-cli/config.jsonc`.
 - `cli stats [--since 7d] [--mode <terminal|agent|ci|pipe>]` summarizes usage and usage errors from `~/.local/state/kaynooo-cli/usage.jsonl`.

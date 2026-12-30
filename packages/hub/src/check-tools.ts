@@ -1,10 +1,12 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { configuredNumber } from '@kaynooo/cli-kit'
+import { cacheFolder, CLI_FOLDER, configuredNumber } from '@kaynooo/cli-kit'
 import { NEEDS, TOOLS } from './catalog'
 
 export { TOOLS }
+
+export const AOT_SHIM_PREFIX = '# kaynooo-cli-aot: '
 
 export type FixAction = { kind: 'install', spec: string } | { kind: 'run', argv: string[] }
 
@@ -148,7 +150,36 @@ export function checkBun(host: Host): Result {
   return { check: 'bun', ok: true, detail: floors.length === 0 ? host.bunVersion : `${host.bunVersion}, the tools ask for ${[...new Set(floors)].join(' and ')}` }
 }
 
-// The links in the bin folder pointing at a file of ours that is gone: `bun install -g` leaves the bins a newer version dropped.
+// Reads the target JS path from a kaynooo-cli AOT shim file, or undefined for symlinks and non-shim files.
+export function aotShimTarget(path: string): string | undefined {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+
+  if (stat === undefined || !stat.isFile() || stat.size > 4096)
+    return undefined
+
+  try {
+    const text = readFileSync(path, 'utf8')
+    const firstEnd = text.indexOf('\n')
+
+    if (firstEnd === -1)
+      return undefined
+
+    const secondEnd = text.indexOf('\n', firstEnd + 1)
+    const marker = secondEnd === -1 ? text.slice(firstEnd + 1) : text.slice(firstEnd + 1, secondEnd)
+
+    if (!marker.startsWith(AOT_SHIM_PREFIX))
+      return undefined
+
+    const target = marker.slice(AOT_SHIM_PREFIX.length).trim()
+
+    return target === '' ? undefined : target
+  }
+  catch {
+    return undefined
+  }
+}
+
+// The links (and AOT shims) in the bin folder pointing at a file of ours that is gone: `bun install -g` leaves the bins a newer version dropped.
 export function deadBins(host: Host): string[] {
   const dir = binDir(host)
   const ours = join(host.globalModules, '@kaynooo')
@@ -165,7 +196,12 @@ export function deadBins(host: Host): string[] {
     const path = join(dir, name)
 
     try {
-      return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true && resolve(dir, readlinkSync(path)).startsWith(`${ours}/`) && !existsSync(path)
+      if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true)
+        return resolve(dir, readlinkSync(path)).startsWith(`${ours}/`) && !existsSync(path)
+
+      const shimTarget = aotShimTarget(path)
+
+      return shimTarget !== undefined && shimTarget.startsWith(`${ours}/`) && !existsSync(shimTarget)
     }
     catch {
       return false
@@ -185,7 +221,12 @@ export function checkDeadBins(host: Host): Result {
     detail: `${dead.join(', ')} in ${binDir(host)} point at bins the installed versions dropped`,
     fix: `rm ${dead.map(name => join(binDir(host), name)).join(' ')}`,
     apply: async (on) => {
-      await Promise.all(deadBins(on).map(async name => rm(join(binDir(on), name))))
+      const aotCache = join(cacheFolder({ home: on.home }), CLI_FOLDER, 'aot')
+
+      await Promise.all(deadBins(on).flatMap(name => [
+        rm(join(binDir(on), name), { force: true }),
+        rm(join(aotCache, `${name}.aot`), { force: true }),
+      ]))
 
       return undefined
     },
