@@ -345,7 +345,7 @@
     },
     "packages/wt": {
       "name": "@kaynooo/cli-wt",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "bin": {
         "wt": "./dist/cli.js",
       },
