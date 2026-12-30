@@ -19,22 +19,34 @@ interface Language {
   caseInsensitive?: boolean
 }
 
-const WORD_START = /[a-z_$]/i
-const WORD = /^[\w$-]+/
-const NUMBER = /^(?:0x[\da-f_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:e[+-]?\d+)?)/i
-const PREVIOUS_WORD = /[\w$]$/
+const WORD_Y = /[\w$-]+/y
+const NUMBER_Y = /0x[\da-f_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:e[+-]?\d+)?/iy
 const AFTER_KEY = /^\s*:/
 const YAML_KEY = /^(\s*(?:- )?)([\w.\-/]+)(?=:(?:\s|$))/
 const SETTING_KEY = /^(\s*)([\w.-]+)(?=\s*[=:])/
 const SECTION = /^\s*\[.*\]\s*$/
-const WHITESPACE = /\s/
-const FLAG = /^--?[a-z][\w-]*/i
+const FLAG_Y = /--?[a-z][\w-]*/iy
 const COMMAND_END = /[|&;(]\s*$/
 const PROMPT = /^\s*(?:[$>]\s*)?$/
-const DIGIT = /\d/
 const TRAILING_NEWLINE = /\n$/
 const LEADING_DOT = /^\./
 const TRIPLE_QUOTES = ['"""', '\'\'\'']
+
+function isWordStartCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36
+}
+
+function isWordCharCode(code: number): boolean {
+  return isWordStartCode(code) || (code >= 48 && code <= 57)
+}
+
+function isDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57
+}
+
+function isSpaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13
+}
 
 function words(list: string): Set<string> {
   return new Set(list.split(' '))
@@ -158,80 +170,157 @@ function lineLead(line: string, language: Language, theme: Theme): { done: strin
 // The source with comments, strings, numbers, keywords and keys in the roles of the other CLIs; text it does not recognise stays as it is.
 export function highlight(source: string, name: Name, theme: Theme): string {
   const language: Language = LANGUAGES[name]
-  const text = source.replaceAll('\r\n', '\n')
+  const text = source.includes('\r') ? source.replaceAll('\r\n', '\n') : source
+  const len = text.length
+  const hasLineLead = language.key !== undefined || language.section !== undefined
+  const lineComments = language.line
+  const blockComment = language.block
+  const quotes = language.quotes
+  const hasCommands = language.commands === true
+  const quotedKeys = language.quotedKeys === true
+  const caseInsensitive = language.caseInsensitive === true
+  const keywords = language.keywords
   let out = ''
+  let plainStart = 0
   let at = 0
 
-  while (at < text.length) {
-    const lineStart = at === 0 || text.charAt(at - 1) === '\n'
+  const flush = (end: number): void => {
+    if (end > plainStart)
+      out += text.slice(plainStart, end)
+  }
 
-    if (lineStart && (language.key !== undefined || language.section !== undefined)) {
+  while (at < len) {
+    if (hasLineLead && (at === 0 || text.charCodeAt(at - 1) === 10)) {
       const lineEnd = text.indexOf('\n', at)
-      const line = text.slice(at, lineEnd === -1 ? text.length : lineEnd)
+      const line = text.slice(at, lineEnd === -1 ? len : lineEnd)
       const { done, rest } = lineLead(line, language, theme)
 
       if (done !== '') {
+        flush(at)
         out += done
         at += line.length - rest.length
+        plainStart = at
 
         continue
       }
     }
 
-    const char = text.charAt(at)
-    const comment = language.line.find(each => text.startsWith(each, at))
+    const code = text.charCodeAt(at)
+    let matchedLineComment = false
 
-    if (comment !== undefined) {
+    for (const marker of lineComments) {
+      if (text.startsWith(marker, at)) {
+        matchedLineComment = true
+
+        break
+      }
+    }
+
+    if (matchedLineComment) {
+      flush(at)
+
       const end = text.indexOf('\n', at)
-      const stop = end === -1 ? text.length : end
+      const stop = end === -1 ? len : end
 
       out += paintLines(text.slice(at, stop), theme.dim)
       at = stop
+      plainStart = at
+
+      continue
     }
-    else if (language.block !== undefined && text.startsWith(language.block[0], at)) {
-      const end = text.indexOf(language.block[1], at + language.block[0].length)
-      const stop = end === -1 ? text.length : end + language.block[1].length
+
+    if (blockComment !== undefined && text.startsWith(blockComment[0], at)) {
+      flush(at)
+
+      const end = text.indexOf(blockComment[1], at + blockComment[0].length)
+      const stop = end === -1 ? len : end + blockComment[1].length
 
       out += paintLines(text.slice(at, stop), theme.dim)
       at = stop
+      plainStart = at
+
+      continue
     }
-    else if (language.quotes.includes(char)) {
-      const stop = stringEnd(text, at, char)
-      const isKey = language.quotedKeys === true && AFTER_KEY.test(text.slice(stop, !text.includes('\n', stop) ? undefined : text.indexOf('\n', stop)))
+
+    if ((code === 34 || code === 39 || code === 96) && quotes.includes(text[at]!)) {
+      flush(at)
+
+      const stop = stringEnd(text, at, text[at]!)
+      const lineEnd = quotedKeys ? text.indexOf('\n', stop) : -1
+      const isKey = quotedKeys && AFTER_KEY.test(text.slice(stop, lineEnd === -1 ? undefined : lineEnd))
 
       out += paintLines(text.slice(at, stop), isKey ? theme.accent : theme.string)
       at = stop
-    }
-    else if (DIGIT.test(char) && !PREVIOUS_WORD.test(text.slice(Math.max(0, at - 1), at))) {
-      const number = NUMBER.exec(text.slice(at))?.[0] ?? char
+      plainStart = at
 
+      continue
+    }
+
+    if (isDigitCode(code) && (at === 0 || !isWordCharCode(text.charCodeAt(at - 1)))) {
+      NUMBER_Y.lastIndex = at
+
+      const number = NUMBER_Y.exec(text)?.[0] ?? text[at]!
+
+      flush(at)
       out += theme.number(number)
       at += number.length
-    }
-    else if (language.commands === true && char === '-' && (at === 0 || WHITESPACE.test(text.charAt(at - 1))) && FLAG.test(text.slice(at))) {
-      const flag = FLAG.exec(text.slice(at))?.[0] ?? char
+      plainStart = at
 
-      out += theme.number(flag)
-      at += flag.length
+      continue
     }
-    else if (WORD_START.test(char)) {
-      const word = WORD.exec(text.slice(at))?.[0] ?? char
-      const before = text.slice(text.lastIndexOf('\n', at - 1) + 1, at)
-      const command = language.commands === true && (PROMPT.test(before) || COMMAND_END.test(before))
-      const lookup = language.caseInsensitive === true ? word.toLowerCase() : word
 
-      if (language.keywords.has(lookup))
+    if (hasCommands && code === 45 && (at === 0 || isSpaceCode(text.charCodeAt(at - 1)))) {
+      FLAG_Y.lastIndex = at
+
+      const flag = FLAG_Y.exec(text)?.[0]
+
+      if (flag !== undefined) {
+        flush(at)
+        out += theme.number(flag)
+        at += flag.length
+        plainStart = at
+
+        continue
+      }
+    }
+
+    if (isWordStartCode(code)) {
+      WORD_Y.lastIndex = at
+
+      const word = WORD_Y.exec(text)?.[0] ?? text[at]!
+      const lookup = caseInsensitive ? word.toLowerCase() : word
+
+      if (keywords.has(lookup)) {
+        flush(at)
         out += theme.keyword(word)
-      else
-        out += command && !word.startsWith('$') ? theme.accent(word) : word
+        at += word.length
+        plainStart = at
+
+        continue
+      }
+
+      if (hasCommands && !word.startsWith('$')) {
+        const before = text.slice(text.lastIndexOf('\n', at - 1) + 1, at)
+
+        if (PROMPT.test(before) || COMMAND_END.test(before)) {
+          flush(at)
+          out += theme.accent(word)
+          at += word.length
+          plainStart = at
+
+          continue
+        }
+      }
 
       at += word.length
+
+      continue
     }
-    else {
-      out += char
-      at++
-    }
+
+    at++
   }
+
+  flush(len)
 
   return out
 }

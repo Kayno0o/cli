@@ -11,6 +11,13 @@ import { byteProgress, probe } from './proc'
 import { streamTar } from './tar-stream'
 
 const MAX_GREP_BYTES = 16 * 1024 * 1024
+const MAX_NATIVE_ARCHIVE_BYTES = 32 * 1024 * 1024
+
+function isNativeArchive(archive: string): boolean {
+  const lower = archive.toLowerCase()
+
+  return lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.tar.gz') || lower.endsWith('.tgz')
+}
 
 async function readEntriesWithProgress(archive: string): Promise<Entry[]> {
   const progress = progressLine()
@@ -181,28 +188,32 @@ export async function cat(args: string[]): Promise<number> {
   const [archive, file] = positionals
   const target = cleanPath(file)
 
-  if (formatOf(archive) === 'zip' && existsSync(archive) && statSync(archive).isFile()) {
-    try {
-      const files = await new Bun.Archive(Bun.file(archive)).files()
-      const matched = [...files.entries()].find(([raw]) => !raw.endsWith('/') && cleanPath(raw.replaceAll('\\', '/')) === target)
+  if (isNativeArchive(archive) && existsSync(archive)) {
+    const stat = statSync(archive)
 
-      if (matched !== undefined) {
-        await Bun.write(Bun.stdout, await matched[1].bytes())
+    if (stat.isFile() && stat.size <= MAX_NATIVE_ARCHIVE_BYTES) {
+      try {
+        const files = await new Bun.Archive(Bun.file(archive)).files()
+        const matched = [...files.entries()].find(([raw]) => !raw.endsWith('/') && cleanPath(raw.replaceAll('\\', '/')) === target)
 
-        return 0
+        if (matched !== undefined) {
+          await Bun.write(Bun.stdout, await matched[1].bytes())
+
+          return 0
+        }
+
+        const isDir = [...files.keys()].some((raw) => {
+          const normalized = cleanPath(raw.replaceAll('\\', '/'))
+
+          return normalized === target || normalized.startsWith(`${target}/`)
+        })
+
+        return isDir ? fail(`'${target}' is a folder, arc ls lists it`, 1) : fail(`no '${target}' in '${archive}'`, 1)
       }
-
-      const isDir = [...files.keys()].some((raw) => {
-        const normalized = cleanPath(raw.replaceAll('\\', '/'))
-
-        return normalized === target || normalized.startsWith(`${target}/`)
-      })
-
-      return isDir ? fail(`'${target}' is a folder, arc ls lists it`, 1) : fail(`no '${target}' in '${archive}'`, 1)
-    }
-    catch (error) {
-      if (error instanceof Exit)
-        throw error
+      catch (error) {
+        if (error instanceof Exit)
+          throw error
+      }
     }
   }
 
@@ -306,7 +317,10 @@ async function grepTarArchive(archive: string, base: string, matcher: (line: str
     fail(`no '${base}' in '${archive}'`, 1)
 }
 
-async function grepZipArchive(archive: string, prefix: string, matcher: (line: string) => boolean, filesOnly: boolean, hits: GrepHit[], matchedFiles: Set<string>): Promise<boolean> {
+async function grepNativeArchive(archive: string, prefix: string, checkSafety: boolean, matcher: (line: string) => boolean, filesOnly: boolean, hits: GrepHit[], matchedFiles: Set<string>): Promise<boolean> {
+  if (statSync(archive).size > MAX_NATIVE_ARCHIVE_BYTES)
+    return false
+
   let files: Map<string, File>
 
   try {
@@ -316,7 +330,8 @@ async function grepZipArchive(archive: string, prefix: string, matcher: (line: s
     return false
   }
 
-  assertSafeEntries([...files.keys()].map(raw => ({ raw, kind: raw.endsWith('/') ? 'dir' as const : 'file' as const })))
+  if (checkSafety)
+    assertSafeEntries([...files.keys()].map(raw => ({ raw, kind: raw.endsWith('/') ? 'dir' as const : 'file' as const })))
 
   const base = cleanPath(prefix)
   const decoder = new TextDecoder()
@@ -446,10 +461,15 @@ export async function grep(args: string[]): Promise<number> {
   const hits: GrepHit[] = []
   const matchedSet = new Set<string>()
 
-  if (format === 'tar')
+  if (isNativeArchive(archive) && await grepNativeArchive(archive, prefix, format === 'zip', matcher, filesOnly, hits, matchedSet)) {
+    // Handled in memory via Bun.Archive.
+  }
+  else if (format === 'tar') {
     await grepTarArchive(archive, cleanPath(prefix), matcher, filesOnly, hits, matchedSet)
-  else if (format !== 'zip' || !await grepZipArchive(archive, prefix, matcher, filesOnly, hits, matchedSet))
+  }
+  else {
     await grepExtractedArchive(format, archive, prefix, matcher, filesOnly, hits, matchedSet)
+  }
 
   hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)
   const matchedFiles = [...matchedSet].toSorted((a, b) => a.localeCompare(b))

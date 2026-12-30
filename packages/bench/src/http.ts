@@ -30,8 +30,23 @@ export async function runHttpBench(options: HttpBenchOptions): Promise<HttpRepor
     ? Math.max(1, Math.min(concurrency, requests ?? 1))
     : Math.max(1, concurrency)
   const session = new Bun.FetchSession({ keepAlive: { maxIdleSockets: workerCount } })
+  const controllers = Array.from({ length: workerCount }, () => new AbortController())
+  const startedMs = new Float64Array(workerCount)
+  const watchdog = setInterval(() => {
+    const now = performance.now()
 
-  const worker = async () => {
+    for (let i = 0; i < workerCount; i++) {
+      const started = startedMs[i]!
+
+      if (started > 0 && now - started >= timeoutMs) {
+        startedMs[i] = 0
+        controllers[i]!.abort(new DOMException('The operation timed out.', 'TimeoutError'))
+        controllers[i] = new AbortController()
+      }
+    }
+  }, Math.max(5, Math.min(Math.trunc(timeoutMs / 2), 50)))
+
+  const worker = async (index: number) => {
     for (;;) {
       if (deadline !== undefined) {
         if (performance.now() >= deadline)
@@ -46,16 +61,19 @@ export async function runHttpBench(options: HttpBenchOptions): Promise<HttpRepor
 
       const reqStart = Bun.nanoseconds()
 
+      startedMs[index] = performance.now()
+
       try {
         const response = await session.fetch(url, {
           method,
           headers,
           ...(body === undefined ? {} : { body }),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: controllers[index]!.signal,
         })
-        const buffer = await response.arrayBuffer()
+        const buffer = await response.bytes()
         const elapsedMs = Number(Bun.nanoseconds() - reqStart) / 1e6
 
+        startedMs[index] = 0
         bytesRead += buffer.byteLength
         total++
 
@@ -72,6 +90,7 @@ export async function runHttpBench(options: HttpBenchOptions): Promise<HttpRepor
         }
       }
       catch (error) {
+        startedMs[index] = 0
         total++
         failed++
         networkErrors++
@@ -84,9 +103,10 @@ export async function runHttpBench(options: HttpBenchOptions): Promise<HttpRepor
   }
 
   try {
-    await Promise.all(Array.from({ length: workerCount }, async () => worker()))
+    await Promise.all(Array.from({ length: workerCount }, async (_, index) => worker(index)))
   }
   finally {
+    clearInterval(watchdog)
     session.close()
   }
 

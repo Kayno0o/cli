@@ -38,7 +38,7 @@ try {
     outdir: stage,
     target: 'bun',
     splitting: splitting || entrypoints.length > 1,
-    minify: { whitespace: true, syntax: true },
+    minify: { whitespace: true, syntax: true, identifiers: true, restructure: true },
     ...(root === undefined ? {} : { root }),
     ...(external.length === 0 ? {} : { external }),
   })

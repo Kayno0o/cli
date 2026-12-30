@@ -19,6 +19,7 @@
     "redact",
     "mask"
   ],
+  "sideEffects": false,
   "exports": {
     "./dotenv": "./src/dotenv.ts",
     "./files": "./src/files.ts",

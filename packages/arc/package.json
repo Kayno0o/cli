@@ -19,6 +19,7 @@
     "zstd",
     "backup"
   ],
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },

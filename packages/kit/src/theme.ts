@@ -117,11 +117,31 @@ export function isColorSpec(spec: unknown): spec is ColorSpec {
   return typeof spec === 'string' && spec.trim() !== '' && spec.trim().split(SPACES).every(token => STYLES.has(token) || HEX.test(token))
 }
 
-// The 256-colour index nearest to `#rrggbb`.
-export function nearest256(hex: string): number {
-  const ansi = Bun.color(hex, 'ansi-256')
+function cubeLevel(channel: number): number {
+  if (channel < 48)
+    return 0
 
-  return ansi === null ? 16 : Number(ansi.slice(7, -1))
+  return channel < 115 ? 1 : Math.trunc((channel - 35) / 40)
+}
+
+// The 256-colour index nearest to `#rrggbb`: the closer of the nearest 6x6x6 cube colour and the nearest grey-ramp step, by squared RGB distance.
+export function nearest256(hex: string): number {
+  const rgb = Number.parseInt(hex.slice(1), 16)
+  const r = (rgb >> 16) & 255
+  const g = (rgb >> 8) & 255
+  const b = rgb & 255
+  const rl = cubeLevel(r)
+  const gl = cubeLevel(g)
+  const bl = cubeLevel(b)
+  const cr = rl === 0 ? 0 : 55 + rl * 40
+  const cg = gl === 0 ? 0 : 55 + gl * 40
+  const cb = bl === 0 ? 0 : 55 + bl * 40
+  const cubeDist = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2
+  const grey = Math.min(23, Math.max(0, Math.round(((r + g + b) / 3 - 8) / 10)))
+  const gv = 8 + grey * 10
+  const greyDist = (r - gv) ** 2 + (g - gv) ** 2 + (b - gv) ** 2
+
+  return greyDist < cubeDist ? 232 + grey : 16 + 36 * rl + 6 * gl + bl
 }
 
 // Whether the terminal says it draws 24-bit colour, which `COLORTERM` announces.

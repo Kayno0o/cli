@@ -9,8 +9,21 @@ export function upTo(text: string, separator: string): string {
   return end === -1 ? text : text.slice(0, end)
 }
 
+// Printable ASCII alone, where visible column width equals UTF-16 length.
+const ASCII_PRINTABLE = /^[\x20-\x7E]*$/
+
+function suffixColumnWidth(suffix: string): number {
+  if (suffix === '')
+    return 0
+
+  if (suffix === '…')
+    return 1
+
+  return ASCII_PRINTABLE.test(suffix) ? suffix.length : Bun.stringWidth(suffix)
+}
+
 export function stripAnsi(text: string): string {
-  return Bun.stripANSI(text)
+  return text.includes('\x1B') ? Bun.stripANSI(text) : text
 }
 
 // The C0 controls but tab and line feed, DEL and the C1 controls: what a terminal acts on instead of drawing.
@@ -73,16 +86,54 @@ export function closest(name: string, names: string[]): string | undefined {
 
 // Prose broken at spaces into lines at most `width` columns wide, escapes and wide characters measured as drawn; a word wider than that keeps a line to itself, whole.
 export function wrapToWidth(text: string, width: number): string[] {
-  return text === '' ? [] : Bun.wrapAnsi(text, width, { wordWrap: true, hard: false }).split('\n')
+  if (text === '')
+    return []
+
+  const lines: string[] = []
+  let current = ''
+  let currentWidth = 0
+  let start = 0
+  const length = text.length
+
+  while (start <= length) {
+    let end = text.indexOf(' ', start)
+
+    if (end === -1)
+      end = length
+
+    const word = text.slice(start, end)
+    const wordWidth = ASCII_PRINTABLE.test(word) ? word.length : Bun.stringWidth(word)
+
+    if (current !== '' && currentWidth + 1 + wordWidth > width) {
+      lines.push(current)
+      current = word
+      currentWidth = wordWidth
+    }
+    else if (current === '') {
+      current = word
+      currentWidth = wordWidth
+    }
+    else {
+      current = `${current} ${word}`
+      currentWidth += 1 + wordWidth
+    }
+
+    start = end + 1
+  }
+
+  return current === '' ? lines : [...lines, current]
 }
 
 // The line cut to `width` columns of visible text, its escapes kept whole, and styles and links ended after a cut so none runs into the next cell or line.
 export function cutToWidth(line: string, width: number, suffix = ''): string {
+  if (ASCII_PRINTABLE.test(line)) {
+    return line.length <= width ? line : `${line.slice(0, Math.max(0, width - suffixColumnWidth(suffix)))}${suffix}`
+  }
+
   if (Bun.stringWidth(line) <= width)
     return line
 
-  const suffixWidth = suffix === '' ? 0 : Bun.stringWidth(suffix)
-  const room = Math.max(0, width - suffixWidth)
+  const room = Math.max(0, width - suffixColumnWidth(suffix))
 
   return `${Bun.sliceAnsi(line, 0, room)}${suffix}`
 }

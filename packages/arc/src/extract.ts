@@ -44,6 +44,7 @@ const EXTRACTORS: [suffix: string, argv: (file: string, overwrite: boolean) => s
 // A single compressed file decompresses to stdout, arc naming the output itself: busybox's gunzip refuses a suffix in another case.
 const LONE = new Set(['.bz2', '.gz', '.xz', '.zst', '.z'])
 const TAR_SUFFIXES = new Set(['.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tbz', '.tar.xz', '.txz', '.tar.zst', '.tzst'])
+const MAX_NATIVE_BYTES = 32 * 1024 * 1024
 const MAX_NATIVE_ZSTD_BYTES = 64 * 1024 * 1024
 
 async function decompressGzipNative(src: string, dest: string, onBytes?: (bytes: number) => void): Promise<void> {
@@ -463,7 +464,15 @@ async function runExtract(file: string, cwd: string, overwrite: boolean, sharedP
 
     if (nativeLoneGzip) {
       try {
-        await decompressGzipNative(resolved, partial, bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, srcSize, performance.now() - started) }))
+        if (srcSize <= MAX_NATIVE_BYTES) {
+          const out = Bun.gunzipSync(await Bun.file(resolved).bytes())
+
+          await Bun.write(partial, out)
+        }
+        else {
+          await decompressGzipNative(resolved, partial, bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, srcSize, performance.now() - started) }))
+        }
+
         ok = true
       }
       catch (error) {

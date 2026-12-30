@@ -16,8 +16,6 @@ const GIT_COLOR = /\x1B\[[\d;]*m/g
 const META = /^(?:index |old mode |new mode |deleted file mode |new file mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |Binary files |GIT binary patch)/
 const COMMIT_META = /^(?:Author|Date|Merge|AuthorDate|Commit|CommitDate):/
 const WORD_CHAR = /\w/
-// eslint-disable-next-line no-control-regex -- an escape sequence is what it splits
-const ESCAPE = /\x1B\[([0-9;]*)m/g
 // The SGR codes ending a style, for the pair of a colour or an emphasis.
 const CLOSING = new Set(['0', '22', '23', '24', '27', '29', '39', '49'])
 
@@ -35,32 +33,31 @@ export function looksLikeDiff(text: string): boolean {
 }
 
 // Which characters of each text differ at word granularity, undefined when they share too little to be an edit of one another.
-function changedChars(a: string, b: string): [boolean[], boolean[]] | undefined {
+function changedChars(a: string, b: string): [Uint8Array, Uint8Array] | undefined {
   const chunks = Bun.diff.words(a, b)
-  const changedLeft: boolean[] = []
-  const changedRight: boolean[] = []
+  const changedLeft = new Uint8Array(a.length)
+  const changedRight = new Uint8Array(b.length)
   let shared = false
   let unchanged = 0
+  let leftPos = 0
+  let rightPos = 0
 
   for (const chunk of chunks) {
     const length = chunk.value.length
 
     if (chunk.removed) {
-      for (let i = 0; i < length; i++)
-        changedLeft.push(true)
+      changedLeft.fill(1, leftPos, leftPos + length)
+      leftPos += length
     }
     else if (chunk.added) {
-      for (let i = 0; i < length; i++)
-        changedRight.push(true)
+      changedRight.fill(1, rightPos, rightPos + length)
+      rightPos += length
     }
     else {
       shared ||= WORD_CHAR.test(chunk.value)
       unchanged += length
-
-      for (let i = 0; i < length; i++) {
-        changedLeft.push(false)
-        changedRight.push(false)
-      }
+      leftPos += length
+      rightPos += length
     }
   }
 
@@ -68,39 +65,87 @@ function changedChars(a: string, b: string): [boolean[], boolean[]] | undefined 
 }
 
 // The line coloured as an added or removed one, its code highlighted in the file's language and the changed characters emphasised; an uncoloured stretch keeps the line's colour.
-function paintContent({ mark, text, language }: Content, theme: Theme, changed: boolean[] | undefined): string {
+function paintContent({ mark, text, language }: Content, theme: Theme, changed: Uint8Array | undefined): string {
   const tone = mark === '+' ? theme.added : theme.removed
   const code = text.slice(1)
   const source = language === undefined ? code : highlight(code, language, theme)
-  const cells: { char: string, style: string, changed: boolean }[] = [{ char: mark, style: '', changed: false }]
-  let style = ''
-  let from = 0
-
-  for (const escape of source.matchAll(ESCAPE)) {
-    for (const char of source.slice(from, escape.index).split(''))
-      cells.push({ char, style, changed: changed?.[cells.length - 1] ?? false })
-
-    style = CLOSING.has(escape[1]!) ? '' : style + escape[0]
-    from = escape.index + escape[0].length
-  }
-
-  for (const char of source.slice(from).split(''))
-    cells.push({ char, style, changed: changed?.[cells.length - 1] ?? false })
-
   let out = ''
+  let pendingUnstyled: string = mark
+  let style = ''
+  let plainPos = 0
 
-  for (let at = 0; at < cells.length;) {
-    let end = at + 1
+  const emitStyled = (segment: string, activeStyle: string, isChanged: boolean): void => {
+    if (segment === '')
+      return
 
-    while (end < cells.length && cells[end]!.style === cells[at]!.style && cells[end]!.changed === cells[at]!.changed)
-      end++
+    if (activeStyle === '' && !isChanged) {
+      pendingUnstyled += segment
 
-    const run = cells.slice(at, end).map(cell => cell.char).join('')
-    const shown = cells[at]!.style === '' ? tone(run) : `${cells[at]!.style}${run}\x1B[0m`
+      return
+    }
 
-    out += cells[at]!.changed ? theme.changed(shown) : shown
-    at = end
+    if (pendingUnstyled !== '') {
+      out += tone(pendingUnstyled)
+      pendingUnstyled = ''
+    }
+
+    const shown = activeStyle === '' ? tone(segment) : `${activeStyle}${segment}\x1B[0m`
+
+    out += isChanged ? theme.changed(shown) : shown
   }
+
+  const emitPlain = (segment: string, activeStyle: string): void => {
+    if (segment === '')
+      return
+
+    if (changed === undefined) {
+      emitStyled(segment, activeStyle, false)
+      plainPos += segment.length
+
+      return
+    }
+
+    let offset = 0
+    const total = segment.length
+
+    while (offset < total) {
+      const isChanged = changed[plainPos + offset] === 1
+      let end = offset + 1
+
+      while (end < total && (changed[plainPos + end] === 1) === isChanged)
+        end++
+
+      emitStyled(segment.slice(offset, end), activeStyle, isChanged)
+      offset = end
+    }
+
+    plainPos += total
+  }
+
+  let from = 0
+  let esc = source.indexOf('\x1B[')
+
+  while (esc !== -1) {
+    const end = source.indexOf('m', esc + 2)
+
+    if (end === -1)
+      break
+
+    if (esc > from)
+      emitPlain(source.slice(from, esc), style)
+
+    const code = source.slice(esc + 2, end)
+
+    style = CLOSING.has(code) ? '' : style + source.slice(esc, end + 1)
+    from = end + 1
+    esc = source.indexOf('\x1B[', from)
+  }
+
+  if (from < source.length)
+    emitPlain(source.slice(from), style)
+
+  if (pendingUnstyled !== '')
+    out += tone(pendingUnstyled)
 
   return out
 }
@@ -170,7 +215,7 @@ export function renderDiff(text: string, theme: Theme): string {
     return MARKERS.test(line) || META.test(line) || COMMIT_META.test(line) ? theme.dim(line) : line
   })
 
-  const changes = new Map<number, boolean[]>()
+  const changes = new Map<number, Uint8Array>()
 
   // A run of removed lines followed at once by a run of added ones: the first of each, the second of each..., are the same line edited.
   for (let at = 0; at < lines.length;) {

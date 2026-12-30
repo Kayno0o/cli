@@ -18,6 +18,7 @@
     "cli",
     "completion"
   ],
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
     "./askpass": "./src/askpass.ts",
