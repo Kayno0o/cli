@@ -25,7 +25,7 @@
     },
     "packages/arc": {
       "name": "@kaynooo/cli-arc",
-      "version": "0.11.1",
+      "version": "0.12.0",
       "bin": {
         "arc": "./dist/cli.js",
       },
