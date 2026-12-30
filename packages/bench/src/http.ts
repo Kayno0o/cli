@@ -29,6 +29,7 @@ export async function runHttpBench(options: HttpBenchOptions): Promise<HttpRepor
   const workerCount = durationMs === undefined
     ? Math.max(1, Math.min(concurrency, requests ?? 1))
     : Math.max(1, concurrency)
+  const session = new Bun.FetchSession({ keepAlive: { maxIdleSockets: workerCount } })
 
   const worker = async () => {
     for (;;) {
@@ -46,7 +47,7 @@ export async function runHttpBench(options: HttpBenchOptions): Promise<HttpRepor
       const reqStart = Bun.nanoseconds()
 
       try {
-        const response = await fetch(url, {
+        const response = await session.fetch(url, {
           method,
           headers,
           ...(body === undefined ? {} : { body }),
@@ -82,7 +83,12 @@ export async function runHttpBench(options: HttpBenchOptions): Promise<HttpRepor
     }
   }
 
-  await Promise.all(Array.from({ length: workerCount }, async () => worker()))
+  try {
+    await Promise.all(Array.from({ length: workerCount }, async () => worker()))
+  }
+  finally {
+    session.close()
+  }
 
   const elapsedTotalMs = Math.max(0.001, Number(Bun.nanoseconds() - startedAt) / 1e6)
   const requestsPerSec = total / (elapsedTotalMs / 1000)

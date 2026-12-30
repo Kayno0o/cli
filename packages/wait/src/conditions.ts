@@ -147,7 +147,7 @@ export class FileWatch {
 
     this.partial = (pieces.pop() ?? '').slice(0, MAX_LINE)
 
-    return pieces.map(text => ({ number: ++this.number, text: Bun.stripANSI(text.slice(0, MAX_LINE).replace(CARRIAGE_RETURN, '')) }))
+    return pieces.map(text => ({ number: ++this.number, text: Bun.stripANSI(text.replace(CARRIAGE_RETURN, '')).slice(0, MAX_LINE) }))
   }
 
   // The bytes up to `end`; a file that cannot be read is a usage error, kept apart from the exit of a --fail line.

@@ -134,7 +134,7 @@ function repeat<T = string>(value: T, count: number): T[] {
 
 /** What a line looks like drawn and searched: no escapes, one space per tab or other control character. */
 export function displayed(line: string): string {
-  return line.replace(ANSI, '').replace(CONTROL, ' ')
+  return Bun.stripANSI(line).replace(CONTROL, ' ')
 }
 
 export interface Styled {

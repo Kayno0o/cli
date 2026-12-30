@@ -15,22 +15,14 @@ const IMPORTANT = /error|fail|warn|panic|exception|fatal|✗|✘|^\s+at\s+\S|^\s
 
 // Whether the line carries an error, failure, warning or stack frame, which folding never drops.
 export function isImportant(line: string): boolean {
-  return IMPORTANT.test(stripAnsi(line.slice(0, MAX_SHAPED)))
+  return IMPORTANT.test(stripAnsi(line).slice(0, MAX_SHAPED))
 }
 
 export function isPassingTest(line: string): boolean {
-  return PASSING.test(stripAnsi(line.slice(0, MAX_SHAPED)))
+  return PASSING.test(stripAnsi(line).slice(0, MAX_SHAPED))
 }
 
 // The line with what changes between lookalikes (numbers, ids, durations, paths, file names) replaced by placeholders.
 export function shape(line: string): string {
-  return stripAnsi(line.slice(0, MAX_SHAPED))
-    .replaceAll(HEX_LITERAL, '<hex>')
-    .replaceAll(PATH, '<path>')
-    .replaceAll(FILE, '<file>')
-    .replaceAll(HASH, '<hex>')
-    .replaceAll(DURATION, '<time>')
-    .replaceAll(PERCENT, '<pct>')
-    .replaceAll(NUMBER, '<n>')
-    .trimEnd()
+  return stripAnsi(line).slice(0, MAX_SHAPED).replaceAll(HEX_LITERAL, '<hex>').replaceAll(PATH, '<path>').replaceAll(FILE, '<file>').replaceAll(HASH, '<hex>').replaceAll(DURATION, '<time>').replaceAll(PERCENT, '<pct>').replaceAll(NUMBER, '<n>').trimEnd()
 }

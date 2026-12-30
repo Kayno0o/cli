@@ -43,7 +43,7 @@ describe('table layout', () => {
 
   test('narrows the widest column to fit a width, including coloured cells', () => {
     expect(table([['id', 'a very long title indeed'], ['x', 'short']], { fit: 20 })).toBe('id  a very long tit…\nx   short')
-    expect(table([['id', '\x1B[36ma very long title indeed\x1B[39m'], ['x', 'short']], { fit: 20 })).toBe('id  \x1B[36ma very long tit\x1B[0m…\nx   short')
+    expect(table([['id', '\x1B[36ma very long title indeed\x1B[39m'], ['x', 'short']], { fit: 20 })).toBe('id  \x1B[36ma very long tit\x1B[39m…\nx   short')
   })
 
   test('passes env to header styling and uses the active theme rule glyph', () => {

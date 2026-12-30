@@ -4,6 +4,19 @@ import { encodeGitLabProject, resolveForge } from './provider'
 
 const REQUEST_MS = 60_000
 const LEADING_SLASHES = /^\/+/
+const sessions = new Map<string, Bun.FetchSession>()
+
+function sessionFor(url: string): Bun.FetchSession {
+  const origin = new URL(url).origin
+  let session = sessions.get(origin)
+
+  if (session === undefined) {
+    session = new Bun.FetchSession({ keepAlive: { maxIdleSockets: 8 } })
+    sessions.set(origin, session)
+  }
+
+  return session
+}
 
 function scrub(text: string, token: string | undefined): string {
   return token === undefined || token === '' ? text : text.replaceAll(token, '***')
@@ -72,10 +85,11 @@ export async function forgeRequest(path: string, options: { method?: 'GET' | 'PO
   const expanded = expandPath(path, target)
   const url = expanded.startsWith('http://') || expanded.startsWith('https://') ? expanded : `${target.apiBase}/${expanded}`
   const hasBody = options.body !== undefined
-  const init: RequestInit = {
+  const init: BunFetchRequestInit = {
     method,
     headers: authHeaders(target, hasBody),
     signal: AbortSignal.timeout(REQUEST_MS),
+    session: sessionFor(url),
     ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
   }
 

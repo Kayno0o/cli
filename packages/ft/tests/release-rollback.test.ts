@@ -43,7 +43,6 @@ describe('release rollback', () => {
   test('a refused push drops the bump commit and its tag, back to the commit it started on', async () => {
     await refusingTags(async (sha, work) => {
       await withFakeTea({ issues: [], runs: passing(sha) }, async () => {
-        // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
         await expect(capture(async () => release(['patch']))).rejects.toThrow('origin refused the push')
       })
 
@@ -60,7 +59,6 @@ describe('release rollback', () => {
       const own = (await $`git rev-parse HEAD`.cwd(work).text()).trim()
 
       await withFakeTea({ issues: [], runs: passing(sha) }, async () => {
-        // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
         await expect(capture(async () => release(['--tagged']))).rejects.toThrow('origin refused the push')
       })
 
@@ -90,7 +88,6 @@ describe('release rollback', () => {
       timing.poll = 1
 
       await withFakeTea({ issues: [], runs: passing(sha) }, async () => {
-        // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
         await expect(capture(async () => release(['patch', '-p', 'a']))).rejects.toThrow()
       })
 
@@ -126,7 +123,6 @@ describe('release rollback', () => {
     try {
       await refusingTags(async (sha, work) => {
         await withFakeTea({ issues: [], runs: passing(sha) }, async () => {
-          // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
           await expect(capture(async () => release(['patch']))).rejects.toThrow('the push may have landed')
         })
 

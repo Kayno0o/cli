@@ -44,6 +44,47 @@ const EXTRACTORS: [suffix: string, argv: (file: string, overwrite: boolean) => s
 // A single compressed file decompresses to stdout, arc naming the output itself: busybox's gunzip refuses a suffix in another case.
 const LONE = new Set(['.bz2', '.gz', '.xz', '.zst', '.z'])
 const TAR_SUFFIXES = new Set(['.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tbz', '.tar.xz', '.txz', '.tar.zst', '.tzst'])
+const MAX_NATIVE_ZSTD_BYTES = 64 * 1024 * 1024
+
+async function decompressGzipNative(src: string, dest: string, onBytes?: (bytes: number) => void): Promise<void> {
+  let read = 0
+  const counted = Bun.file(src).stream().pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      read += chunk.byteLength
+      onBytes?.(read)
+      controller.enqueue(chunk)
+    },
+  }))
+  const decompressed = counted.pipeThrough(new DecompressionStream('gzip') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>)
+  const writer = Bun.file(dest).writer()
+  const reader = decompressed.getReader()
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+
+      if (done)
+        break
+
+      await writer.write(value)
+    }
+
+    await writer.end()
+  }
+  catch (error) {
+    try {
+      await writer.end()
+    }
+    catch {
+      // Ignore flush error on failed decompression.
+    }
+
+    throw error
+  }
+  finally {
+    reader.releaseLock()
+  }
+}
 
 interface InspectedEntry extends SafeCheckEntry {
   path: string
@@ -347,8 +388,9 @@ async function runExtract(file: string, cwd: string, overwrite: boolean, sharedP
   const [suffix, argvOf] = extractor
   const resolved = resolve(file)
   const argv = argvOf(resolved, overwrite)
+  const nativeLoneGzip = suffix === '.gz'
 
-  if (Bun.which(argv[0] ?? '') === null)
+  if (!nativeLoneGzip && Bun.which(argv[0] ?? '') === null)
     return fail(`${argv[0]} is not on PATH`, 1)
 
   const name = basename(file)
@@ -416,12 +458,48 @@ async function runExtract(file: string, cwd: string, overwrite: boolean, sharedP
   progress.update({ step: `extracting ${name}`, ...byteProgress(0, srcSize) })
 
   try {
-    const ran = await feedFile(resolved, argv, {
-      outFile: partial,
-      onBytes: bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, srcSize, performance.now() - started) }),
-    })
+    let ok = false
+    let errText = ''
 
-    if (ran.code === 0) {
+    if (nativeLoneGzip) {
+      try {
+        await decompressGzipNative(resolved, partial, bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, srcSize, performance.now() - started) }))
+        ok = true
+      }
+      catch (error) {
+        errText = error instanceof Error ? error.message : String(error)
+      }
+    }
+    else if (suffix === '.zst' && srcSize <= MAX_NATIVE_ZSTD_BYTES) {
+      try {
+        const bytes = await Bun.file(resolved).bytes()
+        const out = await Bun.zstdDecompress(bytes)
+
+        await Bun.write(partial, out)
+        ok = true
+      }
+      catch {
+        // Retry via zstd CLI for frames needing --long or non-default parameters.
+        const ran = await feedFile(resolved, argv, {
+          outFile: partial,
+          onBytes: bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, srcSize, performance.now() - started) }),
+        })
+
+        ok = ran.code === 0
+        errText = ran.stderr
+      }
+    }
+    else {
+      const ran = await feedFile(resolved, argv, {
+        outFile: partial,
+        onBytes: bytes => progress.update({ step: `extracting ${name}`, ...byteProgress(bytes, srcSize, performance.now() - started) }),
+      })
+
+      ok = ran.code === 0
+      errText = ran.stderr
+    }
+
+    if (ok) {
       renameSync(partial, target)
 
       const outSize = statSync(target, { throwIfNoEntry: false })?.size ?? 0
@@ -439,8 +517,8 @@ async function runExtract(file: string, cwd: string, overwrite: boolean, sharedP
     rmSync(partial, { force: true })
     progress.stop()
 
-    if (ran.stderr !== '')
-      process.stderr.write(`${ran.stderr}\n`)
+    if (errText !== '')
+      process.stderr.write(`${errText}\n`)
 
     return 1
   }

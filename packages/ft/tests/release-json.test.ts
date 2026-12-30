@@ -146,7 +146,6 @@ describe('release --json', () => {
     await chmod(join(work, '..', 'origin.git', 'hooks', 'pre-receive'), 0o755)
     process.chdir(work)
     await withFakeTea({ issues: [], runs }, async () => {
-      // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
       await expect(capture(async () => release(['patch', '-p', 'a,b', '--no-registry']))).rejects.toThrow('a-v1.0.1, b-v2.0.1 and their commits were dropped')
     })
 
@@ -162,7 +161,6 @@ describe('release --json', () => {
 
     process.chdir(work)
     await withFakeTea({ issues: [], runs }, async () => {
-      // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
       await expect(capture(async () => release(['patch', '-p', 'a,b', '--no-registry']))).rejects.toThrow(error)
     })
 
@@ -195,7 +193,6 @@ describe('release --json', () => {
     const { work } = await workspace()
 
     process.chdir(work)
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(async () => release(['patch', '-p', ',']))).rejects.toThrow('no package to release')
   })
 
@@ -212,7 +209,6 @@ describe('release --json', () => {
     registryWait.poll = 1
 
     await withFakeTea({ issues: [], runs }, async () => {
-      // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
       await expect(capture(async () => logging(printed, async () => release(['patch', '-p', 'a,b', '--json'])))).rejects.toThrow('the registry does not serve ft-json-b@2.0.1')
     })
 
@@ -229,7 +225,6 @@ describe('release --json', () => {
     registryWait.poll = 1
 
     await withFakeTea({ issues: [], runs }, async () => {
-      // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
       await expect(capture(async () => logging(printed, async () => release(args)))).rejects.toThrow('the registry does not serve ft-json-a@1.0.1')
     })
 

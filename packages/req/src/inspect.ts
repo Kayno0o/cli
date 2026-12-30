@@ -457,72 +457,21 @@ export interface TextDiffLine {
   line: string
 }
 
-// Simple line diff for non-JSON responses.
+// Native Myers line diff for non-JSON responses.
 export function diffText(left: string, right: string): TextDiffLine[] {
-  const a = left.split('\n')
-  const b = right.split('\n')
-
-  if (a.length * b.length > 200_000) {
-    // Fallback for very large bodies to avoid quadratic LCS memory.
-    const out: TextDiffLine[] = []
-    const max = Math.max(a.length, b.length)
-
-    for (let index = 0; index < max; index++) {
-      const lineA = a[index]
-      const lineB = b[index]
-
-      if (lineA === lineB && lineA !== undefined) {
-        out.push({ kind: 'same', line: lineA })
-      }
-      else {
-        if (lineA !== undefined)
-          out.push({ kind: 'remove', line: lineA })
-
-        if (lineB !== undefined)
-          out.push({ kind: 'add', line: lineB })
-      }
-    }
-
-    return out
-  }
-
-  const rows = a.length + 1
-  const cols = b.length + 1
-  const dp = new Uint32Array(rows * cols)
-
-  for (let i = a.length - 1; i >= 0; i--) {
-    for (let j = b.length - 1; j >= 0; j--) {
-      dp[i * cols + j] = a[i] === b[j]
-        ? (dp[(i + 1) * cols + (j + 1)] ?? 0) + 1
-        : Math.max(dp[(i + 1) * cols + j] ?? 0, dp[i * cols + (j + 1)] ?? 0)
-    }
-  }
-
   const out: TextDiffLine[] = []
-  let i = 0
-  let j = 0
 
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) {
-      out.push({ kind: 'same', line: a[i]! })
-      i++
-      j++
-    }
-    else if ((dp[(i + 1) * cols + j] ?? 0) >= (dp[i * cols + (j + 1)] ?? 0)) {
-      out.push({ kind: 'remove', line: a[i]! })
-      i++
-    }
-    else {
-      out.push({ kind: 'add', line: b[j]! })
-      j++
-    }
+  for (const chunk of Bun.diff.arrays(left.split('\n'), right.split('\n'))) {
+    let kind: TextDiffLine['kind'] = 'same'
+
+    if (chunk.added)
+      kind = 'add'
+    else if (chunk.removed)
+      kind = 'remove'
+
+    for (const line of chunk.value)
+      out.push({ kind, line })
   }
-
-  while (i < a.length)
-    out.push({ kind: 'remove', line: a[i++]! })
-
-  while (j < b.length)
-    out.push({ kind: 'add', line: b[j++]! })
 
   return out
 }

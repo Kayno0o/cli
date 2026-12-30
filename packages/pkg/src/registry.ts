@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -108,7 +107,7 @@ function packumentCacheDir(): string {
 }
 
 function cacheFileFor(registryUrl: string, name: string): string {
-  const hash = createHash('sha256').update(`${registryUrl}|${name}`).digest('hex').slice(0, 24)
+  const hash = new Bun.CryptoHasher('sha256').update(`${registryUrl}|${name}`).digest('hex').slice(0, 24)
 
   return join(packumentCacheDir(), `${hash}.json`)
 }

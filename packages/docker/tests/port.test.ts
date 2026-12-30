@@ -66,15 +66,10 @@ describe('dc port', () => {
   })
 
   test('needs a name and a sane range', async () => {
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(() => dcPort([]))).rejects.toThrow('missing <name>')
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(() => dcPort(['--min', '5000', '--max', '4000', 'x']))).rejects.toThrow('--max takes a whole number from 5000')
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(() => dcPort(['--max', '99999', 'x']))).rejects.toThrow('--max goes up to 65535')
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(() => dcPort(['--min', '0', 'x']))).rejects.toThrow('--min takes a whole number from 1024')
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(() => dcPort(['--min', '70000', 'x']))).rejects.toThrow('--min goes up to 65535')
   })
 })

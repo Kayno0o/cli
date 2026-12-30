@@ -93,6 +93,7 @@ export function tryParseJson(text: string, contentType: string | undefined): { i
 
 export interface FetchInit extends RequestInit {
   tls?: { rejectUnauthorized: boolean }
+  session?: Bun.FetchSession
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
@@ -162,13 +163,15 @@ export async function executeRequest(spec: RequestSpec): Promise<HttpResponse> {
 
   const started = performance.now()
 
+  const session = new Bun.FetchSession(spec.insecure ? { tls: { rejectUnauthorized: false } } : undefined)
+
   try {
     const init: FetchInit = {
       method: spec.method,
       headers,
       signal: controller.signal,
+      session,
       ...(spec.body === undefined ? {} : { body: spec.body }),
-      ...(spec.insecure ? { tls: { rejectUnauthorized: false } } : {}),
     }
 
     const { response, url: finalUrl } = await fetchFollowing(spec.url.href, init, spec.follow)
@@ -204,6 +207,7 @@ export async function executeRequest(spec: RequestSpec): Promise<HttpResponse> {
   }
   finally {
     clearTimeout(timer)
+    session.close()
   }
 }
 

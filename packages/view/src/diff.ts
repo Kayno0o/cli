@@ -15,14 +15,11 @@ const MARKERS = /^(?:--- |\+\+\+ )/
 const GIT_COLOR = /\x1B\[[\d;]*m/g
 const META = /^(?:index |old mode |new mode |deleted file mode |new file mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |Binary files |GIT binary patch)/
 const COMMIT_META = /^(?:Author|Date|Merge|AuthorDate|Commit|CommitDate):/
-const TOKEN = /\w+|\s+|[^\w\s]/g
 const WORD_CHAR = /\w/
 // eslint-disable-next-line no-control-regex -- an escape sequence is what it splits
 const ESCAPE = /\x1B\[([0-9;]*)m/g
 // The SGR codes ending a style, for the pair of a colour or an emphasis.
 const CLOSING = new Set(['0', '22', '23', '24', '27', '29', '39', '49'])
-// A pair of lines longer than this in tokens is left as it is, the comparison being quadratic.
-const MAX_TOKENS = 300
 
 interface Content {
   mark: '+' | '-'
@@ -37,49 +34,37 @@ export function looksLikeDiff(text: string): boolean {
   return first.startsWith('diff --git ') || first.startsWith('--- ') || first.startsWith('@@ ') || first.startsWith('Index: ') || COMMIT.test(first)
 }
 
-// Which characters of each text are not in the longest common run of tokens of the two, undefined when they share no word and so are not a edit of one another.
+// Which characters of each text differ at word granularity, undefined when they share too little to be an edit of one another.
 function changedChars(a: string, b: string): [boolean[], boolean[]] | undefined {
-  const left = a.match(TOKEN) ?? []
-  const right = b.match(TOKEN) ?? []
-
-  if (left.length > MAX_TOKENS || right.length > MAX_TOKENS)
-    return undefined
-
-  const common = Array.from({ length: left.length + 1 }, () => Array.from<number>({ length: right.length + 1 }).fill(0))
-
-  for (let i = left.length - 1; i >= 0; i--) {
-    for (let j = right.length - 1; j >= 0; j--)
-      common[i]![j] = left[i] === right[j] ? common[i + 1]![j + 1]! + 1 : Math.max(common[i + 1]![j]!, common[i]![j + 1]!)
-  }
-
-  const flags = (tokens: string[]): boolean[] => tokens.flatMap(token => Array.from<boolean>({ length: token.length }).fill(true))
-  const changedLeft = flags(left)
-  const changedRight = flags(right)
+  const chunks = Bun.diff.words(a, b)
+  const changedLeft: boolean[] = []
+  const changedRight: boolean[] = []
   let shared = false
-  let i = 0
-  let j = 0
-  let at = 0
-  let to = 0
+  let unchanged = 0
 
-  while (i < left.length && j < right.length) {
-    if (left[i] === right[j]) {
-      shared ||= WORD_CHAR.test(left[i]!)
-      changedLeft.fill(false, at, at + left[i]!.length)
-      changedRight.fill(false, to, to + right[j]!.length)
-      at += left[i]!.length
-      to += right[j]!.length
-      i++
-      j++
+  for (const chunk of chunks) {
+    const length = chunk.value.length
+
+    if (chunk.removed) {
+      for (let i = 0; i < length; i++)
+        changedLeft.push(true)
     }
-    else if (common[i + 1]![j]! >= common[i]![j + 1]!) {
-      at += left[i++]!.length
+    else if (chunk.added) {
+      for (let i = 0; i < length; i++)
+        changedRight.push(true)
     }
     else {
-      to += right[j++]!.length
+      shared ||= WORD_CHAR.test(chunk.value)
+      unchanged += length
+
+      for (let i = 0; i < length; i++) {
+        changedLeft.push(false)
+        changedRight.push(false)
+      }
     }
   }
 
-  return shared ? [changedLeft, changedRight] : undefined
+  return shared && unchanged * 4 >= Math.max(a.length, b.length) ? [changedLeft, changedRight] : undefined
 }
 
 // The line coloured as an added or removed one, its code highlighted in the file's language and the changed characters emphasised; an uncoloured stretch keeps the line's colour.

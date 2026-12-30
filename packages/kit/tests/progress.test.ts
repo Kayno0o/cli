@@ -264,10 +264,9 @@ describe('task', () => {
   it('leaves a ✗ line and throws again when the step does', async () => {
     const { written, stream } = terminal()
 
-    expect(task('bundling', async () => {
+    await expect(task('bundling', async () => {
       throw new Error('broke')
     }, stream, {})).rejects.toThrow('broke')
-    await Bun.sleep(0)
     expect(stripAnsi(written.at(-1)!)).toBe('✗ bundling\n')
   })
 
@@ -293,7 +292,7 @@ describe('the live region', () => {
     region.redraw()
     region.stop()
 
-    expect(written).toEqual([`${CLEAR_LINE}one\n\x1B[36mlong long \x1B[0m\nthree\x1B[2A\r`, `${CLEAR_LINE}four\r`, CLEAR_LINE])
+    expect(written).toEqual([`${CLEAR_LINE}one\n\x1B[36mlong long \x1B[39m\nthree\x1B[2A\r`, `${CLEAR_LINE}four\r`, CLEAR_LINE])
   })
 
   it('redraws on a resize, erasing from the first line down whatever rows the terminal wrapped it over', () => {

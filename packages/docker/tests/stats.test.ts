@@ -137,7 +137,6 @@ describe('formatStatsTable', () => {
 
 describe('dcStats argument validation', () => {
   test('refuses unknown options', async () => {
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(async () => dcStats(['--no-such-flag']))).rejects.toThrow()
   })
 })

@@ -1,7 +1,5 @@
 import type { PerfEntry } from '../src/perf'
 import type { InPagePerf } from '../src/types'
-import { Buffer } from 'node:buffer'
-import { deflateSync } from 'node:zlib'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { buildPerfEntry, perfLines } from '../src/perf'
 
@@ -16,48 +14,10 @@ async function page(args: string[]): Promise<{ code: number, out: string, err: s
   return { code, out, err }
 }
 
-function solidPng(width: number, height: number): Buffer {
-  const crcTable = Array.from({ length: 256 }, (_, n) => {
-    let c = n
+const TINY_PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0, 0, 3, 0, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130])
 
-    for (let k = 0; k < 8; k++)
-      c = (c & 1) !== 0 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1
-
-    return c >>> 0
-  })
-  const crc32 = (buf: Buffer): number => {
-    let c = 0xFFFFFFFF
-
-    for (const byte of buf)
-      c = crcTable[(c ^ byte) & 0xFF]! ^ (c >>> 8)
-
-    return (c ^ 0xFFFFFFFF) >>> 0
-  }
-  const chunk = (type: string, data: Buffer): Buffer => {
-    const head = Buffer.alloc(8)
-
-    head.writeUInt32BE(data.length, 0)
-    head.write(type, 4, 4, 'ascii')
-    const tail = Buffer.alloc(4)
-
-    tail.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0)
-
-    return Buffer.concat([head, data, tail])
-  }
-  const ihdr = Buffer.alloc(13)
-
-  ihdr.writeUInt32BE(width, 0)
-  ihdr.writeUInt32BE(height, 4)
-  ihdr[8] = 8
-  ihdr[9] = 0
-  const raw = Buffer.alloc(height * (1 + width))
-
-  return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0)),
-  ])
+async function solidPng(width: number, height: number): Promise<Uint8Array> {
+  return new Bun.Image(TINY_PNG).resize(width, height).png().bytes()
 }
 
 describe('buildPerfEntry & perfLines', () => {
@@ -166,8 +126,9 @@ describe('buildPerfEntry & perfLines', () => {
   })
 })
 
+const pngBytes = await solidPng(400, 200)
+
 describe('page check --perf integration', () => {
-  const pngBytes = solidPng(400, 200)
   const bigScript = `window.__big = ${JSON.stringify('x'.repeat(24_000))};`
   const blockingScript = `window.__blocking = ${JSON.stringify('b'.repeat(8_000))};`
   const css = `body { font-family: monospace; margin: 16px; color: #111; background: #fff; } /* ${'c'.repeat(4_000)} */`

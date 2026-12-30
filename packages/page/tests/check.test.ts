@@ -1,7 +1,5 @@
 import type { Finding } from '../src/report'
-import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
-import { deflateSync } from 'node:zlib'
 import { tempDirs } from '@kaynooo/cli-kit/test'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 
@@ -321,48 +319,10 @@ describe('page check dark mode, --only, --no-shots, interactions, a11y, head', (
   }, 60_000)
 })
 
-function solidPng(width: number, height: number): Buffer {
-  const crcTable = Array.from({ length: 256 }, (_, n) => {
-    let c = n
+const TINY_PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0, 0, 3, 0, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130])
 
-    for (let k = 0; k < 8; k++)
-      c = (c & 1) !== 0 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1
-
-    return c >>> 0
-  })
-  const crc32 = (buf: Buffer): number => {
-    let c = 0xFFFFFFFF
-
-    for (const byte of buf)
-      c = crcTable[(c ^ byte) & 0xFF]! ^ (c >>> 8)
-
-    return (c ^ 0xFFFFFFFF) >>> 0
-  }
-  const chunk = (type: string, data: Buffer): Buffer => {
-    const head = Buffer.alloc(8)
-
-    head.writeUInt32BE(data.length, 0)
-    head.write(type, 4, 4, 'ascii')
-    const tail = Buffer.alloc(4)
-
-    tail.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0)
-
-    return Buffer.concat([head, data, tail])
-  }
-  const ihdr = Buffer.alloc(13)
-
-  ihdr.writeUInt32BE(width, 0)
-  ihdr.writeUInt32BE(height, 4)
-  ihdr[8] = 8 // bit depth
-  ihdr[9] = 0 // grayscale
-  const raw = Buffer.alloc(height * (1 + width))
-
-  return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0)),
-  ])
+async function solidPng(width: number, height: number): Promise<Uint8Array> {
+  return new Bun.Image(TINY_PNG).resize(width, height).png().bytes()
 }
 
 describe('page check new DOM checks and workflow options', () => {
@@ -398,7 +358,7 @@ describe('page check new DOM checks and workflow options', () => {
     const pngPath = `${dir}/huge.png`
     const htmlPath = `${dir}/oversized.html`
 
-    await Bun.write(pngPath, solidPng(1200, 1200))
+    await Bun.write(pngPath, await solidPng(1200, 1200))
     await Bun.write(htmlPath, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Oversized</title><style>body{font-family:monospace;margin:16px}</style><img class="tiny" src="huge.png" alt="Tiny" style="width:100px;height:100px"><img class="large" src="huge.png" alt="Large" style="width:500px;height:500px"><img class="vector" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='1200' height='1200'><rect width='1200' height='1200'/></svg>" alt="Svg" style="width:50px;height:50px">`)
 
     const imgRun = await page(['check', htmlPath, '-w', '800', '--only', 'image', '--no-shots', '--json'])

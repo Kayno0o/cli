@@ -12,8 +12,10 @@ export interface Narrowed {
 }
 
 const WRAPPER_PREFIX = /^(?:(?:bunx|npx|pnpm\s+exec|yarn|uv\s+run)\s+)+/
-const LINTERS = /^(?:keslint|eslint|oxlint|biome\s+check|biome\s+lint)\b/
+const LINTERS = /^(?:keslint|eslint|oxlint|biome\s+check|biome\s+lint|(?:bun|\$npm_execpath)\s+lint)\b/
+const BUN_FMT = /^(?:bun|\$npm_execpath)\s+fmt\b/
 const LINTABLE = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte'])
+const FORMATTABLE = new Set([...LINTABLE, '.json', '.jsonc', '.css', '.html', '.yaml', '.yml', '.md', '.toml'])
 const PYTHON_EXT = new Set(['.py', '.pyi'])
 const TEST_RUNNER = /^(?:bun test|\$npm_execpath test)\b/
 const VITEST_RUNNER = /^vitest(?:\s+run)?\b/
@@ -183,6 +185,19 @@ export async function narrow(step: { name: string, command: string, source: stri
       return { command: 'true', note: 'nothing changed to lint' }
 
     // If the underlying script ended with `.`, invoke the unwrapped command directly on the changed files so `.` isn't also linted.
+    const endsWithDot = TRAILING_DOT.test(script)
+    const narrowedCmd = endsWithDot ? `${stripTrailingDot(script)} ${files.map(shellQuote).join(' ')}` : `${step.command} -- ${files.map(shellQuote).join(' ')}`
+
+    return { command: narrowedCmd, note: `${files.length} changed file${files.length === 1 ? '' : 's'}` }
+  }
+
+  // Bun built-in formatter (`bun fmt --check`).
+  if (script !== undefined && (step.name === 'fmt' || step.name === 'format') && isBare(script, BUN_FMT, true)) {
+    const files = changed.filter(path => FORMATTABLE.has(extname(path)))
+
+    if (files.length === 0)
+      return { command: 'true', note: `nothing changed to ${step.name}` }
+
     const endsWithDot = TRAILING_DOT.test(script)
     const narrowedCmd = endsWithDot ? `${stripTrailingDot(script)} ${files.map(shellQuote).join(' ')}` : `${step.command} -- ${files.map(shellQuote).join(' ')}`
 

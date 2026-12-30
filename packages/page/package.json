@@ -28,7 +28,7 @@
     "inpage/*.ts"
   ],
   "engines": {
-    "bun": ">=1.4.3"
+    "bun": ">=1.5.0"
   },
   "scripts": {
     "build": "$npm_execpath ../../scripts/build.ts src/cli.ts --external playwright-core --splitting",

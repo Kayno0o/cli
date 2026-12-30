@@ -42,11 +42,13 @@ const RUFF_CONFIGS = ['ruff.toml', '.ruff.toml']
 const RUFF_SECTION = /^\[tool\.ruff/m
 const MAX_CHANGED = 30
 const JS_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte'])
+const FMT_EXTS = new Set([...JS_EXTS, '.json', '.jsonc', '.css', '.html', '.yaml', '.yml', '.md', '.toml'])
 const PY_EXTS = new Set(['.py', '.pyi'])
 const PHP_EXTS = new Set(['.php'])
 const GO_EXTS = new Set(['.go'])
 const RS_EXTS = new Set(['.rs'])
-const JS_FIXER = /^(?:(?:bunx|npx|pnpm\s+exec|yarn)\s+)?(?:keslint|eslint|oxlint|prettier|biome)\b/
+const JS_FIXER = /^(?:(?:bunx|npx|pnpm\s+exec|yarn)\s+)?(?:keslint|eslint|oxlint|prettier|biome|(?:bun|\$npm_execpath)\s+(?:lint|fmt))\b/
+const BUN_FMT_FIXER = /^(?:bun|\$npm_execpath)\s+fmt\b/
 const TRAILING_DOT = /\s+\.\/?$/
 
 async function narrowProjectFixers(found: PlannedFixer[], dir: string, base: string | undefined): Promise<PlannedFixer[]> {
@@ -101,7 +103,8 @@ async function narrowProjectFixers(found: PlannedFixer[], dir: string, base: str
 
     if (fixer.source === 'package.json') {
       const script = scripts[fixer.name]?.trim() ?? ''
-      const files = paths.filter(path => JS_EXTS.has(extname(path)))
+      const exts = BUN_FMT_FIXER.test(script) ? FMT_EXTS : JS_EXTS
+      const files = paths.filter(path => exts.has(extname(path)))
 
       if (JS_FIXER.test(script)) {
         if (files.length > 0) {
@@ -153,7 +156,7 @@ async function replaceFile(path: string, content: string): Promise<void> {
 const LINT_FIXERS = ['lint:fix', 'lint-fix', 'fix:lint', 'fix-lint', 'eslint:fix', 'eslint-fix', 'biome:fix', 'oxlint:fix']
 const FORMAT_FIXERS = ['fmt', 'format', 'format:fix', 'format-fix', 'fmt:fix', 'fmt-fix', 'fix:format', 'fix:fmt', 'prettier', 'biome']
 // A script command that rewrites files: the same tools as JS_FIXER, with the flag that makes them write.
-const WRITING_FIXER = /^(?:(?:bunx|npx|pnpm\s+exec|yarn)\s+)?(?:(?:keslint|eslint|oxlint)\b.*\s--fix\b|prettier\b.*\s--write\b|biome\s+(?:check|format|lint)\b.*\s--(?:write|apply)\b)/
+const WRITING_FIXER = /^(?:(?:bunx|npx|pnpm\s+exec|yarn)\s+)?(?:(?:keslint|eslint|oxlint|(?:bun|\$npm_execpath)\s+lint)\b.*\s--fix\b|prettier\b.*\s--write\b|biome\s+(?:check|format|lint)\b.*\s--(?:write|apply)\b|(?:bun|\$npm_execpath)\s+fmt\b(?!.*(?:\s--check\b|\s-c\b)))/
 
 // The project's own fix script, recipe or target when it has one, else its lint fix and format ones by their usual names, else the package.json scripts whose command rewrites files.
 async function projectFixers(dir: string): Promise<Fixer[]> {

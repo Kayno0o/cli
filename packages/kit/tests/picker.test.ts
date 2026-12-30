@@ -13,11 +13,8 @@ describe('byRecency', () => {
 
 describe('pick', () => {
   test('refuses a key it cannot report and a bad height before opening anything', async () => {
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(pick([], { prompt: '> ', expect: ['ctrl-c'] })).rejects.toThrow('ctrl-c')
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(pick([], { prompt: '> ', reload: { key: 'enter', run: () => ({ rows: [] }) } })).rejects.toThrow('enter')
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(pick([], { prompt: '> ', height: 'tall' })).rejects.toThrow('height')
   })
 })

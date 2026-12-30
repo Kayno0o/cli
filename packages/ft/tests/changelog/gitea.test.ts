@@ -176,7 +176,6 @@ describe('sendRelease and GitLab asset refusal', () => {
     const fetchSpy = spyOn(globalThis, 'fetch')
     const gitlab = { baseUrlApi: 'gitlab.com/api/v4', provider: 'gitlab', repo: 'group/sub/repo', releaseRepo: 'group/sub/repo', token: 'secret', to: 'v1.0.0' } as ChangelogOptions
 
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(uploadAssets(gitlab, ['dist/app.tar.gz'])).rejects.toThrow('not supported on GitLab')
     expect(fetchSpy).not.toHaveBeenCalled()
   })

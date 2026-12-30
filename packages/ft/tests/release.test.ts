@@ -14,7 +14,6 @@ const temp = tempDirs()
 
 describe('release --json', () => {
   test('refuses --dry-run, which prints a plan and no result', async () => {
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(async () => release(['patch', '--json', '--dry-run']))).rejects.toThrow('--json does not take --dry-run')
   })
 })
@@ -82,7 +81,6 @@ describe('testsPass on a commit origin has', () => {
     const tip = (await $`git -C ${other} rev-parse --short=7 HEAD`.text()).trim()
 
     await withFakeTea({ issues: [], runs: [run(sha, 'cancelled')] }, async () => {
-      // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
       await expect(inRepo(work, 1, async () => capture(async () => testsPass(sha, 'main', 1000)))).rejects.toThrow(`a later push to origin (${tip} fix(wt): later) cancelled the runs on ${sha.slice(0, 7)}, so nothing was bumped or tagged`)
     })
   })
@@ -222,12 +220,10 @@ describe('release', () => {
       await $`git tag -a v1.0.1 -m v1.0.1`.cwd(work).quiet()
       expect((await capture(async () => release(['--tagged', '--dry-run', '--no-registry']))).out).toStartWith('would release a 1.0.1, tagged v1.0.1\n')
       await $`git tag -d v1.0.1`.cwd(work).quiet()
-      // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
       await expect(capture(async () => release(['--tagged', '--dry-run']))).rejects.toThrow('HEAD carries no v* tag')
 
       await Bun.write(join(work, 'b.ts'), 'export {}\n')
       await $`git add b.ts`.cwd(work).quiet()
-      // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
       await expect(capture(async () => release(['patch', '--dry-run']))).rejects.toThrow('the tree has uncommitted changes')
     }
     finally {
@@ -251,7 +247,6 @@ describe('release', () => {
       expect((await capture(async () => release(['patch', '--dry-run']))).result).toBe(0)
 
       await Bun.write(join(work, 'package.json'), JSON.stringify({ name: 'a', version: '1.0.0', private: false }))
-      // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
       await expect(capture(async () => release(['patch', '--dry-run']))).rejects.toThrow('the tree has uncommitted changes')
     }
     finally {
@@ -305,7 +300,6 @@ describe('release', () => {
 
       timing.poll = 1
       await withFakeTea({ issues: [], runs }, async () => {
-        // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
         await expect(capture(async () => release(['patch']))).rejects.toThrow('nothing was bumped or tagged')
       })
 

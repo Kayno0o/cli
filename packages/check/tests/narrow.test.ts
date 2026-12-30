@@ -92,6 +92,14 @@ describe('narrow', () => {
     expect(await narrow(step('test'), dir, ['src/b.ts'])).toEqual({ command: 'bun run test', note: 'in full, no test sits next to the changed files' })
   })
 
+  test('narrows bun lint and bun fmt scripts to changed files', async () => {
+    const dir = repo({ lint: 'bun lint --no-script', fmt: 'bun fmt --check --no-script' })
+
+    expect(await narrow(step('lint'), dir, ['src/a.ts', 'README.md'])).toEqual({ command: 'bun run lint -- src/a.ts', note: '1 changed file' })
+    expect(await narrow(step('fmt'), dir, ['src/a.ts', 'README.md'])).toEqual({ command: 'bun run fmt -- src/a.ts README.md', note: '2 changed files' })
+    expect(await narrow(step('fmt'), dir, ['image.png'])).toEqual({ command: 'true', note: 'nothing changed to fmt' })
+  })
+
   test('typecheck is never narrowed', async () => {
     const dir = repo({ typecheck: 'tsc' })
 

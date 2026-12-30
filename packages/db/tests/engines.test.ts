@@ -141,7 +141,6 @@ describe('mysqlTransaction', () => {
   test('starts a read-only transaction on the connection that runs the statement, rolled back when the work throws', async () => {
     const conn = connection()
 
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(mysqlTransaction(conn, async (tx) => {
       await tx.unsafe('select 1')
 
@@ -162,7 +161,6 @@ describe('mysqlTransaction', () => {
   test('keeps the error of the work when the rollback fails too', async () => {
     const conn = connection(/ROLLBACK/)
 
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(mysqlTransaction(conn, async () => {
       throw new Error('stop')
     }, true)).rejects.toThrow('stop')

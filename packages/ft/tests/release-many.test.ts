@@ -190,14 +190,12 @@ describe('release of several packages', () => {
   test('a folder with no package stops the release before anything runs', async () => {
     const work = await workspace()
 
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(inside(work, async () => capture(async () => release(['patch', '--dry-run', '-p', 'a,nope,b'])))).rejects.toThrow('no package.json in nope')
   })
 
   test('refuses --tagged and --all with --package', async () => {
     const work = await workspace()
 
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(inside(work, async () => capture(async () => release(['patch', '--all', '-p', 'a,b'])))).rejects.toThrow('give at most one of --all, --changed or --package')
   })
 })

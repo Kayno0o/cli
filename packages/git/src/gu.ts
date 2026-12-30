@@ -26,7 +26,7 @@ const LITERAL = { ...process.env, GIT_LITERAL_PATHSPECS: '1' }
 // A patch `git apply` takes whatever the config says: no external diff tool or textconv view, no colour, the a/ and b/ prefixes, paths from the top.
 const PLAIN_PATCH = ['--binary', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--submodule=short', '--src-prefix=a/', '--dst-prefix=b/']
 const NOT_A_REPOSITORY = /not a git repository/i
-const DIFF_HEADER = /^diff --git a\/.+ b\/(.+)$/gm
+const GIT_PREFIX = /^[ab]\//
 const DIGITS = /^\d+$/
 const MAX_SAVED_PATCHES = 50
 const MAX_PATCH_AGE_MS = 30 * 24 * 60 * 60 * 1000
@@ -55,7 +55,11 @@ async function guFolder(): Promise<string> {
 }
 
 function patchFiles(text: string): string[] {
-  return [...new Set([...text.matchAll(DIFF_HEADER)].map(match => match[1] ?? '').filter(Boolean))]
+  const names = Bun.diff.parsePatch(text)
+    .map(patch => ((patch.newFileName !== '/dev/null' ? patch.newFileName : patch.oldFileName) ?? '').replace(GIT_PREFIX, ''))
+    .filter(name => name !== '' && name !== '/dev/null')
+
+  return [...new Set(names)]
 }
 
 async function listPatches(): Promise<SavedPatch[]> {

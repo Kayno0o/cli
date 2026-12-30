@@ -20,5 +20,5 @@ export async function git(args: string[], env?: Record<string, string | undefine
 export function gitSync(args: string[], env?: Record<string, string | undefined>): Output {
   const proc = Bun.spawnSync(['git', ...BASE_FLAGS, ...args], { stdout: 'pipe', stderr: 'pipe', ...(env === undefined ? {} : { env }) })
 
-  return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() }
+  return { code: proc.exitCode ?? 1, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() }
 }

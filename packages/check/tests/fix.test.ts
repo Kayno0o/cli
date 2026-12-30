@@ -68,8 +68,8 @@ describe('fixers', () => {
     scripts({ 'eslint:fix': 'x', 'prettier': 'x' })
     expect(await names()).toEqual(['eslint:fix', 'prettier'])
 
-    scripts({ tidy: 'prettier --write .', polish: 'bunx biome check --write .', sweep: 'eslint . --fix', lint: 'eslint .', test: 'bun test' })
-    expect(await names()).toEqual(['tidy', 'polish', 'sweep'])
+    scripts({ tidy: 'prettier --write .', polish: 'bunx biome check --write .', sweep: 'eslint . --fix', blint: 'bun lint --fix', bfmt: 'bun fmt --no-script', bfmtCheck: 'bun fmt --check', lint: 'eslint .', test: 'bun test' })
+    expect(await names()).toEqual(['tidy', 'polish', 'sweep', 'blint', 'bfmt'])
   })
 
   test('skips a fix script calling check, and takes a Justfile recipe or Makefile target', async () => {

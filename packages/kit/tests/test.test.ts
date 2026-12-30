@@ -16,10 +16,9 @@ test('capture returns what a function printed and its result', async () => {
 test('capture restores the output when the function throws', async () => {
   const log = console.log
 
-  expect(capture(async () => {
+  await expect(capture(async () => {
     throw new Error('x')
   })).rejects.toThrow('x')
-  await Bun.sleep(0)
   expect(console.log).toBe(log)
 })
 
@@ -39,6 +38,5 @@ test('onTerminal reads the screen as drawn: a line erased by a redraw is gone, a
 })
 
 test('onTerminal fails with the screen once what it waits for never shows', async () => {
-  // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
   await expect(onTerminal([process.execPath, '-e', `console.log('hello'); await Bun.sleep(5000)`], async ({ until }) => until('bye', 300))).rejects.toThrow('the terminal never showed "bye":\nhello')
 })

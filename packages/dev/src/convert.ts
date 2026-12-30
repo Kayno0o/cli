@@ -1,5 +1,3 @@
-import { stringifyToml } from '@kaynooo/cli-kit'
-
 export const CONVERT_FORMATS = ['json', 'yaml', 'toml'] as const
 
 export type ConvertFormat = (typeof CONVERT_FORMATS)[number]
@@ -24,5 +22,5 @@ export function formatStructured(format: ConvertFormat, value: unknown, compact 
   if (format === 'json')
     return JSON.stringify(value, null, compact ? undefined : 2)
 
-  return format === 'yaml' ? Bun.YAML.stringify(value, null, 2).trimEnd() : stringifyToml(value)
+  return format === 'yaml' ? Bun.YAML.stringify(value, null, 2).trimEnd() : (Bun.TOML.stringify(value) ?? '').trimEnd()
 }

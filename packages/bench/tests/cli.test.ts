@@ -13,7 +13,7 @@ function exec(args: string[], env: Record<string, string | undefined> = {}): { c
   })
 
   return {
-    code: proc.exitCode,
+    code: proc.exitCode ?? 1,
     out: proc.stdout.toString(),
     err: proc.stderr.toString(),
   }

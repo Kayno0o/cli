@@ -93,9 +93,15 @@ export function stringifyToml(value: unknown): string {
   if (!isTable(value))
     throw new Error('TOML requires an object at the root')
 
-  const lines: string[] = []
+  // Bun.TOML.stringify handles Date/Temporal and standard values natively; fall back only for bigint or skipped null properties.
+  try {
+    return Bun.TOML.stringify(value).trimEnd()
+  }
+  catch {
+    const lines: string[] = []
 
-  emitTomlTable(value, [], lines)
+    emitTomlTable(value, [], lines)
 
-  return lines.join('\n')
+    return lines.join('\n')
+  }
 }

@@ -25,7 +25,7 @@ function runBench(cwd: string, args: string[]): { code: number, out: string, err
   })
 
   return {
-    code: proc.exitCode,
+    code: proc.exitCode ?? 1,
     out: proc.stdout.toString(),
     err: proc.stderr.toString(),
   }

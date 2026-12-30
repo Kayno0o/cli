@@ -74,7 +74,7 @@ export async function find(args: string[], host: Host = hostHere()): Promise<num
   const bin = picked.hidden[0] ?? ''
   const shown = Bun.spawnSync([bin, '--help'], { stdout: 'inherit', stderr: 'inherit' })
 
-  return shown.exitCode
+  return shown.exitCode ?? 1
 }
 
 const COMPLETIONS_USAGE = `cli completions <fish|bash|zsh> [--install] [--dir <folder>]: shell completions for every installed bin of the @kaynooo/cli-* packages

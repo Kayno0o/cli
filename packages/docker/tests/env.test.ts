@@ -113,11 +113,8 @@ describe('formatEnvTable', () => {
 
 describe('dcEnv argument validation', () => {
   test('requires a service name and refuses invalid --grep or --raw', async () => {
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(async () => dcEnv([]))).rejects.toThrow('missing <service>')
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(async () => dcEnv(['api', '--grep', '[unclosed']))).rejects.toThrow('--grep takes a regex')
-    // eslint-disable-next-line ts/await-thenable -- bun types .rejects as void
     await expect(capture(async () => dcEnv(['api', '--raw']))).rejects.toThrow()
   })
 })

@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync } fr
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import process from 'node:process'
-import { badUsage, fail, formatSize, jsonOption, paint, parse, printJson, tree, wholeNumber } from '@kaynooo/cli-kit'
+import { badUsage, Exit, fail, formatSize, jsonOption, paint, parse, printJson, tree, wholeNumber } from '@kaynooo/cli-kit'
 import { progressLine } from '@kaynooo/cli-kit/progress'
 import { assertSafeEntries, cleanPath, formatOf, readEntries, tarFlags, under, zipPattern } from './entries'
 import { byteProgress, probe } from './proc'
@@ -179,11 +179,38 @@ export async function cat(args: string[]): Promise<number> {
     examples: ['arc cat backup.tar.zst project/package.json', ['arc cat site.zip index.html | head', 'the start of a file']],
   })
   const [archive, file] = positionals
+  const target = cleanPath(file)
+
+  if (formatOf(archive) === 'zip' && existsSync(archive) && statSync(archive).isFile()) {
+    try {
+      const files = await new Bun.Archive(Bun.file(archive)).files()
+      const matched = [...files.entries()].find(([raw]) => !raw.endsWith('/') && cleanPath(raw.replaceAll('\\', '/')) === target)
+
+      if (matched !== undefined) {
+        await Bun.write(Bun.stdout, await matched[1].bytes())
+
+        return 0
+      }
+
+      const isDir = [...files.keys()].some((raw) => {
+        const normalized = cleanPath(raw.replaceAll('\\', '/'))
+
+        return normalized === target || normalized.startsWith(`${target}/`)
+      })
+
+      return isDir ? fail(`'${target}' is a folder, arc ls lists it`, 1) : fail(`no '${target}' in '${archive}'`, 1)
+    }
+    catch (error) {
+      if (error instanceof Exit)
+        throw error
+    }
+  }
+
   const entries = await readEntriesWithProgress(archive)
-  const found = entries.find(entry => entry.path === cleanPath(file))
+  const found = entries.find(entry => entry.path === target)
 
   if (found === undefined)
-    return fail(`no '${cleanPath(file)}' in '${archive}'`, 1)
+    return fail(`no '${target}' in '${archive}'`, 1)
 
   if (found.kind === 'dir')
     return fail(`'${found.path}' is a folder, arc ls lists it`, 1)
@@ -279,6 +306,55 @@ async function grepTarArchive(archive: string, base: string, matcher: (line: str
     fail(`no '${base}' in '${archive}'`, 1)
 }
 
+async function grepZipArchive(archive: string, prefix: string, matcher: (line: string) => boolean, filesOnly: boolean, hits: GrepHit[], matchedFiles: Set<string>): Promise<boolean> {
+  let files: Map<string, File>
+
+  try {
+    files = await new Bun.Archive(Bun.file(archive)).files()
+  }
+  catch {
+    return false
+  }
+
+  assertSafeEntries([...files.keys()].map(raw => ({ raw, kind: raw.endsWith('/') ? 'dir' as const : 'file' as const })))
+
+  const base = cleanPath(prefix)
+  const decoder = new TextDecoder()
+  let prefixFound = base === ''
+
+  for (const [raw, file] of files) {
+    if (raw.endsWith('/'))
+      continue
+
+    const path = cleanPath(raw.replaceAll('\\', '/'))
+
+    if (path === '' || path === '.')
+      continue
+
+    if (base !== '') {
+      if (path === base || path.startsWith(`${base}/`))
+        prefixFound = true
+      else
+        continue
+    }
+
+    if (file.size > MAX_GREP_BYTES)
+      continue
+
+    const bytes = await file.bytes()
+
+    if (bytes.subarray(0, 8192).includes(0))
+      continue
+
+    searchText(path, decoder.decode(bytes), matcher, filesOnly, hits, matchedFiles)
+  }
+
+  if (!prefixFound)
+    return fail(`no '${base}' in '${archive}'`, 1)
+
+  return true
+}
+
 async function grepExtractedArchive(format: Exclude<Format, 'tar'>, archive: string, prefix: string, matcher: (line: string) => boolean, filesOnly: boolean, hits: GrepHit[], matchedFiles: Set<string>): Promise<void> {
   const entries = await readEntriesWithProgress(archive)
   const scoped = under(entries, prefix, true)
@@ -372,7 +448,7 @@ export async function grep(args: string[]): Promise<number> {
 
   if (format === 'tar')
     await grepTarArchive(archive, cleanPath(prefix), matcher, filesOnly, hits, matchedSet)
-  else
+  else if (format !== 'zip' || !await grepZipArchive(archive, prefix, matcher, filesOnly, hits, matchedSet))
     await grepExtractedArchive(format, archive, prefix, matcher, filesOnly, hits, matchedSet)
 
   hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)

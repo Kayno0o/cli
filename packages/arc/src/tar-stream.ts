@@ -530,11 +530,16 @@ export async function streamTar(file: string, onEntry: (entry: TarStreamEntry, b
   if (!existsSync(file) || !statSync(file).isFile())
     return fail(`'${file}' is not a file`, 1)
 
-  const cmd = tarDecompressor(file)
+  const lower = file.toLowerCase()
+  const isGzip = lower.endsWith('.tar.gz') || lower.endsWith('.tgz')
+  const cmd = isGzip ? undefined : tarDecompressor(file)
 
   if (cmd === undefined) {
     try {
-      await consumeTarStream(countedStream(Bun.file(file).stream(), options.onBytes), onEntry)
+      const source = countedStream(Bun.file(file).stream(), options.onBytes)
+      const stream = isGzip ? source.pipeThrough(new DecompressionStream('gzip') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>) : source
+
+      await consumeTarStream(stream, onEntry)
     }
     catch (error) {
       if (error instanceof Exit)
