@@ -99,7 +99,7 @@
     },
     "packages/docker": {
       "name": "@kaynooo/cli-docker",
-      "version": "0.15.1",
+      "version": "0.16.0",
       "bin": {
         "dc": "./dist/dc-cli.js",
       },
