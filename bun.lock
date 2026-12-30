@@ -335,7 +335,7 @@
     },
     "packages/workspace": {
       "name": "@kaynooo/cli-workspace",
-      "version": "0.18.2",
+      "version": "0.19.0",
       "bin": {
         "ws": "./dist/cli.js",
       },
