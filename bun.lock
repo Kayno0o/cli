@@ -197,7 +197,7 @@
     },
     "packages/jx": {
       "name": "@kaynooo/cli-jx",
-      "version": "0.2.2",
+      "version": "0.3.0",
       "bin": {
         "jx": "./dist/cli.js",
       },
